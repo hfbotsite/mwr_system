@@ -17,19 +17,19 @@ Single source of truth used by BOTH Alembic migrations and the test suite:
 The seed is idempotent: running it repeatedly converges the DB to the
 declared state.
 
-RBAC matrix v3 (MVP-003, ROLES_AND_PERMISSIONS.md): 12 permissions across
-7 roles. ``registrations:read`` / ``registrations:verify`` arrive with the
-registration-verification module: verify is granted to owner /
-team_manager / sales_manager (scoped), partner gets read-only access to
-his own users. Analyst keeps ``funnel:read`` for the stage reference only —
-reading a specific user's stage history is PII-scoped to owner /
-team_manager / partner / sales_manager (see app.services.access).
+RBAC matrix v4 (MVP-004, ROLES_AND_PERMISSIONS.md): 16 permissions across
+7 roles. MVP-004 adds ``links:manage`` (share-link generation, D-015;
+owner / team_manager / partner / sales_manager), ``countries:read``
+(owner / team_manager) and ``countries:manage`` (owner) for the D-004
+countries reference, and ``notifications:send`` (owner / team_manager)
+for the notification outbox.
 """
 
 from sqlalchemy import and_, delete, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.crm import FunnelStage
+from app.models.geo import Country
 from app.models.identity import Permission, Role, role_permissions
 
 ROLES: list[dict[str, str]] = [
@@ -63,9 +63,14 @@ PERMISSIONS: list[str] = [
     "funnel:write",
     "registrations:read",
     "registrations:verify",
+    # MVP-004
+    "links:manage",
+    "countries:read",
+    "countries:manage",
+    "notifications:send",
 ]
 
-# RBAC matrix v3 (MVP-003). Scoping (which rows of a resource a role may
+# RBAC matrix v4 (MVP-004). Scoping (which rows of a resource a role may
 # touch) is enforced in the endpoints via app.services.access — this table
 # only decides whether a role holds a permission at all.
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -82,6 +87,10 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "funnel:write",
         "registrations:read",
         "registrations:verify",
+        "links:manage",
+        "countries:read",
+        "countries:manage",
+        "notifications:send",
     },
     "team_manager": {
         "roles:read",
@@ -95,6 +104,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "funnel:write",
         "registrations:read",
         "registrations:verify",
+        "links:manage",
+        "countries:read",
+        "notifications:send",
     },
     "partner": {
         "teams:read",
@@ -102,6 +114,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "funnel:read",
         "funnel:write",
         "registrations:read",
+        "links:manage",
     },
     "sales_manager": {
         "leads:read",
@@ -109,6 +122,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "funnel:write",
         "registrations:read",
         "registrations:verify",
+        "links:manage",
     },
     "analyst": {"funnel:read", "teams:read"},
     "viewer": {"roles:read", "teams:read"},
@@ -253,6 +267,103 @@ async def seed_crm(session: AsyncSession) -> None:
 
     def _run(sync_session) -> None:
         seed_crm_sync(sync_session)
+
+    await session.run_sync(_run)
+    await session.commit()
+
+
+# Launch geography (owner decision D-004: CIS + Europe + AE, TR, TH, VN,
+# KH, CN, IN; COUNTRY_MANAGEMENT.md). Every seeded country starts as
+# 'approved_for_promotion'; the owner may change statuses via
+# POST/PATCH /countries. Insert-if-missing by ISO alpha-2 code.
+# (name_en, name_ru) are standard ISO names (COUNTRY_MANAGEMENT, ТЗ §4.3).
+COUNTRIES: list[dict[str, str]] = [
+    # CIS
+    {"code": "RU", "name_en": "Russia", "name_ru": "Россия"},
+    {"code": "BY", "name_en": "Belarus", "name_ru": "Беларусь"},
+    {"code": "KZ", "name_en": "Kazakhstan", "name_ru": "Казахстан"},
+    {"code": "UZ", "name_en": "Uzbekistan", "name_ru": "Узбекистан"},
+    {"code": "KG", "name_en": "Kyrgyzstan", "name_ru": "Киргизия"},
+    {"code": "TJ", "name_en": "Tajikistan", "name_ru": "Таджикистан"},
+    {"code": "TM", "name_en": "Turkmenistan", "name_ru": "Туркменистан"},
+    {"code": "AM", "name_en": "Armenia", "name_ru": "Армения"},
+    {"code": "AZ", "name_en": "Azerbaijan", "name_ru": "Азербайджан"},
+    {"code": "MD", "name_en": "Moldova", "name_ru": "Молдова"},
+    # Europe
+    {"code": "AL", "name_en": "Albania", "name_ru": "Албания"},
+    {"code": "AD", "name_en": "Andorra", "name_ru": "Андорра"},
+    {"code": "AT", "name_en": "Austria", "name_ru": "Австрия"},
+    {"code": "BE", "name_en": "Belgium", "name_ru": "Бельгия"},
+    {"code": "BA", "name_en": "Bosnia and Herzegovina", "name_ru": "Босния и Герцеговина"},
+    {"code": "BG", "name_en": "Bulgaria", "name_ru": "Болгария"},
+    {"code": "HR", "name_en": "Croatia", "name_ru": "Хорватия"},
+    {"code": "CY", "name_en": "Cyprus", "name_ru": "Кипр"},
+    {"code": "CZ", "name_en": "Czechia", "name_ru": "Чехия"},
+    {"code": "DK", "name_en": "Denmark", "name_ru": "Дания"},
+    {"code": "EE", "name_en": "Estonia", "name_ru": "Эстония"},
+    {"code": "FI", "name_en": "Finland", "name_ru": "Финляндия"},
+    {"code": "FR", "name_en": "France", "name_ru": "Франция"},
+    {"code": "DE", "name_en": "Germany", "name_ru": "Германия"},
+    {"code": "GR", "name_en": "Greece", "name_ru": "Греция"},
+    {"code": "HU", "name_en": "Hungary", "name_ru": "Венгрия"},
+    {"code": "IS", "name_en": "Iceland", "name_ru": "Исландия"},
+    {"code": "IE", "name_en": "Ireland", "name_ru": "Ирландия"},
+    {"code": "IT", "name_en": "Italy", "name_ru": "Италия"},
+    {"code": "LV", "name_en": "Latvia", "name_ru": "Латвия"},
+    {"code": "LI", "name_en": "Liechtenstein", "name_ru": "Лихтенштейн"},
+    {"code": "LT", "name_en": "Lithuania", "name_ru": "Литва"},
+    {"code": "LU", "name_en": "Luxembourg", "name_ru": "Люксембург"},
+    {"code": "MT", "name_en": "Malta", "name_ru": "Мальта"},
+    {"code": "MC", "name_en": "Monaco", "name_ru": "Монако"},
+    {"code": "ME", "name_en": "Montenegro", "name_ru": "Черногория"},
+    {"code": "NL", "name_en": "Netherlands", "name_ru": "Нидерланды"},
+    {"code": "MK", "name_en": "North Macedonia", "name_ru": "Северная Македония"},
+    {"code": "NO", "name_en": "Norway", "name_ru": "Норвегия"},
+    {"code": "PL", "name_en": "Poland", "name_ru": "Польша"},
+    {"code": "PT", "name_en": "Portugal", "name_ru": "Португалия"},
+    {"code": "RO", "name_en": "Romania", "name_ru": "Румыния"},
+    {"code": "SM", "name_en": "San Marino", "name_ru": "Сан-Марино"},
+    {"code": "RS", "name_en": "Serbia", "name_ru": "Сербия"},
+    {"code": "SK", "name_en": "Slovakia", "name_ru": "Словакия"},
+    {"code": "SI", "name_en": "Slovenia", "name_ru": "Словения"},
+    {"code": "ES", "name_en": "Spain", "name_ru": "Испания"},
+    {"code": "SE", "name_en": "Sweden", "name_ru": "Швеция"},
+    {"code": "CH", "name_en": "Switzerland", "name_ru": "Швейцария"},
+    {"code": "UA", "name_en": "Ukraine", "name_ru": "Украина"},
+    {"code": "GB", "name_en": "United Kingdom", "name_ru": "Великобритания"},
+    {"code": "VA", "name_en": "Vatican City", "name_ru": "Ватикан"},
+    {"code": "TR", "name_en": "Türkiye", "name_ru": "Турция"},
+    # Asia / Middle East (D-004)
+    {"code": "AE", "name_en": "United Arab Emirates", "name_ru": "ОАЭ"},
+    {"code": "TH", "name_en": "Thailand", "name_ru": "Таиланд"},
+    {"code": "VN", "name_en": "Vietnam", "name_ru": "Вьетнам"},
+    {"code": "KH", "name_en": "Cambodia", "name_ru": "Камбоджа"},
+    {"code": "CN", "name_en": "China", "name_ru": "Китай"},
+    {"code": "IN", "name_en": "India", "name_ru": "Индия"},
+]
+
+
+def seed_countries_sync(bind) -> None:
+    """Insert-if-missing countries by ISO code (D-004). No commit.
+
+    Existing rows are never updated: statuses are owner-managed data and
+    must not be reset by re-running the seed / migrations.
+    """
+    existing = {code for (code,) in bind.execute(select(Country.code))}
+    missing = [
+        dict(item, promotion_status="approved_for_promotion")
+        for item in COUNTRIES
+        if item["code"] not in existing
+    ]
+    if missing:
+        bind.execute(insert(Country), missing)
+
+
+async def seed_countries(session: AsyncSession) -> None:
+    """Async countries variant for the test suite (commits when done)."""
+
+    def _run(sync_session) -> None:
+        seed_countries_sync(sync_session)
 
     await session.run_sync(_run)
     await session.commit()

@@ -1,0 +1,268 @@
+"""Router-bot Telegram handlers (MVP-004) — thin wrappers.
+
+All business logic lives in ``app.bot.services``; these handlers only
+parse Telegram updates, call the services and render texts/keyboards
+(ROUTER_BOT_SPEC.md). Scenario buttons answer with neutral informational
+placeholders — the Intent Engine arrives with MVP-005.
+
+Requires aiogram (never imported by the Telegram-free service tests).
+"""
+
+from typing import Optional
+
+from aiogram import F, Router
+from aiogram.filters import CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+)
+from sqlalchemy import select
+
+from app.bot import services
+from app.bot.services import CountrySelectionError
+from app.bot.texts import MENU_LABELS, MINI_APP_LABEL, text
+from app.core.config import get_settings
+from app.core.db import get_session_factory
+from app.models.geo import Country
+from app.models.identity import TelegramAccount, User
+
+router = Router(name="router_bot")
+
+# Menu labels of BOTH languages resolve to the same action, so the old
+# keyboard still works right after a locale switch.
+_ACTION_BY_LABEL: dict[str, str] = {
+    label: action
+    for action, labels in MENU_LABELS.items()
+    for label in labels.values()
+}
+
+
+class CountrySelection(StatesGroup):
+    waiting_country = State()
+
+
+def _menu_keyboard(locale: str) -> ReplyKeyboardMarkup:
+    rows = [
+        [MENU_LABELS["travel"][locale]],
+        [MENU_LABELS["membership"][locale], MENU_LABELS["income"][locale]],
+        [MENU_LABELS["consultation"][locale], MENU_LABELS["my_status"][locale]],
+        [MENU_LABELS["language"][locale], MENU_LABELS["country"][locale]],
+    ]
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=btn) for btn in row] for row in rows],
+        resize_keyboard=True,
+    )
+
+
+def _mini_app_inline(locale: str) -> Optional[InlineKeyboardMarkup]:
+    """Inline url-button for the Mini App; hidden when URL is not configured."""
+    url = get_settings().mini_app_url
+    if not url:
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=MINI_APP_LABEL[locale], url=url)]
+        ]
+    )
+
+
+def _country_keyboard(locale: str, countries: list[Country]) -> ReplyKeyboardMarkup:
+    """Localized country buttons, 3 per row (D-004 reference list)."""
+    names = sorted(c.name_ru if locale == "ru" else c.name_en for c in countries)
+    rows = [names[i : i + 3] for i in range(0, len(names), 3)]
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=btn) for btn in row] for row in rows],
+        resize_keyboard=True,
+    )
+
+
+async def _load_selectable_countries() -> list[Country]:
+    """All countries except promotion_status='disabled' (D-004)."""
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        return list(
+            (
+                await session.execute(
+                    select(Country)
+                    .where(Country.promotion_status != "disabled")
+                    .order_by(Country.name_en)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+def _country_by_label(
+    countries: list[Country], label: str, locale: str
+) -> Optional[Country]:
+    for country in countries:
+        if (country.name_ru if locale == "ru" else country.name_en) == label:
+            return country
+    # The other language is accepted too (mixed-language keyboards).
+    for country in countries:
+        if label in (country.name_ru, country.name_en):
+            return country
+    return None
+
+
+async def _resolve_bot_user(telegram_user_id: int) -> Optional[User]:
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        account = (
+            await session.execute(
+                select(TelegramAccount).where(
+                    TelegramAccount.telegram_user_id == telegram_user_id
+                )
+            )
+        ).scalar_one_or_none()
+        if account is None:
+            return None
+        return await session.get(User, account.user_id)
+
+
+async def _prompt_country(message: Message, locale: str) -> None:
+    countries = await _load_selectable_countries()
+    await message.answer(
+        text(locale, "country_select"),
+        reply_markup=_country_keyboard(locale, countries),
+    )
+
+
+async def _apply_country_choice(
+    message: Message, state: FSMContext, user: User, label: str
+) -> None:
+    """Resolve the pressed label to a country and persist it (D-004)."""
+    locale = user.locale
+    countries = await _load_selectable_countries()
+    country = _country_by_label(countries, label.strip(), locale)
+    if country is None:
+        await message.answer(
+            text(locale, "country_not_found"),
+            reply_markup=_country_keyboard(locale, countries),
+        )
+        return
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        try:
+            saved = await services.set_country(session, user.id, country.code)
+        except CountrySelectionError:
+            await message.answer(
+                text(locale, "country_unavailable"),
+                reply_markup=_country_keyboard(locale, countries),
+            )
+            return
+    await state.set_state(None)
+    display = saved.name_ru if locale == "ru" else saved.name_en
+    await message.answer(
+        text(locale, "country_changed", country=display),
+        reply_markup=_menu_keyboard(locale),
+    )
+
+
+@router.message(CommandStart())
+async def cmd_start(
+    message: Message, command: CommandObject, state: FSMContext
+) -> None:
+    if message.from_user is None:
+        return
+    payload = (command.args or "").strip() or None
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        result = await services.handle_start(
+            session,
+            telegram_user_id=message.from_user.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+            last_name=message.from_user.last_name,
+            language_code=message.from_user.language_code,
+            payload_code=payload,
+        )
+    locale = result.language
+    greeting = text(locale, "start_new") if result.is_new else text(
+        locale, "start_back"
+    )
+    if result.need_country_selection:
+        await message.answer(greeting)
+        await state.set_state(CountrySelection.waiting_country)
+        await _prompt_country(message, locale)
+        return
+    await message.answer(greeting, reply_markup=_menu_keyboard(locale))
+    inline = _mini_app_inline(locale)
+    if inline is not None:
+        await message.answer(MINI_APP_LABEL[locale], reply_markup=inline)
+
+
+@router.message(CountrySelection.waiting_country)
+async def on_country_chosen(message: Message, state: FSMContext) -> None:
+    """Resolve a pressed country button through set_country (D-004 rules)."""
+    if message.from_user is None or message.text is None:
+        return
+    user = await _resolve_bot_user(message.from_user.id)
+    if user is None:
+        await state.set_state(None)
+        return
+    await _apply_country_choice(message, state, user, message.text)
+
+
+@router.message(F.text.in_(set(_ACTION_BY_LABEL)))
+async def on_menu_action(message: Message, state: FSMContext) -> None:
+    if message.from_user is None or message.text is None:
+        return
+    action = _ACTION_BY_LABEL.get(message.text)
+    user = await _resolve_bot_user(message.from_user.id)
+    if user is None:
+        return
+    locale = user.locale
+    user_id = user.id
+
+    if action == "language":
+        new_locale = "en" if locale == "ru" else "ru"
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            await services.change_language(session, user_id, new_locale)
+        await message.answer(
+            text(new_locale, "language_changed"),
+            reply_markup=_menu_keyboard(new_locale),
+        )
+        return
+    if action == "country":
+        await state.set_state(CountrySelection.waiting_country)
+        await _prompt_country(message, locale)
+        return
+    if action == "consultation":
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            await services.request_consultation(session, user_id)
+        await message.answer(text(locale, "consultation_requested"))
+        return
+    if action == "my_status":
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            summary = await services.get_registration_summary(session, user_id)
+        country_line = (
+            text(locale, "my_status_country_unset")
+            if user.country_code is None
+            else text(locale, "my_status_country", country=user.country_code)
+        )
+        await message.answer(
+            "\n".join(
+                [
+                    text(locale, "my_status_header"),
+                    country_line,
+                    text(
+                        locale,
+                        "my_status_registration",
+                        status=summary.current_status,
+                    ),
+                ]
+            )
+        )
+        return
+    # Scenario stubs: travel / membership / income (neutral placeholders).
+    await message.answer(text(locale, action or "error"))

@@ -8,6 +8,7 @@ from app.models.crm import (
     TeamMembership,
     UserFunnelStageHistory,
 )
+from app.models.geo import Country
 from app.models.identity import (
     Interest,
     Permission,
@@ -19,6 +20,8 @@ from app.models.identity import (
     UserRole,
     role_permissions,
 )
+from app.models.marketing import ShareLink, TouchEvent
+from app.models.operations import Notification
 from app.models.registration import (
     Consultation,
     MentorAssignment,
@@ -45,4 +48,8 @@ __all__ = [
     "Consultation",
     "MentorAssignment",
     "RegistrationVerification",
+    "Country",
+    "ShareLink",
+    "TouchEvent",
+    "Notification",
 ]

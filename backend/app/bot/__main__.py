@@ -1,0 +1,84 @@
+"""Router bot process entry point: ``python -m app.bot``.
+
+Behaviour (ROUTER_BOT_SPEC.md / TELEGRAM_INTEGRATION.md):
+
+* ``BOT_TOKEN`` empty → a warning is logged and the process exits 0 (the
+  bot is optional in dev; compose runs it under the ``bot`` profile).
+* Otherwise: aiogram long polling (webhook requires a public URL — a
+  future task) plus an outbox poller that delivers ``pending``
+  notifications every 5 seconds and marks them sent/failed.
+"""
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+
+from aiogram import Bot, Dispatcher
+from aiogram.fsm.storage.memory import MemoryStorage
+
+from app.bot.handlers import router as bot_router
+from app.bot.services import process_pending_notifications
+from app.core.config import get_settings
+from app.core.db import get_session_factory
+
+logger = logging.getLogger("tgi.bot")
+
+OUTBOX_POLL_INTERVAL_SECONDS = 5.0
+OUTBOX_BATCH_SIZE = 20
+
+
+async def _send_telegram_message(bot: Bot, telegram_user_id: int, message: str) -> None:
+    await bot.send_message(chat_id=telegram_user_id, text=message)
+
+
+async def run_outbox_poller(bot: Bot, interval: float = OUTBOX_POLL_INTERVAL_SECONDS) -> None:
+    """Loop: pending notifications → send → mark sent/failed (every 5s)."""
+    session_factory = get_session_factory()
+
+    async def sender(telegram_user_id: int, message: str) -> None:
+        await _send_telegram_message(bot, telegram_user_id, message)
+
+    logger.info("Outbox poller started (interval=%.1fs)", interval)
+    while True:
+        try:
+            await process_pending_notifications(
+                session_factory, sender, batch_size=OUTBOX_BATCH_SIZE
+            )
+        except Exception:  # noqa: BLE001 — the poller must survive DB hiccups
+            logger.exception("Outbox poll cycle failed")
+        await asyncio.sleep(interval)
+
+
+async def main() -> int:
+    settings = get_settings()
+    if not settings.bot_token:
+        logger.warning(
+            "BOT_TOKEN is not configured — the router bot will not start. "
+            "Set BOT_TOKEN in .env to enable Telegram polling (exit 0)."
+        )
+        return 0
+
+    bot = Bot(token=settings.bot_token)
+    dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher.include_router(bot_router)
+
+    outbox_task = asyncio.create_task(run_outbox_poller(bot))
+    logger.info("Router bot started (long polling)")
+    try:
+        await dispatcher.start_polling(bot)
+    finally:
+        outbox_task.cancel()
+        try:
+            await outbox_task
+        except asyncio.CancelledError:
+            pass
+        await bot.session.close()
+    return 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    raise SystemExit(asyncio.run(main()))
