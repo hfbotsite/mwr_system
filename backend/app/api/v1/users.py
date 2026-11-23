@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.db import get_session
-from app.core.security import hash_password, internal_key_auth
+from app.core.security import hash_password
 from app.models.identity import (
     Interest,
     Role,
@@ -20,7 +20,8 @@ from app.models.identity import (
 )
 from app.schemas.identity import UserCreate, UserOut
 
-router = APIRouter(dependencies=[Depends(internal_key_auth)])
+# Auth is enforced once on the aggregated /api/v1 router (see router.py).
+router = APIRouter()
 
 VALID_INTEREST_SOURCES = ("bot", "mini_app", "admin")
 

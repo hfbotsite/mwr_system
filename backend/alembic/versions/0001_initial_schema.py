@@ -21,7 +21,9 @@ depends_on: Union[str, Sequence[str], None] = None
 def upgrade() -> None:
     op.create_table(
         "users",
-        sa.Column("id", sa.BigInteger(), primary_key=True),
+        sa.Column(
+            "id", sa.Integer().with_variant(sa.BigInteger(), "postgresql"), primary_key=True
+        ),
         sa.Column("email", sa.String(length=255), nullable=True),
         sa.Column("password_hash", sa.String(length=255), nullable=True),
         sa.Column("display_name", sa.String(length=255), nullable=True),
@@ -34,20 +36,22 @@ def upgrade() -> None:
             "created_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("now()"),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("now()"),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.UniqueConstraint("email", name="uq_users_email"),
     )
 
     op.create_table(
         "telegram_accounts",
-        sa.Column("id", sa.BigInteger(), primary_key=True),
+        sa.Column(
+            "id", sa.Integer().with_variant(sa.BigInteger(), "postgresql"), primary_key=True
+        ),
         sa.Column("user_id", sa.BigInteger(), nullable=False),
         sa.Column("telegram_user_id", sa.BigInteger(), nullable=False),
         sa.Column("username", sa.String(length=64), nullable=True),
@@ -62,7 +66,7 @@ def upgrade() -> None:
             "created_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("now()"),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.ForeignKeyConstraint(
             ["user_id"], ["users.id"], name="fk_tg_accounts_user", ondelete="RESTRICT"
@@ -72,7 +76,9 @@ def upgrade() -> None:
 
     op.create_table(
         "roles",
-        sa.Column("id", sa.BigInteger(), primary_key=True),
+        sa.Column(
+            "id", sa.Integer().with_variant(sa.BigInteger(), "postgresql"), primary_key=True
+        ),
         sa.Column("code", sa.String(length=32), nullable=False),
         sa.Column("name_en", sa.String(length=64), nullable=True),
         sa.Column("name_ru", sa.String(length=64), nullable=True),
@@ -82,7 +88,9 @@ def upgrade() -> None:
 
     op.create_table(
         "permissions",
-        sa.Column("id", sa.BigInteger(), primary_key=True),
+        sa.Column(
+            "id", sa.Integer().with_variant(sa.BigInteger(), "postgresql"), primary_key=True
+        ),
         sa.Column("code", sa.String(length=64), nullable=False),
         sa.UniqueConstraint("code", name="uq_permissions_code"),
     )
@@ -110,7 +118,7 @@ def upgrade() -> None:
             "assigned_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("now()"),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.Column("assigned_by", sa.BigInteger(), nullable=True),
         sa.ForeignKeyConstraint(
@@ -129,7 +137,9 @@ def upgrade() -> None:
 
     op.create_table(
         "interests",
-        sa.Column("id", sa.BigInteger(), primary_key=True),
+        sa.Column(
+            "id", sa.Integer().with_variant(sa.BigInteger(), "postgresql"), primary_key=True
+        ),
         sa.Column("code", sa.String(length=32), nullable=False),
         sa.Column("name_en", sa.String(length=64), nullable=True),
         sa.Column("name_ru", sa.String(length=64), nullable=True),
@@ -147,7 +157,7 @@ def upgrade() -> None:
             "created_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("now()"),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
         sa.ForeignKeyConstraint(
             ["user_id"],

@@ -52,16 +52,27 @@ cd backend
 python -m venv .venv
 .venv/Scripts/pip install -e ".[dev]"
 
-# 4. Миграции + сид ролей/прав
-DATABASE_URL=postgresql+asyncpg://tgi:tgi@localhost:5432/tgi alembic upgrade head
+# 4. Миграции + сид ролей/прав — ВНУТРИ КОМПОЗ-СЕТИ.
+#    Хост-порт 5432 на этой машине занят нативным сервисом PostgreSQL, поэтому
+#    БД контейнера доступна только как host `db` внутри сети compose
+#    (asyncpg к localhost:5432 попадает в чужой сервер).
+docker compose run --rm -e DATABASE_URL=postgresql+asyncpg://tgi:tgi@db:5432/tgi api alembic upgrade head
 
-# 5. API (compose: http://localhost:8001, локальный uvicorn: 8000)
-.venv/Scripts/uvicorn app.main:app --reload
+# 5. API: docker compose up -d api → http://127.0.0.1:8001
+#    Локальный uvicorn (без контейнера) к контейнерной БД не подключится —
+#    используйте compose-api, пока host-порт для db не выделен.
 
-# 6. Тесты (SQLite по умолчанию; для PostgreSQL задайте TEST_DATABASE_URL)
+# 6. Тесты (SQLite по умолчанию):
 .venv/Scripts/pytest -v
+#    Тот же набор против PostgreSQL (в сети compose):
+docker compose run --rm -u root -v "$(pwd -W 2>/dev/null || pwd)/backend/tests:/app/tests" \
+  -e TEST_DATABASE_URL=postgresql+asyncpg://tgi:tgi@db:5432/tgi \
+  api sh -c "pip install -q pytest pytest-asyncio httpx aiosqlite && python -m pytest -v"
 ```
 
-Примечание: в `docker-compose.yml` API публикуется на порту **8001** (порт 8000 занят другим локальным проектом); внутри контейнера — 8000.
+Примечания:
+- в `docker-compose.yml` API публикуется только на loopback `127.0.0.1:8001` (порт 8000 занят другим локальным проектом); db без host-порта, redis — `127.0.0.1:6379`;
+- миграции гоняются из контейнера (`docker compose run … alembic …`), smoke-тест миграций (`tests/test_migrations.py`) ловит дрейф моделей и миграций на SQLite;
+- Windows Docker Desktop: прямой asyncpg-доступ к контейнерной БД через published port на этой машине невозможен (host 5432 занят нативным PostgreSQL) — это задокументированная особенность окружения, не баг продукта.
 
-Health-check: `GET http://localhost:8001/health` (compose) — без авторизации. Защищённые эндпоинты: заголовок `X-Internal-Key` (значение из `.env`).
+Health-check: `GET http://127.0.0.1:8001/health` (compose) — без авторизации. Защищённые эндпоинты: заголовок `X-Internal-Key` (значение из `.env`).

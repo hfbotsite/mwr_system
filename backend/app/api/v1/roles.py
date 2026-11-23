@@ -5,11 +5,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_session
-from app.core.security import internal_key_auth
 from app.models.identity import Role
 from app.schemas.identity import RoleOut
 
-router = APIRouter(dependencies=[Depends(internal_key_auth)])
+# Auth is enforced once on the aggregated /api/v1 router (see router.py).
+router = APIRouter()
 
 
 @router.get("/roles", response_model=list[RoleOut])

@@ -5,8 +5,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-tgi}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tgi}
       POSTGRES_DB: ${POSTGRES_DB:-tgi}
-    ports:
-      - "5432:5432"
+    # No host port publishing: a native PostgreSQL service occupies host
+    # 5432, and all dev access to this DB goes through the compose network
+    # (docker compose run/exec). This also keeps dev credentials off the LAN.
     volumes:
       - tgi_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -18,21 +19,36 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   api:
     build: ./backend
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     env_file: .env
     environment:
-      # Inside the compose network the db is reachable as `db`, not localhost.
+      # Inside the compose network db/redis are reachable by service name,
+      # not as localhost (values from .env are host-oriented overrides).
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tgi}:${POSTGRES_PASSWORD:-tgi}@db:5432/${POSTGRES_DB:-tgi}
+      REDIS_URL: redis://redis:6379/0
     ports:
       # Host port 8000 is occupied by another local project; TGI API is
       # exposed on 8001 (container still listens on 8000).
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 volumes:

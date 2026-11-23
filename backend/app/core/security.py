@@ -44,7 +44,11 @@ def verify_internal_key(
             detail="Internal API key is not configured",
         )
     provided = request.headers.get(INTERNAL_KEY_HEADER, "")
-    if not secrets.compare_digest(provided, settings.internal_api_key):
+    # Compare bytes: header values may contain non-ASCII characters after
+    # latin-1 decoding, which breaks str-based compare_digest with a TypeError.
+    if not secrets.compare_digest(
+        provided.encode("utf-8"), settings.internal_api_key.encode("utf-8")
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing internal API key",

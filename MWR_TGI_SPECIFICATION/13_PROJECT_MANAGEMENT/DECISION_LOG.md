@@ -46,6 +46,7 @@
 8. Коллизии имён сущностей: Audience.User Events vs Analytics.Events → единое определение события; Marketing.Sources → Traffic Sources; Content.Sources → Content Sources.
 9. Эндпоинты согласий `/consents` (отзыв — приёмочный сценарий ТЗ §7.2-16) — `API_SPECIFICATION.md`.
 10. Сущности Share Links / Referrers / Touch Events и генерация ref-кодов (D-015) — `ERD.md`, `API_SPECIFICATION.md`.
+11. Инфраструктура тестов (из QA MVP-001): контейнерный pytest-прогон «из коробки» (dev-stage в Dockerfile с dev-зависимостями и tests/) — до настройки CI; lockfile зависимостей; схема аутентификации не-dev (fail-fast на дефолтном ключе, docs off) — при заполнении `ACCESS_CONTROL.md`.
 
 ## Зафиксированные противоречия/риски ТЗ (для сведения)
 

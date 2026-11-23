@@ -19,7 +19,11 @@ def get_engine() -> AsyncEngine:
     """Return the process-wide async engine (created lazily)."""
     global _engine, _session_factory
     if _engine is None:
-        _engine = create_async_engine(get_settings().database_url, echo=False)
+        # pool_pre_ping: survive db container restarts without stale-connection
+        # errors on the first request afterwards.
+        _engine = create_async_engine(
+            get_settings().database_url, echo=False, pool_pre_ping=True
+        )
         _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine
 
