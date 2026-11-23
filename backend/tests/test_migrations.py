@@ -1,8 +1,9 @@
 """Migration smoke test: alembic upgrade head -> downgrade base -> upgrade head.
 
-Runs the real Alembic chain against an ephemeral SQLite database to catch
-drift between models and migrations early (review #1, P1). The PostgreSQL
-path of the same chain is verified manually via
+Runs the real Alembic chain against an ephemeral SQLite database (temp dir,
+writable for both host runs and the non-root container user in api-test)
+to catch drift between models and migrations early (review #1, P1). The
+PostgreSQL path of the same chain is verified manually via
 ``docker compose run --rm -e DATABASE_URL=postgresql+asyncpg://tgi:tgi@db:5432/tgi api alembic upgrade head``
 until a CI job runs it (see DECISION_LOG tech checklist).
 """
@@ -10,16 +11,14 @@ until a CI job runs it (see DECISION_LOG tech checklist).
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-# Ephemeral DB dedicated to this test; never points at the shared test DB.
-MIGRATION_DB_URL = "sqlite+aiosqlite:///./mig_smoke.db"
-MIGRATION_DB_FILE = BACKEND_DIR / "mig_smoke.db"
 
 
-def _run_alembic(*args: str) -> None:
-    env = {**os.environ, "DATABASE_URL": MIGRATION_DB_URL}
+def _run_alembic(database_url: str, *args: str) -> None:
+    env = {**os.environ, "DATABASE_URL": database_url}
     result = subprocess.run(
         [sys.executable, "-m", "alembic", *args],
         cwd=BACKEND_DIR,
@@ -36,10 +35,11 @@ def _run_alembic(*args: str) -> None:
 
 def test_migration_chain_upgrade_downgrade_upgrade() -> None:
     """Full chain runs twice on a fresh DB; re-upgrade is idempotent."""
-    MIGRATION_DB_FILE.unlink(missing_ok=True)
-    try:
-        _run_alembic("upgrade", "head")
-        _run_alembic("downgrade", "base")
-        _run_alembic("upgrade", "head")
-    finally:
-        MIGRATION_DB_FILE.unlink(missing_ok=True)
+    # Ephemeral DB dedicated to this test; temp dir works everywhere
+    # (repo checkout on the host, read-only-ish /app in the dev container).
+    with tempfile.TemporaryDirectory(prefix="tgi_mig_smoke_") as tmp:
+        # as_posix: sqlite URLs need forward slashes on Windows hosts.
+        database_url = f"sqlite+aiosqlite:///{Path(tmp).as_posix()}/mig_smoke.db"
+        _run_alembic(database_url, "upgrade", "head")
+        _run_alembic(database_url, "downgrade", "base")
+        _run_alembic(database_url, "upgrade", "head")

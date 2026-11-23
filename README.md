@@ -36,9 +36,9 @@
 - Любое изменение утверждённой концепции — только через запись в `DECISION_LOG.md`.
 - Исходное ТЗ: «Техническое задание на создание независимой международной системы привлечения клиентов MWR Life / Travel Advantage» (PDF владельца проекта; ссылки на разделы в документах имеют вид «ТЗ §N»).
 
-## Запуск для разработки (MVP-001)
+## Запуск для разработки (MVP-001 / MVP-001b)
 
-> Аутентификация `/api/v1/*` сейчас — placeholder `X-Internal-Key` до заполнения `ACCESS_CONTROL.md` (см. DECISION_LOG, технический вопрос 4). Это НЕ финальная схема доступа.
+> Аутентификация (MVP-001b, см. `MWR_TGI_SPECIFICATION/12_SECURITY_AND_QA/ACCESS_CONTROL.md`): люди — сессии `POST /api/v1/auth/login` (Bearer-токен, TTL 7 дней), сервисы (бот, фоновые задачи) — заголовок `X-Internal-Key` (trusted service principal). Telegram initData — задача Mini App (MVP-006). В не-dev окружениях пустой/дефолтный `INTERNAL_API_KEY` роняет старт (fail-fast), Swagger/ReDoc отключены.
 
 ```bash
 # 1. Окружение
@@ -58,21 +58,25 @@ python -m venv .venv
 #    (asyncpg к localhost:5432 попадает в чужой сервер).
 docker compose run --rm -e DATABASE_URL=postgresql+asyncpg://tgi:tgi@db:5432/tgi api alembic upgrade head
 
+# 4b. Bootstrap владельца (логин owner'а в API):
+docker compose run --rm -e DATABASE_URL=postgresql+asyncpg://tgi:tgi@db:5432/tgi api \
+  python -m app.cli create-owner --email owner@example.com --password '<strong-password>'
+
 # 5. API: docker compose up -d api → http://127.0.0.1:8001
 #    Локальный uvicorn (без контейнера) к контейнерной БД не подключится —
 #    используйте compose-api, пока host-порт для db не выделен.
 
 # 6. Тесты (SQLite по умолчанию):
 .venv/Scripts/pytest -v
-#    Тот же набор против PostgreSQL (в сети compose):
-docker compose run --rm -u root -v "$(pwd -W 2>/dev/null || pwd)/backend/tests:/app/tests" \
-  -e TEST_DATABASE_URL=postgresql+asyncpg://tgi:tgi@db:5432/tgi \
-  api sh -c "pip install -q pytest pytest-asyncio httpx aiosqlite && python -m pytest -v"
+#    Тот же набор против PostgreSQL — контейнерный прогон «из коробки»
+#    (сервис api-test, dev-стадия образа с tests/ и lock-зависимостями):
+docker compose run --rm api-test
 ```
 
 Примечания:
 - в `docker-compose.yml` API публикуется только на loopback `127.0.0.1:8001` (порт 8000 занят другим локальным проектом); db без host-порта, redis — `127.0.0.1:6379`;
+- `backend/requirements.lock` — зафиксированные версии (включая dev-зависимости; на текущем масштабе допустимо); образ собирается из lockfile, dev-стадия (`target: dev`) добавляет `tests/` и запускает pytest — это сервис `api-test` (`profiles: ["test"]`);
 - миграции гоняются из контейнера (`docker compose run … alembic …`), smoke-тест миграций (`tests/test_migrations.py`) ловит дрейф моделей и миграций на SQLite;
 - Windows Docker Desktop: прямой asyncpg-доступ к контейнерной БД через published port на этой машине невозможен (host 5432 занят нативным PostgreSQL) — это задокументированная особенность окружения, не баг продукта.
 
-Health-check: `GET http://127.0.0.1:8001/health` (compose) — без авторизации. Защищённые эндпоинты: заголовок `X-Internal-Key` (значение из `.env`).
+Health-check: `GET http://127.0.0.1:8001/health` (compose) — без авторизации. Защищённые эндпоинты `/api/v1/*`: `Authorization: Bearer <token>` (человек, полученный через `/auth/login`) ИЛИ `X-Internal-Key` (сервис, значение из `.env`).

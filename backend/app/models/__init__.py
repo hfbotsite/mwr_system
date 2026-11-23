@@ -5,6 +5,7 @@ from app.models.identity import (
     Interest,
     Permission,
     Role,
+    Session,
     TelegramAccount,
     User,
     UserInterest,
@@ -23,4 +24,5 @@ __all__ = [
     "UserRole",
     "Interest",
     "UserInterest",
+    "Session",
 ]

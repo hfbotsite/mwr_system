@@ -1,8 +1,9 @@
 """Pydantic v2 schemas for the identity module."""
 
+from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 INTEREST_SOURCES = ("bot", "mini_app", "admin")
 
@@ -13,6 +14,18 @@ class TelegramAccountIn(BaseModel):
     first_name: Optional[str] = Field(default=None, max_length=255)
     last_name: Optional[str] = Field(default=None, max_length=255)
     language_code: Optional[str] = Field(default=None, max_length=8)
+
+
+class TelegramAccountOut(BaseModel):
+    """Out-bound telegram account representation (review MVP-001 P2 fix)."""
+
+    telegram_user_id: int
+    username: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    language_code: Optional[str] = None
+    is_primary: bool
+    authenticated_at: Optional[datetime] = None
 
 
 class InterestIn(BaseModel):
@@ -29,6 +42,39 @@ class UserCreate(BaseModel):
     telegram_account: Optional[TelegramAccountIn] = None
     role_codes: list[str] = Field(default_factory=list)
     interests: list[InterestIn] = Field(default_factory=list)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value: object) -> object:
+        """Trim + lowercase before EmailStr validation (deterministic storage)."""
+        if value is None or not isinstance(value, str):
+            return value
+        return value.strip().lower()
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        return value.strip().lower()
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    expires_at: datetime
+
+
+class MeOut(BaseModel):
+    id: int
+    email: Optional[EmailStr]
+    display_name: Optional[str]
+    roles: list[str] = []
+    permissions: list[str] = []
 
 
 class RoleOut(BaseModel):
@@ -47,6 +93,6 @@ class UserOut(BaseModel):
     display_name: Optional[str]
     locale: str
     status: str
-    telegram_accounts: list[TelegramAccountIn] = []
+    telegram_accounts: list[TelegramAccountOut] = []
     roles: list[str] = []
     interests: list[str] = []

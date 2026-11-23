@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.auth import require_permission
 from app.core.db import get_session
 from app.core.security import hash_password
 from app.models.identity import (
@@ -20,7 +21,6 @@ from app.models.identity import (
 )
 from app.schemas.identity import UserCreate, UserOut
 
-# Auth is enforced once on the aggregated /api/v1 router (see router.py).
 router = APIRouter()
 
 VALID_INTEREST_SOURCES = ("bot", "mini_app", "admin")
@@ -40,6 +40,8 @@ async def _user_to_out(user: User) -> UserOut:
                 "first_name": acc.first_name,
                 "last_name": acc.last_name,
                 "language_code": acc.language_code,
+                "is_primary": acc.is_primary,
+                "authenticated_at": acc.authenticated_at,
             }
             for acc in user.telegram_accounts
         ],
@@ -61,7 +63,12 @@ async def _get_user(session: AsyncSession, user_id: int) -> Optional[User]:
     return result.scalar_one_or_none()
 
 
-@router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/users",
+    response_model=UserOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("users:write"))],
+)
 async def create_user(
     payload: UserCreate,
     session: AsyncSession = Depends(get_session),
@@ -167,7 +174,11 @@ async def create_user(
     return await _user_to_out(loaded)
 
 
-@router.get("/users/{user_id}", response_model=UserOut)
+@router.get(
+    "/users/{user_id}",
+    response_model=UserOut,
+    dependencies=[Depends(require_permission("users:read"))],
+)
 async def get_user(
     user_id: int,
     session: AsyncSession = Depends(get_session),

@@ -35,6 +35,16 @@ async def test_roles_with_key_returns_seven_roles(client: httpx.AsyncClient) -> 
     }
     owner = next(item for item in payload if item["code"] == "owner")
     assert owner == {"code": "owner", "name_en": "Owner", "name_ru": "Владелец"}
+    tm = next(item for item in payload if item["code"] == "team_manager")
+    assert tm == {
+        "code": "team_manager",
+        "name_en": "Team Manager",
+        "name_ru": "Руководитель команды",
+    }
+    sm = next(item for item in payload if item["code"] == "sales_manager")
+    assert sm["name_ru"] == "Руководитель продаж"
+    cm = next(item for item in payload if item["code"] == "content_manager")
+    assert cm["name_ru"] == "Контент-менеджер"
 
 
 async def test_create_and_get_user_happy_path(
@@ -68,6 +78,16 @@ async def test_create_and_get_user_happy_path(
     assert body["locale"] == "ru"
     assert body["status"] == "active"
     assert body["telegram_accounts"][0]["telegram_user_id"] == 777_001
+    # TelegramAccountOut schema (MVP-001b): full out-bound representation.
+    assert body["telegram_accounts"][0] == {
+        "telegram_user_id": 777_001,
+        "username": "happy",
+        "first_name": "Happy",
+        "last_name": None,
+        "language_code": "ru",
+        "is_primary": True,
+        "authenticated_at": None,
+    }
     assert sorted(body["roles"]) == ["owner", "partner"]
     assert body["interests"] == ["travel"]
 
@@ -112,3 +132,16 @@ async def test_create_user_duplicate_telegram_id_returns_409(
 async def test_post_users_requires_internal_key(client: httpx.AsyncClient) -> None:
     response = await client.post("/api/v1/users", json={"display_name": "X"})
     assert response.status_code == 401
+
+
+async def test_create_user_email_stored_lowercase(
+    client: httpx.AsyncClient,
+) -> None:
+    """Review MVP-001 P2: emails are normalized to lowercase on create."""
+    response = await client.post(
+        "/api/v1/users",
+        json={"email": "User@X.COM", "display_name": "Upper Case"},
+        headers=PROTECTED,
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["email"] == "user@x.com"

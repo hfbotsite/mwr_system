@@ -28,6 +28,32 @@ TEST_DATABASE_URL: str = os.environ.get(
 # The same key the application resolves from Settings/.env.
 INTERNAL_KEY = get_settings().internal_api_key
 
+PROTECTED = {"X-Internal-Key": INTERNAL_KEY}
+
+
+async def create_test_owner(
+    session_factory,
+    email: str = "owner@example.com",
+    password: str = "owner-password-1",
+):
+    """Create an owner through the real service function; returns (id, email)."""
+    from app.services.identity import create_owner
+
+    async with session_factory() as db:
+        user = await create_owner(db, email, password)
+        return user.id, user.email
+
+
+async def login(client: httpx.AsyncClient, email: str, password: str) -> httpx.Response:
+    """POST /api/v1/auth/login with normalized payload."""
+    return await client.post(
+        "/api/v1/auth/login", json={"email": email, "password": password}
+    )
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
 
 @pytest.fixture
 async def engine() -> AsyncIterator:
