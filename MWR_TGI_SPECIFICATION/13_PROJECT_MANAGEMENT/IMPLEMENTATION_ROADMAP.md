@@ -1,0 +1,50 @@
+# IMPLEMENTATION_ROADMAP
+
+Статус: Draft · Источник: ТЗ §7.3, §8, §10, §11 · Связанные: TASK_BREAKDOWN.md, `../12_SECURITY_AND_QA/ACCEPTANCE_CRITERIA.md`
+
+## Phase 0 — Product Discovery & System Design (без программирования)
+
+| Блок | Содержание | Результат | Статус |
+|---|---|---|---|
+| Дни 1–2. Бизнес-модель | цели, аудитория, клиентская/партнёрская модели, KPI, ограничения MWR Life | Business Requirements | **выполнено (draft): PROJECT_CHARTER, BUSINESS_OBJECTIVES, BUSINESS_REQUIREMENTS** |
+| Дни 3–4. Пользовательские сценарии | personas, journeys, intent detection, диалоги, воронки | User Flow Specification | заготовки готовы (`03_USER_EXPERIENCE/*`, `05_CRM_AND_TEAM/*_FUNNEL.md`) — заполнить |
+| Дни 5–6. CRM и команда | карточки, модели, гибридное распределение, иерархия, роли, ручная регистрация | CRM & Team Architecture | заготовки готовы — заполнить |
+| Дни 7–8. Контент и AI | источники, обработка, переводы, публикации, compliance-гейты, intent engine | AI & Content Specification | заготовки готовы — заполнить |
+| Дни 9–10. Архитектура | схема, модули, ERD, API, интеграции, инфраструктура | Technical Architecture | **выполнено (draft): SYSTEM_ARCHITECTURE, DATABASE_DESIGN**; ERD/API/INFRASTRUCTURE — после обсуждения |
+| Дни 11–12. Интерфейсы | Web Admin, CRM, Team Dashboard, Mini App, RU/EN, прототипы | UI/UX Specification | заготовки готовы — заполнить |
+| Дни 13–15. Ревью и утверждение | полнота, противоречия, риски, критерии приёмки, мастер-промпт разработчика | Approved Development Package | ревью #1 выполнено (architect + requirements-analyst); финал — после решений владельца |
+
+Примечание ТЗ: 10–15 дней — план проектирования, не обещание готовности; согласование с MWR Life может увеличить срок.
+
+## Порядок реализации MVP (ТЗ §11)
+
+1. Единая модель пользователя и идентификации
+2. CRM и командная структура
+3. Customer и Partner Funnels
+4. Telegram Router Bot
+5. Intent Detection
+6. Mini App
+7. Web Admin
+8. Content Intelligence
+9. Автоматическая публикация
+10. Аналитика и AI Growth Engine
+
+Не строго последовательно: после утверждения общих интерфейсов и моделей данных часть модулей — параллельно. Пакеты передачи (ТЗ §10): A — Business Specification, B — System Architecture, C — UX/UI & Functional Specification, D — AI Development Master Prompt (основа — корневой `AGENTS.md`).
+
+## Критерии готовности MVP (ТЗ §7.3)
+
+- работают две языковые версии (RU/EN);
+- работают Router Bot и Mini App;
+- созданы RU/EN каналы;
+- работает Intent Detection;
+- работают две самостоятельные воронки;
+- CRM хранит пользователей и историю;
+- работает гибридная модель распределения лидов;
+- есть роли и права;
+- регистрация подтверждается вручную;
+- контентная система проходит заданные compliance-проверки;
+- работает публикация разрешённого контента;
+- доступна базовая аналитика;
+- выполнены тесты безопасности и восстановления.
+
+18 обязательных приёмочных сценариев — `../12_SECURITY_AND_QA/ACCEPTANCE_CRITERIA.md`.
