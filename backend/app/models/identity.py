@@ -1,0 +1,162 @@
+"""Identity module: unified user model, roles, permissions, interests.
+
+Implements "one person — one primary record, multiple roles and interests"
+(BUSINESS_REQUIREMENTS §1.6; DATABASE_DESIGN §2 Identity group).
+Only portable cross-database types are used here (no PostGIS types).
+"""
+
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Table,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base, TimestampMixin
+
+BIGINT_PK = BigInteger().with_variant(Integer(), "sqlite")
+
+# Association table role <-> permission (no dedicated ORM class needed).
+role_permissions = Table(
+    "role_permissions",
+    Base.metadata,
+    Column(
+        "role_id",
+        BigInteger().with_variant(Integer(), "sqlite"),
+        ForeignKey("roles.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "permission_id",
+        BigInteger().with_variant(Integer(), "sqlite"),
+        ForeignKey("permissions.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+)
+
+
+class User(TimestampMixin, Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    email: Mapped[Optional[str]] = mapped_column(
+        String(255), unique=True, nullable=True
+    )
+    password_hash: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
+    )
+    display_name: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True
+    )
+    locale: Mapped[str] = mapped_column(String(8), nullable=False, default="ru")
+    country_code: Mapped[Optional[str]] = mapped_column(String(2), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+    telegram_accounts: Mapped[list["TelegramAccount"]] = relationship(
+        back_populates="user", lazy="selectin", passive_deletes=True
+    )
+    roles: Mapped[list["Role"]] = relationship(
+        secondary="user_roles",
+        primaryjoin="User.id == UserRole.user_id",
+        secondaryjoin="Role.id == UserRole.role_id",
+        lazy="selectin",
+    )
+    interests: Mapped[list["Interest"]] = relationship(
+        secondary="user_interests", lazy="selectin"
+    )
+
+
+class TelegramAccount(Base):
+    __tablename__ = "telegram_accounts"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    telegram_user_id: Mapped[int] = mapped_column(
+        BigInteger, unique=True, nullable=False
+    )
+    username: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    first_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    last_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    language_code: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    authenticated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="telegram_accounts")
+
+
+class Role(Base):
+    __tablename__ = "roles"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    name_en: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    name_ru: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    permissions: Mapped[list["Permission"]] = relationship(
+        secondary=role_permissions, lazy="selectin"
+    )
+
+
+class Permission(Base):
+    __tablename__ = "permissions"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+
+
+class UserRole(Base):
+    __tablename__ = "user_roles"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
+    )
+    role_id: Mapped[int] = mapped_column(
+        ForeignKey("roles.id", ondelete="RESTRICT"), primary_key=True
+    )
+    assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    assigned_by: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class Interest(Base):
+    __tablename__ = "interests"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    name_en: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    name_ru: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class UserInterest(Base):
+    __tablename__ = "user_interests"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
+    )
+    interest_id: Mapped[int] = mapped_column(
+        ForeignKey("interests.id", ondelete="RESTRICT"), primary_key=True
+    )
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="admin")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
