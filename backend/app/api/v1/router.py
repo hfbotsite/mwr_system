@@ -22,13 +22,32 @@ requirement explicitly —
 * ``POST|GET /users/{id}/consultations``     require_permission("funnel:write|read") + scope
 * ``POST /users/{id}/mentor``            require_permission("teams:manage") + scope
 * ``GET /users/{id}/mentors``            require_permission("teams:read") + scope
+* ``GET /countries``                     require_permission("countries:read")
+* ``POST|PATCH /countries[/{id}]``       require_permission("countries:manage")
+* ``POST /links``                        require_permission("links:manage")
+* ``GET /links``                         require_permission("links:manage") + scope
+* ``PATCH /links/{id}``                  require_permission("links:manage") + scope
+* ``POST /notifications/send``           require_permission("notifications:send") + scope
+* ``GET /users/{id}/notifications``      require_permission("notifications:send") + scope
 
-Row-level scoping lives in app.services.access (MVP-002).
+Row-level scoping lives in app.services.access (MVP-002); share-link
+scoping is implemented in app.api.v1.links (MVP-004).
 """
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, funnels, leads, registrations, roles, teams, users
+from app.api.v1 import (
+    auth,
+    countries,
+    funnels,
+    leads,
+    links,
+    notifications,
+    registrations,
+    roles,
+    teams,
+    users,
+)
 
 router = APIRouter(prefix="/api/v1")
 router.include_router(auth.router)
@@ -38,3 +57,6 @@ router.include_router(teams.router)
 router.include_router(leads.router)
 router.include_router(funnels.router)
 router.include_router(registrations.router)
+router.include_router(countries.router)
+router.include_router(links.router)
+router.include_router(notifications.router)

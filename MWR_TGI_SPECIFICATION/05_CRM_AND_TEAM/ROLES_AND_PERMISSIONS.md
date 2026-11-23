@@ -1,9 +1,9 @@
 # ROLES_AND_PERMISSIONS.md
 
-> **Статус:** **Approved** (MVP-003, реализовано и покрыто тестами; матрица — RBAC v3; история v1→v2 — MVP-002)
-> **Источник:** ТЗ §4.8, §5 · BUSINESS_REQUIREMENTS §5 · решения владельца D-015/D-015a/D-016/D-017
-> **Реализация:** `backend/app/core/auth.py` (Principal + require_permission), `backend/app/services/access.py` (скоупы), `backend/app/models/seed.py` (сид матрицы)
-> **Связанные:** TEAM_HIERARCHY.md, LEAD_MANAGEMENT.md, REGISTRATION_VERIFICATION.md, `../11_TECHNICAL_ARCHITECTURE/DATABASE_DESIGN.md`
+> **Статус:** **Approved** (MVP-004, реализовано и покрыто тестами; матрица — RBAC v4; история v1→v2 — MVP-002, v2→v3 — MVP-003)
+> **Источник:** ТЗ §4.8, §5 · BUSINESS_REQUIREMENTS §5 · решения владельца D-015/D-015a/D-016/D-017/D-004
+> **Реализация:** `backend/app/core/auth.py` (Principal + require_permission), `backend/app/services/access.py` (скоупы), `backend/app/models/seed.py` (сид матрицы), `backend/app/api/v1/links.py` (скоуп share links)
+> **Связанные:** TEAM_HIERARCHY.md, LEAD_MANAGEMENT.md, REGISTRATION_VERIFICATION.md, ROUTER_BOT_SPEC.md, DEEP_LINKS.md, `../11_TECHNICAL_ARCHITECTURE/DATABASE_DESIGN.md`
 
 ## 1. Принципы
 
@@ -14,7 +14,7 @@
    - **Сервис** (`X-Internal-Key`: бот, фоновые workers) — доверенный principal с полным доступом; сознательное задокументированное решение MVP-001b. Записи, созданные сервисом, маркируются `NULL` в полях актора (`leads.created_by`, `user_funnel_stage_history.changed_by`, `registration_verifications.changed_by`, `consultations.created_by`, `mentor_assignments.assigned_by`), а `teams.owner_user_id` для сервисных созданий берётся из тела запроса или остаётся `NULL`.
 4. Permission решает, доступен ли эндпоинт вообще (иначе **403**). Скоуп решает, к каким строкам данных применим вызов: чужие данные — **403** («Access to this user's CRM data is denied»), несуществующие объекты — **404**.
 
-## 2. Permissions (12)
+## 2. Permissions (16)
 
 | Permission | Значение |
 |---|---|
@@ -30,10 +30,14 @@
 | `funnel:write` | добавление записей в append-only историю стадий; фиксация консультаций (по скоупу) |
 | `registrations:read` | чтение статуса верификации, истории верификаций и сводки дат пользователя (по скоупу; MVP-003) |
 | `registrations:verify` | верификация: добавление записей статуса регистрации (по скоупу; MVP-003) |
+| `links:manage` | share links (D-015): создание `POST /links`, просмотр `GET /links` (со скоупом), отзыв `PATCH /links/{id}` (MVP-004) |
+| `countries:read` | просмотр справочника стран (география D-004; MVP-004) |
+| `countries:manage` | управление справочником стран: создание и ручные статусы владельца (MVP-004) |
+| `notifications:send` | постановка уведомлений в outbox и просмотр истории отправок (по скоупу; MVP-004) |
 
 Расширение матрицы новыми разделами (контент, аналитика и т.д.) — через новые permissions и запись в DECISION_LOG.
 
-## 3. Матрица «роль × permission» (RBAC v3)
+## 3. Матрица «роль × permission» (RBAC v4)
 
 | | owner | team_manager | partner | sales_manager | content_manager | analyst | viewer |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -49,27 +53,32 @@
 | `funnel:write` | ✔ | ✔ | ✔ | ✔ | | | |
 | `registrations:read` | ✔ | ✔ | ✔ | ✔ | | | |
 | `registrations:verify` | ✔ | ✔ | | ✔ | | | |
+| `links:manage` | ✔ | ✔ | ✔ | ✔ | | | |
+| `countries:read` | ✔ | ✔ | | | | | |
+| `countries:manage` | ✔ | | | | | | |
+| `notifications:send` | ✔ | ✔ | | | | | |
 
-Число грантов по ролям (проверяется тестом): owner = 12, team_manager = 11, partner = 5, sales_manager = 5, analyst = 2, viewer = 2, content_manager = 1 (всего 38 пар).
+Число грантов по ролям (проверяется тестом): owner = 16, team_manager = 14, partner = 6, sales_manager = 6, analyst = 2, viewer = 2, content_manager = 1 (всего 47 пар, 16 permissions).
 
 Примечания:
 - `content_manager` получает `roles:read` как базовый навигационный доступ; `content:*` появятся вместе с контент-модулем (MVP-004/005).
 - `viewer` — только «разрешённые данные» (ТЗ §4.8): справочники ролей и команд.
 - У partner нет `leads:create`: в MVP-002 лиды создают владелец проекта / руководители команд / сервисные интеграции (бот, будущие задачи). Партнёрский «личный шеринг» обычных пользователей попадает в Central-пул (D-015a) — источник лидов, не ручная операция партнёра.
 - **MVP-003:** у partner `registrations:read` без `registrations:verify` — партнёр видит статус верификации своих пользователей, но не подтверждает регистрацию/членство (инвариант 8 AGENTS.md: подтверждение — только вручную ответственным сотрудником). `sales_manager` получает verify по скоупу «назначенные ему лиды» (ТЗ §4.8 «Sales Manager — назначенные лиды»).
+- **MVP-004:** `links:manage` у partner/sales_manager — самостоятельная генерация тегированных ссылок (D-015); у partner `countries:read`/`countries:manage` нет (география — управленческий справочник), `notifications:send` только у owner/team_manager (персональные рассылки — не партнёрская операция).
 
 ## 4. Правила скоупов (какие строки данных видит роль)
 
 Скоупы реализованы в `app/services/access.py` (`visible_team_ids`, `ensure_user_access`, `lead_scope_conditions`, `can_manage_team_members`, `can_read_team`) и применяются эндпоинтами teams/leads/funnels/registrations.
 
-| Роль | Команды (`GET /teams`) | Лиды (`GET /leads`) | Данные пользователя (истории воронок, верификация, консультации, наставники — ensure_user_access) |
-|---|---|---|---|
-| owner (проекта) | все | все | любые |
-| team_manager | команды, где он владелец (`teams.owner_user_id`) или участник с `team_role='manager'` | лиды пользователей его команд + лиды, назначенные членам его команд | члены его команд; пользователи, чьи лиды назначены членам его команд |
-| partner | команды, где он состоит участником | только лиды с `assigned_user_id == self` | пользователи, у которых есть лид, назначенный ему |
-| sales_manager | — | лиды, назначенные ему | пользователи, у которых есть лид, назначенный ему |
-| analyst | — | нет доступа (403 по permission) | **нет** — осознанное PII-ограничение, см. §6 |
-| viewer / content_manager | по membership (как правило — пусто) | нет доступа (403 по permission) | нет |
+| Роль | Команды (`GET /teams`) | Лиды (`GET /leads`) | Share links (`GET /links`, MVP-004) | Данные пользователя (истории воронок, верификация, консультации, наставники, уведомления — ensure_user_access) |
+|---|---|---|---|---|
+| owner (проекта) | все | все | все | любые |
+| team_manager | команды, где он владелец (`teams.owner_user_id`) или участник с `team_role='manager'` | лиды пользователей его команд + лиды, назначенные членам его команд | все | члены его команд; пользователи, чьи лиды назначены членам его команд |
+| partner | команды, где он состоит участником | только лиды с `assigned_user_id == self` | только созданные им (`created_by == self`) | пользователи, у которых есть лид, назначенный ему |
+| sales_manager | — | лиды, назначенные ему | только созданные им (`created_by == self`) | пользователи, у которых есть лид, назначенный ему |
+| analyst | — | нет доступа (403 по permission) | нет доступа (403 по permission) | **нет** — осознанное PII-ограничение, см. §6 |
+| viewer / content_manager | по membership (как правило — пусто) | нет доступа (403 по permission) | нет доступа (403 по permission) | нет |
 
 Дополнительно:
 - `POST /teams/{id}/members` — только владелец команды (`teams.owner_user_id`) или владелец проекта (роль owner).
@@ -78,6 +87,9 @@
 - `POST /users/{id}/mentor` (MVP-003) — `teams:manage` + скоуп; назначаемый (`user_id`) обязан иметь роль `partner` (иначе 422), наставник — существующий пользователь, не совпадающий с назначаемым (иначе 422).
 - Верификация регистрации (`POST /users/{id}/registration/status`, MVP-003) — `registrations:verify` + скоуп; чтение (`GET /users/{id}/registration[/history]`) — `registrations:read` + скоуп (partner — только чтение «своих пользователей»).
 - Личные данные пользователя (истории воронок, верификация, консультации) закрыты скоупом для **всех** ролей, включая чтение: ни у одной роли нет «анонимного» доступа к чужому профилю + стадиям.
+- Share links (MVP-004): `PATCH /links/{id}` — partner/sales_manager только свою ссылку (чужая → 403); поля кампании неизменяемы, меняется только `is_active`. Создание partner-ссылки требует `referrer_user_id` с ролью partner (иначе 422).
+- Страны (MVP-004): справочник без построчного скоупа — чтение по `countries:read` (owner/TM), управление по `countries:manage` (owner, ручные статусы D-004).
+- Уведомления (MVP-004): `POST /notifications/send` и `GET /users/{id}/notifications` — `notifications:send` + `ensure_user_access` (team_manager — только пользователям своих команд).
 
 ## 5. Серверный enforcement (как это работает)
 
@@ -94,7 +106,7 @@
 
 - Инвариант 8 (AGENTS.md): подтверждение регистрации/членства — только вручную в CRM; реализовано в MVP-003 как append-only записи верификации со статусами `registration_confirmed` / `active_membership_confirmed` (REGISTRATION_VERIFICATION.md).
 - Инвариант 9: RBAC на сервере (см. §1).
-- Матрица и скоупы покрыты тестами: `backend/tests/test_seed_reconcile.py` (reconcile, счётчики грантов v3), `test_crm_teams.py`, `test_crm_leads.py`, `test_crm_funnels.py`, `test_registrations.py`, `test_consultations.py`, `test_mentors.py` (401/403/404/409/422-сценарии по каждой роли).
+- Матрица и скоупы покрыты тестами: `backend/tests/test_seed_reconcile.py` (reconcile, счётчики грантов v4 — 47 пар / 16 permissions), `test_crm_teams.py`, `test_crm_leads.py`, `test_crm_funnels.py`, `test_registrations.py`, `test_consultations.py`, `test_mentors.py`, `test_countries_api.py`, `test_links_api.py`, `test_notifications_api.py`, `test_bot_services.py` (401/403/404/409/422-сценарии по каждой роли).
 
 ## 8. Открытые вопросы (не реализовано намеренно)
 
@@ -103,3 +115,4 @@
 - Критерий Active Partner (D-011, Open) — переход Registered Partner → Active Partner только ручной отметкой.
 - Управление ролями пользователей через API (`roles:write`) — не входило в MVP-002; роли назначаются при создании пользователя (сервисный ключ) до появления Web Admin-управления.
 - Контроль onboarding / история обучения партнёра — отдельная сущность onboarding-шагов, вне MVP-003 (PARTNER_FUNNEL.md §3).
+- Управление share links через Web Admin UI (редактирование кампаний, статистика ссылок) и ретраи failed-уведомлений — будущие задачи (MVP-004 даёт API-минимум: создание/список/отзыв; TELEGRAM_INTEGRATION.md §3).

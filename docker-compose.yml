@@ -53,6 +53,23 @@ services:
       start_period: 10s
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
 
+  # Router bot (MVP-004): long polling + notification outbox poller.
+  # Not part of the default `compose up` — run explicitly:
+  #   docker compose --profile bot up -d bot
+  # With an empty BOT_TOKEN the process logs a warning and exits 0.
+  bot:
+    build:
+      context: ./backend
+      target: base
+    profiles: ["bot"]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tgi}:${POSTGRES_PASSWORD:-tgi}@db:5432/${POSTGRES_DB:-tgi}
+    command: python -m app.bot
+
   # pytest against PostgreSQL, out of the box: docker compose run --rm api-test
   api-test:
     build:

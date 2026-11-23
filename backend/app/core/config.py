@@ -16,6 +16,12 @@ class Settings(BaseSettings):
     app_env: str = "dev"
     # Session lifetime for human principals (see ACCESS_CONTROL.md, MVP-001b).
     session_ttl_days: int = 7
+    # Router bot (MVP-004). bot_token empty → the bot process exits cleanly
+    # (warning + exit 0); BOT_USERNAME is the public link target for share
+    # links; MINI_APP_URL empty → the Mini App menu button is hidden.
+    bot_token: str = ""
+    bot_username: str = "TGIPlatformBot"
+    mini_app_url: str = ""
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
