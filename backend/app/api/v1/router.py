@@ -29,6 +29,8 @@ requirement explicitly —
 * ``PATCH /links/{id}``                  require_permission("links:manage") + scope
 * ``POST /notifications/send``           require_permission("notifications:send") + scope
 * ``GET /users/{id}/notifications``      require_permission("notifications:send") + scope
+* ``GET /intents``                       any authorized principal (reference)
+* ``GET /users/{id}/intents``            require_permission("funnel:read") + scope
 
 Row-level scoping lives in app.services.access (MVP-002); share-link
 scoping is implemented in app.api.v1.links (MVP-004).
@@ -40,6 +42,7 @@ from app.api.v1 import (
     auth,
     countries,
     funnels,
+    intents,
     leads,
     links,
     notifications,
@@ -60,3 +63,4 @@ router.include_router(registrations.router)
 router.include_router(countries.router)
 router.include_router(links.router)
 router.include_router(notifications.router)
+router.include_router(intents.router)

@@ -1,9 +1,10 @@
-"""RU/EN user-facing texts and menu labels for the router bot (MVP-004).
+"""RU/EN user-facing texts and menu labels for the router bot (MVP-004/005).
 
 Neutral scenario stubs only: the menu buttons answer with informational
-placeholders — NO business promises (AGENTS.md invariant 4). Scenario
-logic (Intent Engine) arrives with MVP-005; these texts are deliberate
-placeholders for that task.
+placeholders — NO business promises (AGENTS.md invariant 4). MVP-005 adds
+the intent flow: an intent proposal is a QUESTION to the user ("Is that
+right?") — the engine only proposes, the user decides; intent names shown
+to the user come from the intents reference (localized there).
 """
 
 from typing import Final
@@ -60,6 +61,14 @@ TEXTS: Final[dict[str, dict[str, str]]] = {
         "my_status_country": "Страна: {country}",
         "my_status_country_unset": "Страна: не выбрана",
         "my_status_registration": "Регистрация: {status}",
+        "intent_proposal": "Похоже, вас интересует «{intent}». Верно?",
+        "intent_proposal_yes": "Да",
+        "intent_proposal_manual": "Выбрать самому",
+        "intent_pick_prompt": "Выберите, что вам интересно:",
+        "intent_saved": "Сохранено: {intent}.",
+        "free_text_hint": (
+            "Я пока понимаю только кнопки меню — выберите раздел ниже."
+        ),
         "error": "Произошла ошибка. Попробуйте позже.",
     },
     "en": {
@@ -92,6 +101,14 @@ TEXTS: Final[dict[str, dict[str, str]]] = {
         "my_status_country": "Country: {country}",
         "my_status_country_unset": "Country: not set",
         "my_status_registration": "Registration: {status}",
+        "intent_proposal": "Looks like you are interested in {intent}. Is that right?",
+        "intent_proposal_yes": "Yes",
+        "intent_proposal_manual": "Choose myself",
+        "intent_pick_prompt": "Please pick what interests you:",
+        "intent_saved": "Saved: {intent}.",
+        "free_text_hint": (
+            "For now I only understand the menu buttons — please pick a section below."
+        ),
         "error": "Something went wrong. Please try again later.",
     },
 }

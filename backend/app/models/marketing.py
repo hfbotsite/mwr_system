@@ -99,6 +99,9 @@ class TouchEvent(Base):
         Index("ix_touch_events_created", "created_at"),
         Index("ix_touch_events_share_link", "share_link_id"),
         Index("ix_touch_events_user", "user_id"),
+        # Explicit name = migration 0008 (create_all must match it exactly;
+        # index=True would generate ix_touch_events_telegram_user_id).
+        Index("ix_touch_events_telegram_user", "telegram_user_id"),
     )
 
     id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
@@ -106,7 +109,7 @@ class TouchEvent(Base):
         ForeignKey("share_links.id", ondelete="SET NULL"), nullable=True
     )
     telegram_user_id: Mapped[Optional[int]] = mapped_column(
-        BigInteger, index=True, nullable=True
+        BigInteger, nullable=True
     )
     user_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True

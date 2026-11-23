@@ -1,5 +1,6 @@
 """ORM models package. Importing it registers all tables on Base.metadata."""
 
+from app.models.audience import AiResult, Intent, UserIntent
 from app.models.base import Base, TimestampMixin
 from app.models.crm import (
     FunnelStage,
@@ -52,4 +53,7 @@ __all__ = [
     "ShareLink",
     "TouchEvent",
     "Notification",
+    "Intent",
+    "UserIntent",
+    "AiResult",
 ]
