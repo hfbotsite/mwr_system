@@ -7,6 +7,11 @@ the deep-link payload is the opaque ``code``.
 * referrer_type='partner' requires ``referrer_user_id`` AND that user must
   hold the partner role (else 422) — partner links create Personal leads
   (ТЗ §4.8, D-015a); 'user'/'system' links route leads to the Central pool.
+* Cross-partner attribution is forbidden (review MVP-004a): a partner /
+  sales_manager principal may create partner/user links only with
+  ``referrer_user_id`` equal to his own user id; owner / team_manager /
+  service principals may create links on behalf of any partner. All
+  referrer refusals share one neutral detail — no existence/role oracle.
 * Row scoping (server-side, AGENTS.md invariant 9): project owner /
   team_manager see all links; partner / sales_manager only links they
   created themselves. A partner may deactivate only his own link.
@@ -36,10 +41,16 @@ router = APIRouter()
 PARTNER_REFERRER_REQUIRED_DETAIL = (
     "referrer_type='partner' requires referrer_user_id"
 )
-REFERRER_NOT_PARTNER_DETAIL = "referrer_user_id must have the partner role"
-UNKNOWN_REFERRER_DETAIL = "referrer_user_id does not exist"
+# One neutral detail for every referrer refusal (unknown id / not a
+# partner / not the principal himself): the client learns nothing about
+# which user ids exist or which roles they hold.
+INVALID_REFERRER_DETAIL = "invalid referrer_user_id"
 UNKNOWN_LINK_DETAIL = "Share link not found"
 LINK_FORBIDDEN_DETAIL = "Access to this share link is denied"
+
+# Roles that may attribute leads only to themselves (review MVP-004a);
+# owner / team_manager / service principals are unrestricted.
+SELF_REFERRER_ROLES = frozenset({"partner", "sales_manager"})
 
 # Unambiguous lowercase alphabet: no 0/o, 1/l/i (misreading-resistant for
 # copy-paste and voice). 29^10 is far beyond any realistic link volume.
@@ -88,7 +99,7 @@ def _is_full_scope(principal: Principal) -> bool:
 
 
 async def _validate_referrer(
-    session: AsyncSession, payload: ShareLinkCreate
+    session: AsyncSession, payload: ShareLinkCreate, principal: Principal
 ) -> None:
     if payload.referrer_type == "partner":
         if payload.referrer_user_id is None:
@@ -96,20 +107,36 @@ async def _validate_referrer(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=PARTNER_REFERRER_REQUIRED_DETAIL,
             )
+    # Self-referrer enforcement (review MVP-004a): a partner /
+    # sales_manager principal may attribute only to himself; anything
+    # else (another partner's id, a foreign user id, None) is refused.
+    # owner / team_manager / service principals legitimately create
+    # links on behalf of partners and stay unrestricted.
+    if (
+        not isinstance(principal, ServicePrincipal)
+        and not _is_full_scope(principal)
+        and user_role_codes(principal) & SELF_REFERRER_ROLES
+        and payload.referrer_type in ("partner", "user")
+        and payload.referrer_user_id != principal.user.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=INVALID_REFERRER_DETAIL,
+        )
     if payload.referrer_user_id is None:
         return
     user = await session.get(User, payload.referrer_user_id)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=UNKNOWN_REFERRER_DETAIL,
+            detail=INVALID_REFERRER_DETAIL,
         )
     if payload.referrer_type == "partner" and "partner" not in {
         role.code for role in user.roles
     }:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=REFERRER_NOT_PARTNER_DETAIL,
+            detail=INVALID_REFERRER_DETAIL,
         )
 
 
@@ -129,7 +156,7 @@ async def create_share_link(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="unknown source",
         )
-    await _validate_referrer(session, payload)
+    await _validate_referrer(session, payload, principal)
 
     created_by = (
         None if isinstance(principal, ServicePrincipal) else principal.user.id

@@ -190,3 +190,51 @@ async def test_country_patch_owner_managed_status(
         headers=bearer(owner["token"]),
     )
     assert missing.status_code == 404
+
+
+async def test_country_patch_null_non_nullable_rejected(
+    client: httpx.AsyncClient,
+) -> None:
+    """Explicit null for a NOT NULL column → 422 (not 500); nullable
+    fields stay clearable (review MVP-004a)."""
+    owner = await make_user(client, "owner-geo-null@example.com", role_codes=["owner"])
+    country_id = (
+        next(
+            row["id"]
+            for row in (
+                await client.get("/api/v1/countries", headers=bearer(owner["token"]))
+            ).json()
+            if row["code"] == "TH"
+        )
+    )
+
+    null_status = await client.patch(
+        f"/api/v1/countries/{country_id}",
+        json={"promotion_status": None},
+        headers=bearer(owner["token"]),
+    )
+    assert null_status.status_code == 422
+
+    null_name = await client.patch(
+        f"/api/v1/countries/{country_id}",
+        json={"name_en": None},
+        headers=bearer(owner["token"]),
+    )
+    assert null_name.status_code == 422
+
+    # nullable fields: explicit null clears them (200)
+    cleared = await client.patch(
+        f"/api/v1/countries/{country_id}",
+        json={"notes": None, "market_priority": None},
+        headers=bearer(owner["token"]),
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["notes"] is None
+    assert cleared.json()["market_priority"] is None
+
+    # the guarded fields were not touched by the failed attempts
+    unchanged = (
+        await client.get("/api/v1/countries", headers=bearer(owner["token"]))
+    ).json()
+    th = next(row for row in unchanged if row["code"] == "TH")
+    assert th["promotion_status"] == "approved_for_promotion"

@@ -49,6 +49,15 @@ async def run_outbox_poller(bot: Bot, interval: float = OUTBOX_POLL_INTERVAL_SEC
         await asyncio.sleep(interval)
 
 
+def build_dispatcher() -> Dispatcher:
+    """Dispatcher with the bot router — includes the global errors handler
+    registered on the router (unexpected exceptions are answered with the
+    localized error text, handlers.py::on_unexpected_error)."""
+    dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher.include_router(bot_router)
+    return dispatcher
+
+
 async def main() -> int:
     settings = get_settings()
     if not settings.bot_token:
@@ -59,8 +68,7 @@ async def main() -> int:
         return 0
 
     bot = Bot(token=settings.bot_token)
-    dispatcher = Dispatcher(storage=MemoryStorage())
-    dispatcher.include_router(bot_router)
+    dispatcher = build_dispatcher()
 
     outbox_task = asyncio.create_task(run_outbox_poller(bot))
     logger.info("Router bot started (long polling)")

@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.texts import text
@@ -99,7 +100,45 @@ async def handle_start(
     users alike — a touch is a fact); leads are created only for NEW
     users. An inactive/unknown payload is treated as direct: no touch,
     no lead, no error to the user.
+
+    Race safety: if a parallel transaction creates the same
+    ``telegram_user_id`` between our find and our create (unique
+    constraint), the commit raises IntegrityError — we roll back and
+    retry find-or-create ONCE, returning the existing user instead of
+    surfacing an error to the user.
     """
+    try:
+        return await _handle_start_once(
+            session,
+            telegram_user_id=telegram_user_id,
+            username=username,
+            first_name=first_name,
+            last_name=last_name,
+            language_code=language_code,
+            payload_code=payload_code,
+        )
+    except IntegrityError:
+        await session.rollback()
+        return await _handle_start_once(
+            session,
+            telegram_user_id=telegram_user_id,
+            username=username,
+            first_name=first_name,
+            last_name=last_name,
+            language_code=language_code,
+            payload_code=payload_code,
+        )
+
+
+async def _handle_start_once(
+    session: AsyncSession,
+    telegram_user_id: int,
+    username: Optional[str] = None,
+    first_name: Optional[str] = None,
+    last_name: Optional[str] = None,
+    language_code: Optional[str] = None,
+    payload_code: Optional[str] = None,
+) -> StartResult:
     account = (
         await session.execute(
             select(TelegramAccount).where(
@@ -116,9 +155,14 @@ async def handle_start(
     lead_created = False
 
     if is_new:
+        link_language = share_link.language if share_link is not None else None
+        # Protective normalization: the API accepts only 'ru'/'en'
+        # (schema Literal), but a row written directly to the DB may carry
+        # any string — anything outside SUPPORTED_LOCALES falls back to
+        # the Telegram locale, exactly as when the link has no language.
         locale = (
-            share_link.language
-            if share_link is not None and share_link.language
+            link_language
+            if link_language in SUPPORTED_LOCALES
             else locale_from_telegram(language_code)
         )
         user = User(
@@ -287,6 +331,13 @@ async def process_pending_notifications(
                         .where(Notification.status == "pending")
                         .order_by(Notification.id)
                         .limit(batch_size)
+                        # Row locks on PostgreSQL (review MVP-004a): two
+                        # concurrent pollers never grab the same row; a
+                        # locked row is skipped instead of blocking.
+                        # single-writer assumption removed — safe for N
+                        # instances on PG. SQLite ignores FOR UPDATE (the
+                        # single-connection tests stay unaffected).
+                        .with_for_update(skip_locked=True)
                     )
                 )
                 .scalars()

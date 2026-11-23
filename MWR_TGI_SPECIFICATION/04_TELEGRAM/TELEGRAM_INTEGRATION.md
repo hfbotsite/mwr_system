@@ -16,6 +16,7 @@
 
 ## 2. Подключение
 
+- Перед стартом api/bot накатить `alembic upgrade head` (общие models).
 - **Long polling** (aiogram 3 `Dispatcher.start_polling`) — режим dev/staging: не требует публичного URL и TLS.
 - **Webhook** — при публичном URL в проде; в MVP-004 не реализован (будущая задача; настройки webhookId/webhookSecret при появлении).
 - Конфигурация: `BOT_TOKEN` (пусто → бот-процесс логирует warning и завершается с кодом 0), `BOT_USERNAME` (публичный юзернейм для сборки share-ссылок), `MINI_APP_URL` (url-кнопка меню; пусто → скрыта) — `.env.example`, compose-сервис `bot` (профиль `bot`).

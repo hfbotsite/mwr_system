@@ -9,6 +9,7 @@ from itertools import count
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.bot import services
 from app.bot.services import CountrySelectionError, handle_start
@@ -266,6 +267,72 @@ async def test_unknown_payload_treated_as_direct(session) -> None:
     assert result.share_link is None
     assert result.lead_created is False
     assert await touch_count(session, await account_tg_id(session, result.user.id)) == 0
+
+
+async def test_start_link_language_falls_back_when_unsupported(session) -> None:
+    """A link language outside {ru,en} (e.g. a row written directly to the
+    DB) falls back to the Telegram locale (review MVP-004a)."""
+    link_xx = await make_link(session, language="xx")
+    result = await start(session, payload_code=link_xx.code, language_code="ru")
+    assert result.language == "ru"  # telegram fallback, not 'xx'
+
+    link_de = await make_link(session, language="de")
+    result_en = await start(session, payload_code=link_de.code, language_code=None)
+    assert result_en.language == "en"
+
+
+async def test_start_race_returns_user_created_in_parallel(
+    session, session_factory, monkeypatch
+) -> None:
+    """IntegrityError on create (unique telegram_user_id) → rollback and
+    exactly ONE retry, which must return the user the parallel transaction
+    created (review MVP-004a)."""
+    tg_id = next(_tg_counter)
+    calls = {"n": 0}
+    created_ids: list[int] = []
+    original = services._handle_start_once
+
+    async def racing(session, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # The parallel transaction wins: creates user + telegram account.
+            async with session_factory() as other:
+                winner = User(
+                    email=f"race-{tg_id}@example.com",
+                    display_name="Winner",
+                    locale="ru",
+                    status="active",
+                )
+                other.add(winner)
+                await other.flush()
+                other.add(
+                    TelegramAccount(
+                        user_id=winner.id, telegram_user_id=tg_id, is_primary=True
+                    )
+                )
+                await other.commit()
+                created_ids.append(winner.id)
+            await session.rollback()
+            raise IntegrityError(
+                "INSERT INTO telegram_accounts ...", {}, Exception("UNIQUE")
+            )
+        return await original(session, **kwargs)
+
+    monkeypatch.setattr(services, "_handle_start_once", racing)
+    result = await handle_start(
+        session, telegram_user_id=tg_id, language_code="ru", username="loser"
+    )
+
+    assert calls["n"] == 2  # exactly one retry, no loop
+    assert created_ids == [result.user.id]
+    assert result.is_new is False
+    assert result.lead_created is False
+    accounts = await session.scalar(
+        select(func.count())
+        .select_from(TelegramAccount)
+        .where(TelegramAccount.telegram_user_id == tg_id)
+    )
+    assert accounts == 1
 
 
 # --- country / language management (D-004) -----------------------------------

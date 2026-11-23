@@ -106,7 +106,7 @@ class TouchEvent(Base):
         ForeignKey("share_links.id", ondelete="SET NULL"), nullable=True
     )
     telegram_user_id: Mapped[Optional[int]] = mapped_column(
-        BigInteger, nullable=True
+        BigInteger, index=True, nullable=True
     )
     user_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True

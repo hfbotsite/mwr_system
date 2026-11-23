@@ -17,6 +17,9 @@ LinkSource = Literal[
 ]
 LinkReferrerType = Literal["partner", "user", "system"]
 DestinationFunnel = Literal["customer", "partner"]
+# Only the platform locales (bot texts are RU/EN only, texts.py LOCALES);
+# anything else would silently produce an English-locale user anyway.
+LinkLanguage = Literal["ru", "en"]
 
 
 class ShareLinkCreate(BaseModel):
@@ -24,7 +27,7 @@ class ShareLinkCreate(BaseModel):
     campaign: Optional[str] = Field(default=None, max_length=80)
     ad_group: Optional[str] = Field(default=None, max_length=80)
     creative: Optional[str] = Field(default=None, max_length=80)
-    language: Optional[str] = Field(default=None, max_length=8)
+    language: Optional[LinkLanguage] = None
     destination_funnel: Optional[DestinationFunnel] = None
     referrer_type: LinkReferrerType
     # Required for referrer_type='partner' (the lead owner); optional for

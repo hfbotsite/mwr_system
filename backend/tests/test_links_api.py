@@ -88,21 +88,19 @@ async def test_partner_referrer_link_requires_partner_role(
     assert missing.json()["detail"] == (
         "referrer_type='partner' requires referrer_user_id"
     )
-    # referrer_user_id without the partner role → 422
+    # referrer_user_id without the partner role → 422 (neutral detail)
     not_partner = await create_link(
         client, token=owner["token"], referrer_type="partner", referrer_user_id=tm["id"]
     )
     assert not_partner.status_code == 422
-    assert not_partner.json()["detail"] == (
-        "referrer_user_id must have the partner role"
-    )
-    # unknown referrer_user_id → 422
+    assert not_partner.json()["detail"] == "invalid referrer_user_id"
+    # unknown referrer_user_id → 422 (same neutral detail: no existence oracle)
     unknown = await create_link(
         client, token=owner["token"], referrer_type="user", referrer_user_id=999999
     )
     assert unknown.status_code == 422
-    assert unknown.json()["detail"] == "referrer_user_id does not exist"
-    # valid partner referrer → 201
+    assert unknown.json()["detail"] == "invalid referrer_user_id"
+    # valid partner referrer → 201 (owner may create on behalf of any partner)
     ok = await create_link(
         client,
         token=owner["token"],
@@ -111,6 +109,95 @@ async def test_partner_referrer_link_requires_partner_role(
     )
     assert ok.status_code == 201
     assert ok.json()["referrer_user_id"] == int(partner["id"])
+
+
+async def test_partner_cannot_attribute_to_another_partner(
+    client: httpx.AsyncClient,
+) -> None:
+    """Self-referrer enforcement (review MVP-004a): partner/S&M may
+    attribute partner/user links only to themselves — one neutral 422."""
+    partner_a = await make_user(client, "p-self@example.com", role_codes=["partner"])
+    partner_b = await make_user(client, "p-other@example.com", role_codes=["partner"])
+
+    cross_partner = await create_link(
+        client,
+        token=partner_a["token"],
+        referrer_type="partner",
+        referrer_user_id=partner_b["id"],
+    )
+    assert cross_partner.status_code == 422
+    assert cross_partner.json()["detail"] == "invalid referrer_user_id"
+
+    cross_user_type = await create_link(
+        client,
+        token=partner_a["token"],
+        referrer_type="user",
+        referrer_user_id=partner_b["id"],
+    )
+    assert cross_user_type.status_code == 422
+    assert cross_user_type.json()["detail"] == "invalid referrer_user_id"
+
+    # referrer_type='user' without referrer_user_id is also not allowed for
+    # a partner principal: attribution must point at himself.
+    missing = await create_link(
+        client, token=partner_a["token"], referrer_type="user"
+    )
+    assert missing.status_code == 422
+    assert missing.json()["detail"] == "invalid referrer_user_id"
+
+    # own id is always fine (partner link → Personal lead of his own)
+    own = await create_link(
+        client,
+        token=partner_a["token"],
+        referrer_type="partner",
+        referrer_user_id=partner_a["id"],
+    )
+    assert own.status_code == 201
+    assert own.json()["referrer_user_id"] == int(partner_a["id"])
+
+    own_user_type = await create_link(
+        client,
+        token=partner_a["token"],
+        referrer_type="user",
+        referrer_user_id=partner_a["id"],
+    )
+    assert own_user_type.status_code == 201
+
+
+async def test_sales_manager_cannot_attribute_to_a_foreign_user(
+    client: httpx.AsyncClient,
+) -> None:
+    """sales_manager falls under the same self-referrer rule."""
+    partner = await make_user(client, "p-sm@example.com", role_codes=["partner"])
+    sm = await make_user(client, "sm-links@example.com", role_codes=["sales_manager"])
+
+    foreign = await create_link(
+        client,
+        token=sm["token"],
+        referrer_type="partner",
+        referrer_user_id=partner["id"],
+    )
+    assert foreign.status_code == 422
+    assert foreign.json()["detail"] == "invalid referrer_user_id"
+
+    own = await create_link(
+        client,
+        token=sm["token"],
+        referrer_type="user",
+        referrer_user_id=sm["id"],
+    )
+    assert own.status_code == 201
+    assert own.json()["referrer_user_id"] == int(sm["id"])
+
+
+async def test_share_link_language_literal(client: httpx.AsyncClient) -> None:
+    """Only platform locales are accepted (schema Literal, MVP-004a)."""
+    owner = await make_user(client, "owner-lang@example.com", role_codes=["owner"])
+    bad = await create_link(client, token=owner["token"], language="de")
+    assert bad.status_code == 422
+    good = await create_link(client, token=owner["token"], language="en")
+    assert good.status_code == 201
+    assert good.json()["language"] == "en"
 
 
 async def test_link_source_validation(client: httpx.AsyncClient) -> None:

@@ -8,6 +8,7 @@ placeholders — the Intent Engine arrives with MVP-005.
 Requires aiogram (never imported by the Telegram-free service tests).
 """
 
+import logging
 from typing import Optional
 
 from aiogram import F, Router
@@ -15,6 +16,7 @@ from aiogram.filters import CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    ErrorEvent,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -32,6 +34,8 @@ from app.models.geo import Country
 from app.models.identity import TelegramAccount, User
 
 router = Router(name="router_bot")
+
+logger = logging.getLogger("tgi.bot")
 
 # Menu labels of BOTH languages resolve to the same action, so the old
 # keyboard still works right after a locale switch.
@@ -266,3 +270,39 @@ async def on_menu_action(message: Message, state: FSMContext) -> None:
         return
     # Scenario stubs: travel / membership / income (neutral placeholders).
     await message.answer(text(locale, action or "error"))
+
+
+def error_reply_text(locale: str) -> str:
+    """Localized generic error reply (pure function — unit-testable)."""
+    return text(locale, "error")
+
+
+@router.errors()
+async def on_unexpected_error(event: ErrorEvent) -> bool:
+    """Global safety net (review MVP-004a): an unexpected exception in any
+    handler is logged and answered with the localized ``error`` text.
+
+    The user is resolved by telegram id where possible (unknown users get
+    the English text). Failures inside the reply path itself are only
+    logged — an error handler must never raise. Returns True to stop
+    propagation after handling.
+    """
+    logger.exception(
+        "Unhandled exception while processing an update",
+        exc_info=event.exception,
+    )
+    message = event.update.message
+    locale = "en"
+    if message is not None and message.from_user is not None:
+        try:
+            user = await _resolve_bot_user(message.from_user.id)
+            if user is not None:
+                locale = user.locale
+        except Exception:  # noqa: BLE001 — reply path must not depend on it
+            logger.exception("Could not resolve the bot user for an error reply")
+    if message is not None:
+        try:
+            await message.answer(error_reply_text(locale))
+        except Exception:  # noqa: BLE001 — Telegram failures are logged only
+            logger.exception("Could not deliver the localized error reply")
+    return True
