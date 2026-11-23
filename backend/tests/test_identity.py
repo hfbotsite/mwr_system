@@ -33,19 +33,39 @@ async def test_seed_exactly_seven_system_roles(session) -> None:
 
 
 async def test_seed_permission_matrix(session) -> None:
+    """RBAC matrix v2 (MVP-002, ROLES_AND_PERMISSIONS.md): 10 permissions."""
     roles = {r.code: r for r in (await session.execute(select(Role))).scalars()}
-    owner_permissions = sorted(p.code for p in roles["owner"].permissions)
-    tm_permissions = sorted(p.code for p in roles["team_manager"].permissions)
-    assert owner_permissions == ["roles:read", "users:read", "users:write"]
-    assert tm_permissions == ["roles:read", "users:read"]
-    # Everyone else starts empty (full matrix is a separate task).
-    for code in ("partner", "sales_manager", "content_manager", "analyst", "viewer"):
-        assert list(roles[code].permissions) == []
+    expected = {
+        "owner": {
+            "roles:read", "users:read", "users:write",
+            "teams:read", "teams:manage",
+            "leads:read", "leads:create", "leads:assign",
+            "funnel:read", "funnel:write",
+        },
+        "team_manager": {
+            "roles:read", "users:read",
+            "teams:read", "teams:manage",
+            "leads:read", "leads:create", "leads:assign",
+            "funnel:read", "funnel:write",
+        },
+        "partner": {"teams:read", "leads:read", "funnel:read", "funnel:write"},
+        "sales_manager": {"leads:read", "funnel:read", "funnel:write"},
+        "analyst": {"funnel:read", "teams:read"},
+        "viewer": {"roles:read", "teams:read"},
+        "content_manager": {"roles:read"},
+    }
+    for code, expected_permissions in expected.items():
+        assert {p.code for p in roles[code].permissions} == expected_permissions, code
     permissions = {
         code
         for (code,) in (await session.execute(select(Permission.code))).all()
     }
-    assert permissions == {"roles:read", "users:read", "users:write"}
+    assert permissions == {
+        "roles:read", "users:read", "users:write",
+        "teams:read", "teams:manage",
+        "leads:read", "leads:create", "leads:assign",
+        "funnel:read", "funnel:write",
+    }
 
 
 async def test_user_with_telegram_roles_interests(session) -> None:

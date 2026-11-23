@@ -18,8 +18,8 @@
 
 ## Порядок реализации MVP (ТЗ §11)
 
-1. Единая модель пользователя и идентификации — **в работе: MVP-001, ветка `feature/mvp-001-foundation` (D-017)**
-2. CRM и командная структура
+1. Единая модель пользователя и идентификации — **завершено: MVP-001 (merge `ace5df3`) + MVP-001b (session auth, ACCESS_CONTROL.md Approved, api-test, lockfile)**
+2. CRM и командная структура — **завершено: MVP-002 + MVP-002a (teams, leads Personal/Central, append-only funnel history 10+9 стадий, RBAC-матрица v2 со скоупами; 91 тест, sqlite+postgres)**. Следующий инкремент: **MVP-003 — Registration Verification (7 статусов ручного подтверждения) + полные спецификации Customer/Partner Funnel**
 3. Customer и Partner Funnels
 4. Telegram Router Bot
 5. Intent Detection

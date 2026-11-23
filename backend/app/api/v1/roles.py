@@ -4,15 +4,19 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_permission
 from app.core.db import get_session
 from app.models.identity import Role
 from app.schemas.identity import RoleOut
 
-# Auth is enforced once on the aggregated /api/v1 router (see router.py).
 router = APIRouter()
 
 
-@router.get("/roles", response_model=list[RoleOut])
+@router.get(
+    "/roles",
+    response_model=list[RoleOut],
+    dependencies=[Depends(require_permission("roles:read"))],
+)
 async def list_roles(
     session: AsyncSession = Depends(get_session),
 ) -> list[RoleOut]:

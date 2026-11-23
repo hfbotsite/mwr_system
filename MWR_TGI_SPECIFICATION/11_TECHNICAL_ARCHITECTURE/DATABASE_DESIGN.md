@@ -31,7 +31,7 @@
 | Compliance | Rules, Approvals, Rights Records, Violations | права на медиа — обязательное поле для публикации |
 | Publishing | Channels, Schedules, Publication Records | режимы Auto/Conditional/Manual Review |
 | Analytics | Touch Events (вкл. referrer — D-015), Events, Aggregations, KPI Snapshots | first/last touch + промежуточные касания; единое определение «события» для Audience.User Events и Analytics.Events — ERD |
-| Security | Audit Logs, Consents, Access Records | согласия с возможностью отзыва |
+| Security | Audit Logs, Consents, Access Records, Sessions | согласия с возможностью отзыва |
 | Operations | Notifications, Tasks, Jobs, Errors | фоновые задачи Celery |
 
 ## 3. Критические связи (из ТЗ §5.3)

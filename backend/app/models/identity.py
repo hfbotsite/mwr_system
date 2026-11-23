@@ -14,6 +14,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Table,
@@ -26,6 +27,8 @@ from app.models.base import Base, TimestampMixin
 BIGINT_PK = BigInteger().with_variant(Integer(), "sqlite")
 
 # Association table role <-> permission (no dedicated ORM class needed).
+# FK columns that are NOT the leading column of the table's PK get explicit
+# indexes (names kept in sync with migration 0003).
 role_permissions = Table(
     "role_permissions",
     Base.metadata,
@@ -41,6 +44,7 @@ role_permissions = Table(
         ForeignKey("permissions.id", ondelete="RESTRICT"),
         primary_key=True,
     ),
+    Index("ix_role_permissions_permission", "permission_id"),
 )
 
 
@@ -77,6 +81,7 @@ class User(TimestampMixin, Base):
 
 class TelegramAccount(Base):
     __tablename__ = "telegram_accounts"
+    __table_args__ = (Index("ix_tg_accounts_user", "user_id"),)
 
     id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     user_id: Mapped[int] = mapped_column(
@@ -123,6 +128,9 @@ class Permission(Base):
 
 class UserRole(Base):
     __tablename__ = "user_roles"
+    # user_id is the leading PK column (implicitly indexed); role_id needs
+    # an explicit index for role-based lookups.
+    __table_args__ = (Index("ix_user_roles_role", "role_id"),)
 
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
@@ -149,6 +157,9 @@ class Interest(Base):
 
 class UserInterest(Base):
     __tablename__ = "user_interests"
+    # user_id is the leading PK column (implicitly indexed); interest_id needs
+    # an explicit index for interest-based lookups.
+    __table_args__ = (Index("ix_user_interests_interest", "interest_id"),)
 
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
@@ -160,3 +171,31 @@ class UserInterest(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class Session(Base):
+    """Authenticated user session (Web Admin; Mini App later, MVP-006).
+
+    Only the SHA-256 hex digest of the raw bearer token is stored; the raw
+    token itself is returned once at login and never persisted
+    (ACCESS_CONTROL.md, MVP-001b).
+    """
+
+    __tablename__ = "sessions"
+    __table_args__ = (Index("ix_sessions_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    user_agent: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

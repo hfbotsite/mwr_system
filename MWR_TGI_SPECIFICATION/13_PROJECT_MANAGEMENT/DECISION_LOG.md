@@ -33,20 +33,23 @@
 | D-011 | Open | Измеримый критерий **Active Partner** (порог активности за конфигурируемый период) | Registered Partner → Active Partner только ручной отметкой ответственного |
 | D-012 | Open | Инфраструктура цели 99,5%/мес на одном VPS: стек мониторинга с алертами, окно обслуживания в SLA, лимиты памяти контейнеров (FastAPI+Celery+Playwright+PostgreSQL+Redis+Next.js в 8 GB), параллелизм Playwright-джобов | Для MVP допускается снижение цели доступности, фиксируется до приёмки |
 | D-013 | Open | Валюта учёта расходов кампаний, хранение исходной валюты и курса на дату, таймзона агрегации аналитики | Хранение исходных значений; агрегация — без пересчёта |
+| D-018 | Open | Скоуп `users:read` у Team Manager: сейчас без ограничений — читает полный профиль (email, telegram) любого пользователя перебором id (ревью MVP-002, security). Код соответствует утверждённой матрице | Действует до Web Admin; при появлении профилей в UI — либо скоуп по командам, либо явное решение владельца |
+| D-019 | Open | Асимметрия `leads:create` vs `leads:assign` у Team Manager: создаёт personal-лид на любого партнёра платформы (без командного скоупа), тогда как assign ограничен своей командой (ревью MVP-002, security) | Действует ручной процесс MVP-002; правило скоупа создать-лида фиксируется при реализации авто-распределения (LEAD_DISTRIBUTION.md) |
 
 ## Технические вопросы к этапу ERD / детализации (из ревью #1, закрываются при заполнении документов)
 
 1. Связь Lead↔User: nullable FK + identity-resolution по telegram_account_id при конвертации лида (без дубликатов персон).
 2. RBAC-матрица «роль × раздел Web Admin × операция» — `05_CRM_AND_TEAM/ROLES_AND_PERMISSIONS.md`.
 3. Семантика правил распределения лидов: приоритеты при конфликте, метрики доступности/загрузки, fallback, эскалация нераспределённых Central Leads — `LEAD_DISTRIBUTION.md`.
-4. Схема аутентификации: сессия/токен после проверки initData (TTL), вход Web Admin, авторизация бота в API — `ACCESS_CONTROL.md` + `/auth`. *(MVP-001: временное service-to-service ограничение X-Internal-Key, помечено как placeholder.)*
+4. Схема аутентификации: сессия/токен после проверки initData (TTL), вход Web Admin, авторизация бота в API — `ACCESS_CONTROL.md` + `/auth`. *(MVP-001: временное service-to-service ограничение X-Internal-Key, помечено как placeholder.)* — закрыто MVP-001b (service key + сессии; initData — при Mini App)
 5. Охват бэкапов (БД / S3 / Redis), RPO/RTO, процедура тестового восстановления — `BACKUP_AND_RECOVERY.md`.
 6. Провайдер тайлов и геокодинг для MapLibre/PostGIS (через адаптер, в бюджете D-008).
 7. Версионирование Funnel Definitions (Stage History ссылается на неизменяемую версию стадии).
 8. Коллизии имён сущностей: Audience.User Events vs Analytics.Events → единое определение события; Marketing.Sources → Traffic Sources; Content.Sources → Content Sources.
 9. Эндпоинты согласий `/consents` (отзыв — приёмочный сценарий ТЗ §7.2-16) — `API_SPECIFICATION.md`.
 10. Сущности Share Links / Referrers / Touch Events и генерация ref-кодов (D-015) — `ERD.md`, `API_SPECIFICATION.md`.
-11. Инфраструктура тестов (из QA MVP-001): контейнерный pytest-прогон «из коробки» (dev-stage в Dockerfile с dev-зависимостями и tests/) — до настройки CI; lockfile зависимостей; схема аутентификации не-dev (fail-fast на дефолтном ключе, docs off) — при заполнении `ACCESS_CONTROL.md`.
+11. ~~Инфраструктура тестов (из QA MVP-001)~~ — **закрыто MVP-001b**: контейнерный pytest из коробки (`docker compose run --rm api-test`, dev-stage в Dockerfile), lockfile (`requirements.lock`), fail-fast на ключе в не-dev + min длина 32 (MVP-002a), docs off в не-dev. Остаток до CI: включить `pip-audit` в будущий CI-пайплайн.
+12. Атрибуция акторов в append-only истории (`created_by`/`changed_by` FK `ondelete=SET NULL`): удаление пользователя-актора (пока только напрямую в БД — DELETE API нет) молча обнуляет «кто создал/изменил». Принято для MVP (строки сохраняются; `user_id` RESTRICT). Решение «soft-delete пользователей vs RESTRICT на акторов» — при проектировании удаления пользователей (до Web Admin).
 
 ## Зафиксированные противоречия/риски ТЗ (для сведения)
 

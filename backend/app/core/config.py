@@ -10,9 +10,12 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://tgi:tgi@localhost:5432/tgi"
     redis_url: str = "redis://localhost:6379/0"
-    # Placeholder until ACCESS_CONTROL.md is filled (see DECISION_LOG tech item 4)
+    # Shared key for trusted internal services (bot, workers). In non-dev
+    # environments the default value fails fast at startup (app.main).
     internal_api_key: str = "change-me-internal-key"
     app_env: str = "dev"
+    # Session lifetime for human principals (see ACCESS_CONTROL.md, MVP-001b).
+    session_ttl_days: int = 7
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
