@@ -14,8 +14,10 @@ Invariants honoured here (AGENTS.md):
   referrer; user/system link → Central pool; an EXISTING user never gets
   a new lead from a later link (only a touch event);
 * registration/membership confirmation is NOT done here (invariant 8);
-* no funnel-stage qualification triggers — D-010 is open, Intent Engine
-  arrives with MVP-005.
+* intents (MVP-005) are fixed ONLY by explicit user choice: a menu
+  button press or an accepted AI proposal — the engine only proposes
+  (AI_GUARDRAILS.md), and NO funnel-stage qualification happens (D-010
+  open); every engine call is journaled to ai_results (ТЗ §4.12).
 """
 
 from dataclasses import dataclass
@@ -27,16 +29,37 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.texts import text
+from app.models.audience import Intent
 from app.models.crm import Lead
 from app.models.geo import Country
 from app.models.identity import TelegramAccount, User
 from app.models.marketing import ShareLink, TouchEvent
 from app.models.operations import Notification
 from app.models.registration import Consultation
+from app.services.intent_engine import (
+    PROPOSAL_CONFIDENCE_THRESHOLD,
+    IntentSuggestion,
+    classify_and_log,
+    get_intent_engine,
+)
+from app.services.intents import (
+    set_ai_result_review,
+    set_user_intent,
+)
 from app.services.registration import build_registration_summary
 
 SUPPORTED_LOCALES = ("ru", "en")
 CONSULTATION_VIA_BOT_SUMMARY = "requested via bot"
+
+# Menu scenario → the intent its button declares (self-declaration).
+# 'consultation' additionally records personal_consultation; language /
+# country / my_status fix no intent.
+MENU_ACTION_INTENTS: dict[str, str] = {
+    "travel": "travel_user",
+    "membership": "club_membership",
+    "income": "passive_income",
+    "consultation": "personal_consultation",
+}
 
 
 class CountrySelectionError(Exception):
@@ -368,3 +391,109 @@ async def process_pending_notifications(
             if len(notifications) < batch_size:
                 break
     return processed
+
+
+# --- MVP-005: intent fixation (self-declaration) + free-text proposals ------
+
+
+@dataclass
+class IntentClassification:
+    """What the free-text handler needs after one journaled classify call."""
+
+    suggestion: IntentSuggestion
+    ai_result_id: int
+    proposed: bool  # shown to the user (confidence >= threshold)
+    name_ru: Optional[str]
+    name_en: Optional[str]
+
+    @property
+    def intent_code(self) -> Optional[str]:
+        return self.suggestion.intent_code
+
+
+async def record_menu_intent(
+    session: AsyncSession, user_id: int, intent_code: str
+) -> None:
+    """Fix an intent from an explicit menu-button press (self-declaration,
+    source='bot'). The button's own reply text is sent by the handler."""
+    await set_user_intent(session, user_id, intent_code, source="bot")
+
+
+async def classify_message(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    message_text: str,
+    language: str,
+) -> IntentClassification:
+    """Classify a free-text message and journal the call (ТЗ §4.12).
+
+    A proposal is offered to the user only when the engine found an intent
+    with confidence >= PROPOSAL_CONFIDENCE_THRESHOLD; the journaled row is
+    then marked 'pending' until the user answers. A low-confidence result
+    is journaled too, but nothing is proposed and NO intent is fixed.
+    """
+    engine = get_intent_engine()
+    suggestion, result = await classify_and_log(
+        session,
+        user_id=user_id,
+        text=message_text,
+        language=language,
+        engine=engine,
+    )
+    proposed = (
+        suggestion.intent_code is not None
+        and suggestion.confidence >= PROPOSAL_CONFIDENCE_THRESHOLD
+    )
+    name_ru = name_en = None
+    if suggestion.intent_code is not None:
+        intent = (
+            await session.execute(
+                select(Intent).where(Intent.code == suggestion.intent_code)
+            )
+        ).scalar_one_or_none()
+        if intent is not None:
+            name_ru, name_en = intent.name_ru, intent.name_en
+    if proposed:
+        result.review_status = "pending"
+    await session.commit()
+    return IntentClassification(
+        suggestion=suggestion,
+        ai_result_id=result.id,
+        proposed=proposed,
+        name_ru=name_ru,
+        name_en=name_en,
+    )
+
+
+async def confirm_proposed_intent(
+    session: AsyncSession, user_id: int, intent_code: str, ai_result_id: int
+) -> None:
+    """User accepted the proposal: fix the intent (source='bot' — the
+    decision is the user's, not the AI's) and mark the journaled result
+    'confirmed' (one transaction)."""
+    await set_user_intent(
+        session, user_id, intent_code, source="bot", commit=False
+    )
+    await set_ai_result_review(session, ai_result_id, "confirmed", commit=False)
+    await session.commit()
+
+
+async def choose_intent_manually(
+    session: AsyncSession,
+    user_id: int,
+    intent_code: str,
+    ai_result_id: Optional[int] = None,
+    proposed_code: Optional[str] = None,
+) -> None:
+    """User picked an intent from the manual keyboard: fix it (source='bot')
+    and review the journaled proposal — 'confirmed' when the choice equals
+    the proposal, 'corrected' when it differs. Without a pending proposal
+    (ai_result_id None) only the intent is fixed."""
+    await set_user_intent(
+        session, user_id, intent_code, source="bot", commit=False
+    )
+    if ai_result_id is not None:
+        review = "confirmed" if proposed_code == intent_code else "corrected"
+        await set_ai_result_review(session, ai_result_id, review, commit=False)
+    await session.commit()

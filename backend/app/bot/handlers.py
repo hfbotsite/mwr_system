@@ -1,9 +1,13 @@
-"""Router-bot Telegram handlers (MVP-004) — thin wrappers.
+"""Router-bot Telegram handlers (MVP-004/005) — thin wrappers.
 
 All business logic lives in ``app.bot.services``; these handlers only
 parse Telegram updates, call the services and render texts/keyboards
-(ROUTER_BOT_SPEC.md). Scenario buttons answer with neutral informational
-placeholders — the Intent Engine arrives with MVP-005.
+(ROUTER_BOT_SPEC.md). Scenario buttons fix the declared intent
+(self-declaration, source='bot') and answer with neutral informational
+placeholders. Free text runs through the IntentEngine: a confident match
+becomes a QUESTION to the user (the engine only proposes, AI_GUARDRAILS.md),
+a low-confidence match gets a neutral menu hint — nothing is ever fixed
+without an explicit user choice.
 
 Requires aiogram (never imported by the Telegram-free service tests).
 """
@@ -16,6 +20,7 @@ from aiogram.filters import CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    CallbackQuery,
     ErrorEvent,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -24,6 +29,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import services
 from app.bot.services import CountrySelectionError
@@ -32,6 +38,7 @@ from app.core.config import get_settings
 from app.core.db import get_session_factory
 from app.models.geo import Country
 from app.models.identity import TelegramAccount, User
+from app.services.intents import get_intent_or_none, intent_display_name, list_intents
 
 router = Router(name="router_bot")
 
@@ -45,9 +52,22 @@ _ACTION_BY_LABEL: dict[str, str] = {
     for label in labels.values()
 }
 
+# callback_data vocabularies (MVP-005): "intent:<action>:<ai_result_id>:"
+# "<intent_code>[:<proposed_code|none>]" — self-contained so a proposal
+# survives an FSM restart (MemoryStorage loses state, buttons keep working).
+_CALLBACK_CONFIRM = "intent:confirm:"
+_CALLBACK_MANUAL = "intent:manual:"
+_CALLBACK_PICK = "intent:pick:"
+
 
 class CountrySelection(StatesGroup):
     waiting_country = State()
+
+
+class IntentProposal(StatesGroup):
+    """A pending AI proposal awaiting the user's yes / manual answer."""
+
+    waiting_confirmation = State()
 
 
 def _menu_keyboard(locale: str) -> ReplyKeyboardMarkup:
@@ -113,6 +133,45 @@ def _country_by_label(
         if label in (country.name_ru, country.name_en):
             return country
     return None
+
+
+def parse_intent_callback(
+    data: str, action: str
+) -> Optional[tuple[int, str, Optional[str]]]:
+    """Parse "intent:<action>:<ai_result_id>:<code>[:<proposed|none>]".
+    Pure function — unit-testable. Returns (ai_result_id, code, proposed)."""
+    parts = data.split(":")
+    if len(parts) not in (4, 5) or parts[0] != "intent" or parts[1] != action:
+        return None
+    try:
+        ai_result_id = int(parts[2])
+    except ValueError:
+        return None
+    proposed = parts[4] if len(parts) == 5 and parts[4] != "none" else None
+    return ai_result_id, parts[3], proposed
+
+
+async def _intent_manual_keyboard(
+    session: AsyncSession,
+    ai_result_id: int,
+    proposed_code: Optional[str],
+    locale: str,
+) -> InlineKeyboardMarkup:
+    """Inline keyboard with all five reference intents (localized names)."""
+    intents_list = await list_intents(session)
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=intent_display_name(intent, locale),
+                callback_data=(
+                    f"{_CALLBACK_PICK}{ai_result_id}:{intent.code}:"
+                    f"{proposed_code or 'none'}"
+                ),
+            )
+        ]
+        for intent in intents_list
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def _resolve_bot_user(telegram_user_id: int) -> Optional[User]:
@@ -243,6 +302,12 @@ async def on_menu_action(message: Message, state: FSMContext) -> None:
         session_factory = get_session_factory()
         async with session_factory() as session:
             await services.request_consultation(session, user_id)
+            # The consultation button ALSO declares the intent (MVP-005
+            # self-declaration); the consultation record itself stays the
+            # append-only fact from MVP-003.
+            await services.record_menu_intent(
+                session, user_id, services.MENU_ACTION_INTENTS[action]
+            )
         await message.answer(text(locale, "consultation_requested"))
         return
     if action == "my_status":
@@ -268,8 +333,172 @@ async def on_menu_action(message: Message, state: FSMContext) -> None:
             )
         )
         return
-    # Scenario stubs: travel / membership / income (neutral placeholders).
+    # Scenario buttons travel / membership / income: fix the declared
+    # intent (self-declaration, source='bot') + the neutral placeholder
+    # reply (unchanged MVP-004 text).
+    if action in services.MENU_ACTION_INTENTS:
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            await services.record_menu_intent(
+                session, user_id, services.MENU_ACTION_INTENTS[action]
+            )
+        await message.answer(text(locale, action or "error"))
+        return
     await message.answer(text(locale, action or "error"))
+
+
+@router.message(F.text & ~F.text.startswith("/"))
+async def on_free_text(message: Message, state: FSMContext) -> None:
+    """Free-text fallback (MVP-005): classify + journal (ТЗ §4.12).
+
+    Confidence >= threshold → the engine's suggestion becomes a question
+    with [Да | Выбрать самому] inline buttons; the FSM holds the pending
+    proposal (a restart loses the marker — the buttons keep working,
+    callback data is self-contained). Lower confidence / no match → a
+    neutral menu hint, NOTHING proposed, NO intent fixed. A new text
+    message supersedes a pending proposal (its state marker is cleared).
+    """
+    if message.from_user is None or message.text is None:
+        return
+    user = await _resolve_bot_user(message.from_user.id)
+    if user is None:
+        return
+    locale = user.locale
+    user_id = user.id
+    await state.set_state(None)
+    await state.update_data(intent_proposal=None, ai_result_id=None)
+
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        classification = await services.classify_message(
+            session, user_id=user_id, message_text=message.text, language=locale
+        )
+    if not classification.proposed:
+        await message.answer(
+            text(locale, "free_text_hint"), reply_markup=_menu_keyboard(locale)
+        )
+        return
+
+    display = (
+        classification.name_ru if locale == "ru" else classification.name_en
+    ) or classification.intent_code
+    await state.set_state(IntentProposal.waiting_confirmation)
+    await state.update_data(
+        intent_proposal=classification.intent_code,
+        ai_result_id=classification.ai_result_id,
+    )
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=text(locale, "intent_proposal_yes"),
+                    callback_data=(
+                        f"{_CALLBACK_CONFIRM}{classification.ai_result_id}:"
+                        f"{classification.intent_code}"
+                    ),
+                ),
+                InlineKeyboardButton(
+                    text=text(locale, "intent_proposal_manual"),
+                    callback_data=(
+                        f"{_CALLBACK_MANUAL}{classification.ai_result_id}:"
+                        f"{classification.intent_code}"
+                    ),
+                ),
+            ]
+        ]
+    )
+    await message.answer(
+        text(locale, "intent_proposal", intent=display), reply_markup=keyboard
+    )
+
+
+@router.callback_query(F.data.startswith(_CALLBACK_CONFIRM))
+async def on_intent_confirm(callback: CallbackQuery, state: FSMContext) -> None:
+    """User accepted the proposal → fix intent (source='bot') + 'confirmed'."""
+    if callback.data is None or callback.from_user is None:
+        return
+    parsed = parse_intent_callback(callback.data, "confirm")
+    if parsed is None:
+        await callback.answer()
+        return
+    ai_result_id, intent_code, _ = parsed
+    user = await _resolve_bot_user(callback.from_user.id)
+    if user is None:
+        await callback.answer()
+        return
+    locale = user.locale
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        await services.confirm_proposed_intent(
+            session, user.id, intent_code, ai_result_id
+        )
+        intent = await get_intent_or_none(session, intent_code)
+    await state.set_state(None)
+    display = intent_display_name(intent, locale) if intent else intent_code
+    if callback.message is not None:
+        await callback.message.edit_text(text(locale, "intent_saved", intent=display))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith(_CALLBACK_MANUAL))
+async def on_intent_manual(callback: CallbackQuery) -> None:
+    """User declined to answer the proposal directly → show the manual
+    intent keyboard (all five, from the reference)."""
+    if callback.data is None or callback.from_user is None:
+        return
+    parsed = parse_intent_callback(callback.data, "manual")
+    if parsed is None:
+        await callback.answer()
+        return
+    ai_result_id, proposed_code, _ = parsed
+    user = await _resolve_bot_user(callback.from_user.id)
+    if user is None:
+        await callback.answer()
+        return
+    locale = user.locale
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        keyboard = await _intent_manual_keyboard(
+            session, ai_result_id, proposed_code, locale
+        )
+    if callback.message is not None:
+        await callback.message.edit_text(
+            text(locale, "intent_pick_prompt"), reply_markup=keyboard
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith(_CALLBACK_PICK))
+async def on_intent_pick(callback: CallbackQuery, state: FSMContext) -> None:
+    """Manual choice: fix the picked intent (source='bot'); the journaled
+    proposal becomes 'confirmed' (same intent) or 'corrected' (another)."""
+    if callback.data is None or callback.from_user is None:
+        return
+    parsed = parse_intent_callback(callback.data, "pick")
+    if parsed is None:
+        await callback.answer()
+        return
+    ai_result_id, intent_code, proposed_code = parsed
+    user = await _resolve_bot_user(callback.from_user.id)
+    if user is None:
+        await callback.answer()
+        return
+    locale = user.locale
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        await services.choose_intent_manually(
+            session,
+            user.id,
+            intent_code,
+            ai_result_id=ai_result_id,
+            proposed_code=proposed_code,
+        )
+        intent = await get_intent_or_none(session, intent_code)
+    await state.set_state(None)
+    display = intent_display_name(intent, locale) if intent else intent_code
+    if callback.message is not None:
+        await callback.message.edit_text(text(locale, "intent_saved", intent=display))
+    await callback.answer()
 
 
 def error_reply_text(locale: str) -> str:

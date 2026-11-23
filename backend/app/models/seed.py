@@ -11,6 +11,8 @@ Single source of truth used by BOTH Alembic migrations and the test suite:
   (funnel_type, code); requires the funnel_stages table (migration 0004+).
 * ``seed_crm_sync(bind)``       — identity + funnel stages; used by
   migration 0004.
+* ``seed_intents_sync(bind)``   — insert-if-missing five product intents
+  by code (MVP-005); used by migration 0009.
 * ``seed_identity(session)`` / ``seed_crm(session)`` — async wrappers for
   the test suite (commit at the end; the conftest fixtures use ``seed_crm``).
 
@@ -28,6 +30,7 @@ for the notification outbox.
 from sqlalchemy import and_, delete, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.audience import Intent
 from app.models.crm import FunnelStage
 from app.models.geo import Country
 from app.models.identity import Permission, Role, role_permissions
@@ -364,6 +367,56 @@ async def seed_countries(session: AsyncSession) -> None:
 
     def _run(sync_session) -> None:
         seed_countries_sync(sync_session)
+
+    await session.run_sync(_run)
+    await session.commit()
+
+
+# The five product intents (BUSINESS_REQUIREMENTS §1, ТЗ §4.2; MVP-005).
+# Exactly these five codes are the vocabulary of the IntentEngine and the
+# bot's manual intent keyboard. Insert-if-missing by code.
+INTENTS: list[dict[str, str]] = [
+    {"code": "travel_user", "name_en": "Travel User", "name_ru": "Путешествия"},
+    {
+        "code": "club_membership",
+        "name_en": "Club Membership",
+        "name_ru": "Членство клуба",
+    },
+    {
+        "code": "passive_income",
+        "name_en": "Passive Income",
+        "name_ru": "Пассивный доход",
+    },
+    {
+        "code": "business_opportunity",
+        "name_en": "Business Opportunity",
+        "name_ru": "Бизнес-возможность",
+    },
+    {
+        "code": "personal_consultation",
+        "name_en": "Personal Consultation",
+        "name_ru": "Личная консультация",
+    },
+]
+
+
+def seed_intents_sync(bind) -> None:
+    """Insert-if-missing intents by code (MVP-005). No commit.
+
+    Existing rows are never updated: the codes are the fixed five-intent
+    vocabulary; renames would be a DECISION_LOG matter.
+    """
+    existing = {code for (code,) in bind.execute(select(Intent.code))}
+    missing = [dict(item) for item in INTENTS if item["code"] not in existing]
+    if missing:
+        bind.execute(insert(Intent), missing)
+
+
+async def seed_intents(session: AsyncSession) -> None:
+    """Async intents variant for the test suite (commits when done)."""
+
+    def _run(sync_session) -> None:
+        seed_intents_sync(sync_session)
 
     await session.run_sync(_run)
     await session.commit()
