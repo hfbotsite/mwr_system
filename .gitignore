@@ -6,11 +6,16 @@ Desktop.ini
 # Secrets — never commit
 .env
 .env.*
+!.env.example
 
 # Python
 __pycache__/
 .venv/
 *.pyc
+.pytest_cache/
+
+# Local databases
+*.db
 
 # Node / Next.js
 node_modules/
@@ -24,3 +29,6 @@ build/
 
 # ZCode session metadata
 .zcode/
+
+# Python build artifacts
+*.egg-info/

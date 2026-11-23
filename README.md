@@ -35,3 +35,33 @@
 - SDLC-процесс: `/sdlc-plan` → `/sdlc-implement` → `/sdlc-test` → `/sdlc-review`; статус — `/sdlc-status`.
 - Любое изменение утверждённой концепции — только через запись в `DECISION_LOG.md`.
 - Исходное ТЗ: «Техническое задание на создание независимой международной системы привлечения клиентов MWR Life / Travel Advantage» (PDF владельца проекта; ссылки на разделы в документах имеют вид «ТЗ §N»).
+
+## Запуск для разработки (MVP-001)
+
+> Аутентификация `/api/v1/*` сейчас — placeholder `X-Internal-Key` до заполнения `ACCESS_CONTROL.md` (см. DECISION_LOG, технический вопрос 4). Это НЕ финальная схема доступа.
+
+```bash
+# 1. Окружение
+cp .env.example .env
+
+# 2. Инфраструктура (PostgreSQL + PostGIS, Redis)
+docker compose up -d db redis
+
+# 3. Backend-зависимости (Windows / Git Bash)
+cd backend
+python -m venv .venv
+.venv/Scripts/pip install -e ".[dev]"
+
+# 4. Миграции + сид ролей/прав
+DATABASE_URL=postgresql+asyncpg://tgi:tgi@localhost:5432/tgi alembic upgrade head
+
+# 5. API (compose: http://localhost:8001, локальный uvicorn: 8000)
+.venv/Scripts/uvicorn app.main:app --reload
+
+# 6. Тесты (SQLite по умолчанию; для PostgreSQL задайте TEST_DATABASE_URL)
+.venv/Scripts/pytest -v
+```
+
+Примечание: в `docker-compose.yml` API публикуется на порту **8001** (порт 8000 занят другим локальным проектом); внутри контейнера — 8000.
+
+Health-check: `GET http://localhost:8001/health` (compose) — без авторизации. Защищённые эндпоинты: заголовок `X-Internal-Key` (значение из `.env`).

@@ -1,0 +1,114 @@
+"""API v1 tests: internal-key auth, roles listing, user create/read."""
+
+import httpx
+
+from app.core.config import get_settings
+from app.models.identity import Interest
+
+PROTECTED = {"X-Internal-Key": get_settings().internal_api_key}
+
+
+async def test_roles_requires_internal_key(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/roles")
+    assert response.status_code == 401
+
+
+async def test_roles_wrong_key_rejected(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/roles", headers={"X-Internal-Key": "wrong"})
+    assert response.status_code == 401
+
+
+async def test_roles_with_key_returns_seven_roles(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/roles", headers=PROTECTED)
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload) == 7
+    codes = {item["code"] for item in payload}
+    assert codes == {
+        "owner",
+        "team_manager",
+        "partner",
+        "sales_manager",
+        "content_manager",
+        "analyst",
+        "viewer",
+    }
+    owner = next(item for item in payload if item["code"] == "owner")
+    assert owner == {"code": "owner", "name_en": "Owner", "name_ru": "Владелец"}
+
+
+async def test_create_and_get_user_happy_path(
+    client: httpx.AsyncClient, session_factory
+) -> None:
+    # interests table is intentionally NOT seeded (comes with Intent Detection);
+    # provide a reference row so the interest code is valid.
+    async with session_factory() as db:
+        db.add(Interest(code="travel", name_en="Travel", name_ru="Путешествия"))
+        await db.commit()
+
+    payload = {
+        "email": "happy@example.com",
+        "display_name": "Happy Path",
+        "locale": "ru",
+        "country_code": "RU",
+        "telegram_account": {
+            "telegram_user_id": 777_001,
+            "username": "happy",
+            "first_name": "Happy",
+            "language_code": "ru",
+        },
+        "role_codes": ["owner", "partner"],
+        "interests": [{"code": "travel", "source": "bot"}],
+    }
+    response = await client.post("/api/v1/users", json=payload, headers=PROTECTED)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["email"] == "happy@example.com"
+    assert body["display_name"] == "Happy Path"
+    assert body["locale"] == "ru"
+    assert body["status"] == "active"
+    assert body["telegram_accounts"][0]["telegram_user_id"] == 777_001
+    assert sorted(body["roles"]) == ["owner", "partner"]
+    assert body["interests"] == ["travel"]
+
+    fetched = await client.get(f"/api/v1/users/{body['id']}", headers=PROTECTED)
+    assert fetched.status_code == 200
+    assert fetched.json() == body
+
+
+async def test_get_user_not_found(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/users/999999", headers=PROTECTED)
+    assert response.status_code == 404
+
+
+async def test_create_user_unknown_interest_returns_422(
+    client: httpx.AsyncClient,
+) -> None:
+    payload = {
+        "display_name": "Bad Interest",
+        "interests": [{"code": "no_such_interest"}],
+    }
+    response = await client.post("/api/v1/users", json=payload, headers=PROTECTED)
+    assert response.status_code == 422
+    assert "no_such_interest" in response.text
+
+
+async def test_create_user_unknown_role_returns_422(client: httpx.AsyncClient) -> None:
+    payload = {"display_name": "Bad Role", "role_codes": ["superadmin"]}
+    response = await client.post("/api/v1/users", json=payload, headers=PROTECTED)
+    assert response.status_code == 422
+
+
+async def test_create_user_duplicate_telegram_id_returns_409(
+    client: httpx.AsyncClient,
+) -> None:
+    payload = {"telegram_account": {"telegram_user_id": 555_100}}
+    first = await client.post("/api/v1/users", json=payload, headers=PROTECTED)
+    assert first.status_code == 201
+    second = await client.post("/api/v1/users", json=payload, headers=PROTECTED)
+    assert second.status_code == 409
+
+
+async def test_post_users_requires_internal_key(client: httpx.AsyncClient) -> None:
+    response = await client.post("/api/v1/users", json={"display_name": "X"})
+    assert response.status_code == 401
