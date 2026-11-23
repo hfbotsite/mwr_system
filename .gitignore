@@ -21,3 +21,6 @@ build/
 # IDE
 .idea/
 .vscode/
+
+# ZCode session metadata
+.zcode/
