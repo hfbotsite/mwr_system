@@ -39,7 +39,7 @@
 1. Связь Lead↔User: nullable FK + identity-resolution по telegram_account_id при конвертации лида (без дубликатов персон).
 2. RBAC-матрица «роль × раздел Web Admin × операция» — `05_CRM_AND_TEAM/ROLES_AND_PERMISSIONS.md`.
 3. Семантика правил распределения лидов: приоритеты при конфликте, метрики доступности/загрузки, fallback, эскалация нераспределённых Central Leads — `LEAD_DISTRIBUTION.md`.
-4. Схема аутентификации: сессия/токен после проверки initData (TTL), вход Web Admin, авторизация бота в API — `ACCESS_CONTROL.md` + `/auth`. *(MVP-001: временное service-to-service ограничение X-Internal-Key, помечено как placeholder.)*
+4. Схема аутентификации: сессия/токен после проверки initData (TTL), вход Web Admin, авторизация бота в API — `ACCESS_CONTROL.md` + `/auth`. *(MVP-001: временное service-to-service ограничение X-Internal-Key, помечено как placeholder.)* — закрыто MVP-001b (service key + сессии; initData — при Mini App)
 5. Охват бэкапов (БД / S3 / Redis), RPO/RTO, процедура тестового восстановления — `BACKUP_AND_RECOVERY.md`.
 6. Провайдер тайлов и геокодинг для MapLibre/PostGIS (через адаптер, в бюджете D-008).
 7. Версионирование Funnel Definitions (Stage History ссылается на неизменяемую версию стадии).
