@@ -1,10 +1,10 @@
 """Pydantic v2 schemas for the registration verification module (MVP-003):
 verification records, registration summary, consultations, mentors."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 VerificationStatus = Literal[
     "not_started",
@@ -67,6 +67,22 @@ class ConsultationCreate(BaseModel):
     consultation_date: Optional[datetime] = None
     summary: Optional[str] = Field(default=None, max_length=500)
     note: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("consultation_date")
+    @classmethod
+    def naive_datetime_means_utc(cls, value: Optional[datetime]) -> Optional[datetime]:
+        """Naive datetimes are interpreted as UTC (MVP-003a).
+
+        A client without timezone info means UTC, not the server's local
+        zone; tz-aware values are kept as-is (PostgreSQL normalizes to UTC
+        on storage). Keeps backdated consultations comparable with
+        created_at / other tracked dates across deployments.
+        """
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
 
 
 class ConsultationOut(BaseModel):

@@ -56,6 +56,9 @@ REFERRAL_LINK_ONLY_FOR_LINK_SENT_DETAIL = (
 TARGET_NOT_PARTNER_DETAIL = "user_id must have the partner role"
 MENTOR_NOT_FOUND_DETAIL = "mentor_user_id does not exist"
 MENTOR_IS_SELF_DETAIL = "mentor_user_id must differ from the target user"
+# Raised by uq_mentor_open_per_user when a concurrent assign leaves an open
+# row (the read-then-close race); the loser of the race gets 409.
+OPEN_MENTOR_ASSIGNMENT_CONFLICT_DETAIL = "another open mentor assignment exists"
 
 STATUS_LINK_SENT = "link_sent"
 STATUS_REGISTRATION_CONFIRMED = "registration_confirmed"
@@ -146,9 +149,13 @@ async def get_registration_summary(
             UserFunnelStageHistory.user_id == user_id
         )
     )
+    # terms_requested scans the CUSTOMER funnel only: `registration_pending`
+    # (and any future shared stage codes) already exists in both funnels, so
+    # an unfiltered search could pick up partner-funnel rows (MVP-003a).
     dates.terms_requested = await session.scalar(
         select(func.min(UserFunnelStageHistory.entered_at)).where(
             UserFunnelStageHistory.user_id == user_id,
+            UserFunnelStageHistory.funnel_type == "customer",
             UserFunnelStageHistory.stage_code == "membership_interested",
         )
     )
@@ -354,10 +361,12 @@ async def assign_mentor(
     try:
         await session.commit()
     except IntegrityError as exc:
+        # uq_mentor_open_per_user: a concurrent assign left an open row that
+        # this transaction's read did not see (read-then-close race).
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Mentor assignment violates a database constraint",
+            detail=OPEN_MENTOR_ASSIGNMENT_CONFLICT_DETAIL,
         ) from exc
     await session.refresh(assignment)
     return assignment

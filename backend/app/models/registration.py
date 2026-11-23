@@ -29,6 +29,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -111,12 +112,23 @@ class MentorAssignment(Base):
     A new assignment appends a row and closes the previous open row
     (``ended_at`` + ``end_note='reassigned'``) — fixing a fact, not editing
     history; the close happens only inside the assign endpoint logic.
+
+    ``uq_mentor_open_per_user`` (MVP-003a, review P2): at most one OPEN
+    (``ended_at IS NULL``) assignment per user at the DB level — the assign
+    endpoint's read-then-insert is otherwise racy under concurrent assigns.
     """
 
     __tablename__ = "mentor_assignments"
     __table_args__ = (
         Index("ix_mentor_assignments_user", "user_id"),
         Index("ix_mentor_assignments_mentor", "mentor_user_id"),
+        Index(
+            "uq_mentor_open_per_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+            sqlite_where=text("ended_at IS NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)

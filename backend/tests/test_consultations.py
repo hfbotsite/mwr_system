@@ -1,9 +1,25 @@
 """Consultation endpoint tests (MVP-003, ТЗ §4.7 п.3): append-only records,
-default date, sorting, permission/scoping."""
+default date, sorting, permission/scoping; naive-datetime UTC handling
+(MVP-003a)."""
+
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
+from app.schemas.registration import ConsultationCreate
+
 from conftest import PROTECTED, bearer, make_user
+
+
+def test_consultation_date_naive_interpreted_as_utc() -> None:
+    """Naive consultation_date → UTC; tz-aware value keeps its offset."""
+    naive = ConsultationCreate(consultation_date="2026-01-15T10:00:00")
+    assert naive.consultation_date == datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc)
+
+    aware = ConsultationCreate(consultation_date="2026-01-15T10:00:00+03:00")
+    assert aware.consultation_date.utcoffset() == timedelta(hours=3)
+
+    assert ConsultationCreate().consultation_date is None
 
 
 async def create_consultation(client, token, user_id, payload=None):

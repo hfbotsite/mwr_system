@@ -1,7 +1,15 @@
 """Mentor assignment endpoint tests (MVP-003, ТЗ §4.7 п.4): partner-role
 target, closure of the previous open assignment, permissions/scoping."""
 
+from datetime import datetime, timezone
+
 import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.models.identity import User
+from app.models.registration import MentorAssignment
 
 from conftest import PROTECTED, bearer, make_user
 
@@ -161,6 +169,53 @@ async def test_mentor_endpoints_require_auth(client: httpx.AsyncClient) -> None:
             "/api/v1/users/1/mentor", json={"mentor_user_id": 2}
         )
     ).status_code == 401
+
+
+async def test_only_one_open_assignment_per_user_db_constraint(session) -> None:
+    """Partial unique index uq_mentor_open_per_user (MVP-003a): a second
+    OPEN assignment row for the same user is rejected at the DB level
+    (the assign endpoint's read-then-close is racy under concurrent
+    assigns); closed rows do not count against the constraint."""
+    target = User(email="orm-open-target@example.com", display_name="orm-target")
+    mentor = User(email="orm-open-mentor@example.com", display_name="orm-mentor")
+    session.add_all([target, mentor])
+    await session.commit()
+    # Plain ids: session.rollback() below expires loaded objects, and lazy
+    # refresh of an expired attribute cannot run sync IO in an async session.
+    target_id, mentor_id = target.id, mentor.id
+
+    session.add(MentorAssignment(user_id=target_id, mentor_user_id=mentor_id))
+    await session.commit()
+
+    # Second OPEN row for the same user → IntegrityError.
+    session.add(MentorAssignment(user_id=target_id, mentor_user_id=mentor_id))
+    with pytest.raises(IntegrityError):
+        await session.commit()
+    await session.rollback()
+
+    # After the open row is closed, a new open row is allowed again.
+    first = (
+        await session.execute(
+            select(MentorAssignment).where(
+                MentorAssignment.user_id == target_id
+            )
+        )
+    ).scalar_one()
+    first.ended_at = datetime.now(timezone.utc)
+    first.end_note = "reassigned"
+    session.add(MentorAssignment(user_id=target_id, mentor_user_id=mentor_id))
+    await session.commit()
+
+    rows = (
+        (
+            await session.execute(
+                select(MentorAssignment).order_by(MentorAssignment.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [row.ended_at is None for row in rows] == [False, True]
 
 
 async def test_service_principal_assigns_mentor_assigned_by_null(

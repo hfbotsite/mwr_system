@@ -1,9 +1,25 @@
 """Registration verification endpoint tests (MVP-003): append-only records,
 7 statuses, referral_link rule, tracked-date summary, role scoping."""
 
+from datetime import datetime, timezone
+
 import httpx
 
+from app.models.crm import UserFunnelStageHistory
+
 from conftest import PROTECTED, bearer, make_user
+
+
+def as_utc(value: str) -> datetime:
+    """Parse an API datetime string and normalize to UTC.
+
+    SQLite storage strips the UTC offset (naive string), PostgreSQL returns
+    an aware UTC datetime — both must compare equal to the same instant.
+    """
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 async def create_team(client, token, name="Reg Team"):
@@ -384,3 +400,157 @@ async def test_service_principal_verify_changed_by_null(
     assert summary.status_code == 200
     assert summary.json()["current_status"] == "link_sent"
     assert summary.json()["dates"]["referral_link_sent"] is not None
+
+
+async def test_needs_review_appended_history_and_current_status(
+    client: httpx.AsyncClient,
+) -> None:
+    """needs_review (ТЗ §4.9): append, history, current status; not a loss
+    reason (only `rejected` notes feed loss_reasons)."""
+    owner = await make_user(client, "owner-review@example.com", role_codes=["owner"])
+    target = await make_user(client, "target-review@example.com")
+
+    appended = await verify(
+        client, owner["token"], target["id"], "needs_review", note="docs conflict"
+    )
+    assert appended.status_code == 201, appended.text
+    body = appended.json()
+    assert body["status"] == "needs_review"
+    assert body["note"] == "docs conflict"
+
+    summary = (await get_summary(client, owner["token"], target["id"])).json()
+    assert summary["current_status"] == "needs_review"
+    assert summary["status_changed_at"] == body["created_at"]
+    assert summary["loss_reasons"] == []
+
+    history = await client.get(
+        f"/api/v1/users/{target['id']}/registration/history",
+        headers=bearer(owner["token"]),
+    )
+    assert history.status_code == 200
+    assert [h["status"] for h in history.json()] == ["needs_review"]
+
+
+async def test_terms_requested_is_earliest_customer_membership_interested(
+    client: httpx.AsyncClient,
+    session_factory,
+) -> None:
+    """dates.terms_requested = MIN over customer-funnel membership_interested.
+
+    min() semantics (the later row is inserted FIRST), and the funnel_type
+    filter (MVP-003a): a partner-funnel row with an earlier date is ignored.
+    """
+    owner = await make_user(client, "owner-terms@example.com", role_codes=["owner"])
+    target = await make_user(client, "target-terms@example.com")
+
+    async with session_factory() as db:
+        db.add_all(
+            [
+                # Partner-funnel row with the earliest date → must NOT count.
+                UserFunnelStageHistory(
+                    user_id=target["id"],
+                    funnel_type="partner",
+                    stage_code="membership_interested",
+                    entered_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                ),
+                UserFunnelStageHistory(
+                    user_id=target["id"],
+                    funnel_type="customer",
+                    stage_code="membership_interested",
+                    entered_at=datetime(2026, 3, 1, tzinfo=timezone.utc),
+                ),
+                UserFunnelStageHistory(
+                    user_id=target["id"],
+                    funnel_type="customer",
+                    stage_code="membership_interested",
+                    entered_at=datetime(2026, 2, 1, tzinfo=timezone.utc),
+                ),
+            ]
+        )
+        await db.commit()
+
+    summary = (await get_summary(client, owner["token"], target["id"])).json()
+    assert summary["dates"]["terms_requested"] is not None
+    assert as_utc(summary["dates"]["terms_requested"]) == datetime(
+        2026, 2, 1, tzinfo=timezone.utc
+    )
+
+
+async def test_backdated_consultation_summary_uses_effective_date(
+    client: httpx.AsyncClient,
+) -> None:
+    """Backdated consultation (consultation_date in the past while created_at
+    is now) → dates.consultation = the backdate; naive datetime input is
+    interpreted as UTC (MVP-003a); a later default-dated record does not
+    shadow it (earliest effective date = coalesce(consultation_date,
+    created_at) wins)."""
+    owner = await make_user(client, "owner-back@example.com", role_codes=["owner"])
+    target = await make_user(client, "target-back@example.com")
+
+    # Naive input → UTC (not the server's local zone).
+    backdated = await client.post(
+        f"/api/v1/users/{target['id']}/consultations",
+        json={"consultation_date": "2026-01-15T10:00:00", "summary": "backdated"},
+        headers=bearer(owner["token"]),
+    )
+    assert backdated.status_code == 201, backdated.text
+    assert as_utc(backdated.json()["consultation_date"]) == datetime(
+        2026, 1, 15, 10, 0, tzinfo=timezone.utc
+    )
+
+    # Aware-UTC input is kept as-is.
+    aware = await client.post(
+        f"/api/v1/users/{target['id']}/consultations",
+        json={"consultation_date": "2026-02-20T12:00:00Z", "summary": "aware"},
+        headers=bearer(owner["token"]),
+    )
+    assert aware.status_code == 201, aware.text
+    assert as_utc(aware.json()["consultation_date"]) == datetime(
+        2026, 2, 20, 12, 0, tzinfo=timezone.utc
+    )
+
+    # Default-dated consultation NOW (later than both backdates).
+    default_dated = await client.post(
+        f"/api/v1/users/{target['id']}/consultations",
+        json={"summary": "today"},
+        headers=bearer(owner["token"]),
+    )
+    assert default_dated.status_code == 201, default_dated.text
+
+    summary = (await get_summary(client, owner["token"], target["id"])).json()
+    assert summary["dates"]["consultation"] == backdated.json()["consultation_date"]
+
+
+async def test_explicit_not_started_after_registration_confirmed(
+    client: httpx.AsyncClient,
+) -> None:
+    """Append-only semantics allow a status 'regression': an explicit
+    not_started record after registration_confirmed is a correcting entry,
+    not an edit of history."""
+    owner = await make_user(client, "owner-ns@example.com", role_codes=["owner"])
+    target = await make_user(client, "target-ns@example.com")
+
+    confirmed = await verify(
+        client, owner["token"], target["id"], "registration_confirmed"
+    )
+    assert confirmed.status_code == 201
+    assert (
+        await get_summary(client, owner["token"], target["id"])
+    ).json()["current_status"] == "registration_confirmed"
+
+    reset = await verify(client, owner["token"], target["id"], "not_started")
+    assert reset.status_code == 201, reset.text
+
+    summary = (await get_summary(client, owner["token"], target["id"])).json()
+    assert summary["current_status"] == "not_started"
+    assert summary["status_changed_at"] == reset.json()["created_at"]
+
+    history = await client.get(
+        f"/api/v1/users/{target['id']}/registration/history",
+        headers=bearer(owner["token"]),
+    )
+    assert history.status_code == 200
+    assert [h["status"] for h in history.json()] == [
+        "registration_confirmed",
+        "not_started",
+    ]

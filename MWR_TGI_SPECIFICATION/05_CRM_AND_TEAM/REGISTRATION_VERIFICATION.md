@@ -68,8 +68,8 @@ Permission `registrations:verify` (верификация) — owner, team_manag
 | Дата (ТЗ §4.6) | Поле ответа | Где хранится |
 |---|---|---|
 | Первый контакт | `dates.first_contact` | первая запись истории воронок (любая воронка), `user_funnel_stage_history.entered_at` |
-| Запрос условий | `dates.terms_requested` | первая запись `membership_interested` в истории воронок |
-| Консультация | `dates.consultation` | первая запись `consultations` (дата консультации, по умолчанию — момент создания) |
+| Запрос условий | `dates.terms_requested` | самая ранняя запись `membership_interested` в истории customer-воронки (`entered_at`, `min`) |
+| Консультация | `dates.consultation` | самая ранняя консультация по effective date = `coalesce(consultation_date, created_at)` (по умолчанию — момент создания), при равенстве — меньший `id` (не «первая запись») |
 | Отправка реферальной ссылки | `dates.referral_link_sent` | первая верификация со статусом `link_sent` |
 | Регистрация | `dates.registration_confirmed` | первая верификация со статусом `registration_confirmed` |
 | Подтверждение активности | `dates.activity_confirmed` | первая верификация со статусом `active_membership_confirmed` |
@@ -77,6 +77,8 @@ Permission `registrations:verify` (верификация) — owner, team_manag
 | Причины потери клиента | `loss_reasons` | список `note` записей со статусом `rejected` (по порядку) |
 
 При отсутствии записей верификации `current_status = "not_started"`, `status_changed_at = null`.
+
+Наивные datetime в `consultation_date` (без таймзоны) интерпретируются как UTC (MVP-003a); tz-aware значения сохраняются как есть — PostgreSQL нормализует их при записи.
 
 ## 7. Реализация
 
