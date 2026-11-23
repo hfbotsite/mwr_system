@@ -1,9 +1,9 @@
 # ROLES_AND_PERMISSIONS.md
 
-> **Статус:** **Approved** (MVP-002, реализовано и покрыто тестами; матрица — RBAC v2)
+> **Статус:** **Approved** (MVP-003, реализовано и покрыто тестами; матрица — RBAC v3; история v1→v2 — MVP-002)
 > **Источник:** ТЗ §4.8, §5 · BUSINESS_REQUIREMENTS §5 · решения владельца D-015/D-015a/D-016/D-017
 > **Реализация:** `backend/app/core/auth.py` (Principal + require_permission), `backend/app/services/access.py` (скоупы), `backend/app/models/seed.py` (сид матрицы)
-> **Связанные:** TEAM_HIERARCHY.md, LEAD_MANAGEMENT.md, `../11_TECHNICAL_ARCHITECTURE/DATABASE_DESIGN.md`
+> **Связанные:** TEAM_HIERARCHY.md, LEAD_MANAGEMENT.md, REGISTRATION_VERIFICATION.md, `../11_TECHNICAL_ARCHITECTURE/DATABASE_DESIGN.md`
 
 ## 1. Принципы
 
@@ -11,27 +11,29 @@
 2. Матрица «роль × permission» хранится в БД (таблицы `roles`, `permissions`, `role_permissions`) и пересчитывается идемпотентным сидом при каждой миграции: лишние пары удаляются, недостающие добавляются (reconcile). Ручные гранты вне матрицы не сохраняются.
 3. Два вида principals (MVP-001b):
    - **Пользователь** — Bearer-сессия (`Authorization: Bearer`), права = объединение permissions его ролей;
-   - **Сервис** (`X-Internal-Key`: бот, фоновые workers) — доверенный principal с полным доступом; сознательное задокументированное решение MVP-001b. Записи, созданные сервисом, маркируются `NULL` в полях актора (`leads.created_by`, `user_funnel_stage_history.changed_by`), а `teams.owner_user_id` для сервисных созданий берётся из тела запроса или остаётся `NULL`.
+   - **Сервис** (`X-Internal-Key`: бот, фоновые workers) — доверенный principal с полным доступом; сознательное задокументированное решение MVP-001b. Записи, созданные сервисом, маркируются `NULL` в полях актора (`leads.created_by`, `user_funnel_stage_history.changed_by`, `registration_verifications.changed_by`, `consultations.created_by`, `mentor_assignments.assigned_by`), а `teams.owner_user_id` для сервисных созданий берётся из тела запроса или остаётся `NULL`.
 4. Permission решает, доступен ли эндпоинт вообще (иначе **403**). Скоуп решает, к каким строкам данных применим вызов: чужие данные — **403** («Access to this user's CRM data is denied»), несуществующие объекты — **404**.
 
-## 2. Permissions (10)
+## 2. Permissions (12)
 
 | Permission | Значение |
 |---|---|
 | `roles:read` | просмотр справочника ролей |
 | `users:read` | просмотр профилей пользователей |
 | `users:write` | создание/изменение пользователей (MVP-002: создание) |
-| `teams:read` | просмотр команд (с учётом скоупа) |
-| `teams:manage` | создание команд и управление составом |
+| `teams:read` | просмотр команд (с учётом скоупа); история наставников (`GET /users/{id}/mentors`) |
+| `teams:manage` | создание команд, управление составом; назначение наставника (`POST /users/{id}/mentor`) |
 | `leads:read` | просмотр лидов (с учётом скоупа) |
 | `leads:create` | создание лидов (Personal/Central) |
 | `leads:assign` | назначение ответственного на Central-лид |
-| `funnel:read` | справочник стадий воронок; истории конкретного пользователя — по скоупу |
-| `funnel:write` | добавление записей в append-only историю стадий (по скоупу) |
+| `funnel:read` | справочник стадий воронок; истории/консультации конкретного пользователя — по скоупу |
+| `funnel:write` | добавление записей в append-only историю стадий; фиксация консультаций (по скоупу) |
+| `registrations:read` | чтение статуса верификации, истории верификаций и сводки дат пользователя (по скоупу; MVP-003) |
+| `registrations:verify` | верификация: добавление записей статуса регистрации (по скоупу; MVP-003) |
 
 Расширение матрицы новыми разделами (контент, аналитика и т.д.) — через новые permissions и запись в DECISION_LOG.
 
-## 3. Матрица «роль × permission» (RBAC v2)
+## 3. Матрица «роль × permission» (RBAC v3)
 
 | | owner | team_manager | partner | sales_manager | content_manager | analyst | viewer |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -45,19 +47,22 @@
 | `leads:assign` | ✔ | ✔ | | | | | |
 | `funnel:read` | ✔ | ✔ | ✔ | ✔ | | ✔ | |
 | `funnel:write` | ✔ | ✔ | ✔ | ✔ | | | |
+| `registrations:read` | ✔ | ✔ | ✔ | ✔ | | | |
+| `registrations:verify` | ✔ | ✔ | | ✔ | | | |
 
-Число грантов по ролям (проверяется тестом): owner = 10, team_manager = 9, partner = 4, sales_manager = 3, analyst = 2, viewer = 2, content_manager = 1 (всего 31 пара).
+Число грантов по ролям (проверяется тестом): owner = 12, team_manager = 11, partner = 5, sales_manager = 5, analyst = 2, viewer = 2, content_manager = 1 (всего 38 пар).
 
 Примечания:
 - `content_manager` получает `roles:read` как базовый навигационный доступ; `content:*` появятся вместе с контент-модулем (MVP-004/005).
 - `viewer` — только «разрешённые данные» (ТЗ §4.8): справочники ролей и команд.
 - У partner нет `leads:create`: в MVP-002 лиды создают владелец проекта / руководители команд / сервисные интеграции (бот, будущие задачи). Партнёрский «личный шеринг» обычных пользователей попадает в Central-пул (D-015a) — источник лидов, не ручная операция партнёра.
+- **MVP-003:** у partner `registrations:read` без `registrations:verify` — партнёр видит статус верификации своих пользователей, но не подтверждает регистрацию/членство (инвариант 8 AGENTS.md: подтверждение — только вручную ответственным сотрудником). `sales_manager` получает verify по скоупу «назначенные ему лиды» (ТЗ §4.8 «Sales Manager — назначенные лиды»).
 
 ## 4. Правила скоупов (какие строки данных видит роль)
 
-Скоупы реализованы в `app/services/access.py` (`visible_team_ids`, `ensure_user_access`, `lead_scope_conditions`, `can_manage_team_members`, `can_read_team`) и применяются эндпоинтами teams/leads/funnels.
+Скоупы реализованы в `app/services/access.py` (`visible_team_ids`, `ensure_user_access`, `lead_scope_conditions`, `can_manage_team_members`, `can_read_team`) и применяются эндпоинтами teams/leads/funnels/registrations.
 
-| Роль | Команды (`GET /teams`) | Лиды (`GET /leads`) | Данные пользователя (истории воронок, ensure_user_access) |
+| Роль | Команды (`GET /teams`) | Лиды (`GET /leads`) | Данные пользователя (истории воронок, верификация, консультации, наставники — ensure_user_access) |
 |---|---|---|---|
 | owner (проекта) | все | все | любые |
 | team_manager | команды, где он владелец (`teams.owner_user_id`) или участник с `team_role='manager'` | лиды пользователей его команд + лиды, назначенные членам его команд | члены его команд; пользователи, чьи лиды назначены членам его команд |
@@ -70,7 +75,9 @@
 - `POST /teams/{id}/members` — только владелец команды (`teams.owner_user_id`) или владелец проекта (роль owner).
 - `POST /leads/{id}/assign` — только Central-лиды (Personal → 422, ТЗ §4.8 «не переназначаются»); team_manager назначает **только членам своих команд** (иначе 422), owner — любому подходящему по роли.
 - Назначаемый ответственный (assignee) обязан иметь роль `partner` или `sales_manager` (иначе 422).
-- Личные данные пользователя (истории воронок) закрыты скоупом для **всех** ролей, включая чтение: ни у одной роли нет «анонимного» доступа к чужому профилю + стадиям.
+- `POST /users/{id}/mentor` (MVP-003) — `teams:manage` + скоуп; назначаемый (`user_id`) обязан иметь роль `partner` (иначе 422), наставник — существующий пользователь, не совпадающий с назначаемым (иначе 422).
+- Верификация регистрации (`POST /users/{id}/registration/status`, MVP-003) — `registrations:verify` + скоуп; чтение (`GET /users/{id}/registration[/history]`) — `registrations:read` + скоуп (partner — только чтение «своих пользователей»).
+- Личные данные пользователя (истории воронок, верификация, консультации) закрыты скоупом для **всех** ролей, включая чтение: ни у одной роли нет «анонимного» доступа к чужому профилю + стадиям.
 
 ## 5. Серверный enforcement (как это работает)
 
@@ -81,13 +88,13 @@
 
 ## 6. PII-ограничение для analyst (осознанное решение MVP-002)
 
-`analyst` имеет `funnel:read`, но справочник стадий (`GET /funnels/{type}/stages`) — единственное, что ему доступно. Чтение истории стадий конкретного пользователя (`GET /users/{id}/funnel/{type}`) содержит персональные данные и закрыто `ensure_user_access` для analyst/viewer/content_manager → 403. Агрегированная аналитика по командам/воронкам (без ПД) — отдельная будущая задача; до её реализации доступ аналитика к индивидуальным данным запрещён. Это соответствует ТЗ §4.8 («Analyst — разрешённая аналитика») и BUSINESS_REQUIREMENTS §5 («Аналитика команды учитывает границы доступа к персональным данным»).
+`analyst` имеет `funnel:read`, но справочник стадий (`GET /funnels/{type}/stages`) — единственное, что ему доступно. Чтение истории стадий конкретного пользователя (`GET /users/{id}/funnel/{type}`) содержит персональные данные и закрыто `ensure_user_access` для analyst/viewer/content_manager → 403. С MVP-003 то же распространяется на статусы верификации и сводку дат (`registrations:read`/`registrations:verify` у analyst отсутствуют — 403 по permission). Агрегированная аналитика по командам/воронкам (без ПД) — отдельная будущая задача; до её реализации доступ аналитика к индивидуальным данным запрещён. Это соответствует ТЗ §4.8 («Analyst — разрешённая аналитика») и BUSINESS_REQUIREMENTS §5 («Аналитика команды учитывает границы доступа к персональным данным»).
 
 ## 7. Соответствие инвариантам и приёмка
 
-- Инвариант 8 (AGENTS.md): подтверждение регистрации/членства — только вручную в CRM; API MVP-002 не подтверждает регистрацию (стадия `registered`/`active_customer` фиксируется как запись истории ответственным, верификация — REGISTRATION_VERIFICATION.md, будущая задача MVP-003).
+- Инвариант 8 (AGENTS.md): подтверждение регистрации/членства — только вручную в CRM; реализовано в MVP-003 как append-only записи верификации со статусами `registration_confirmed` / `active_membership_confirmed` (REGISTRATION_VERIFICATION.md).
 - Инвариант 9: RBAC на сервере (см. §1).
-- Матрица и скоупы покрыты тестами: `backend/tests/test_seed_reconcile.py` (reconcile, счётчики грантов), `test_crm_teams.py`, `test_crm_leads.py`, `test_crm_funnels.py` (401/403/404/409/422-сценарии по каждой роли).
+- Матрица и скоупы покрыты тестами: `backend/tests/test_seed_reconcile.py` (reconcile, счётчики грантов v3), `test_crm_teams.py`, `test_crm_leads.py`, `test_crm_funnels.py`, `test_registrations.py`, `test_consultations.py`, `test_mentors.py` (401/403/404/409/422-сценарии по каждой роли).
 
 ## 8. Открытые вопросы (не реализовано намеренно)
 
@@ -95,3 +102,4 @@
 - Триггеры автоматической квалификации стадий (D-010, Open) — стадии пишутся вручную ответственным.
 - Критерий Active Partner (D-011, Open) — переход Registered Partner → Active Partner только ручной отметкой.
 - Управление ролями пользователей через API (`roles:write`) — не входило в MVP-002; роли назначаются при создании пользователя (сервисный ключ) до появления Web Admin-управления.
+- Контроль onboarding / история обучения партнёра — отдельная сущность onboarding-шагов, вне MVP-003 (PARTNER_FUNNEL.md §3).

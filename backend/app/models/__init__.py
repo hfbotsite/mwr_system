@@ -19,6 +19,11 @@ from app.models.identity import (
     UserRole,
     role_permissions,
 )
+from app.models.registration import (
+    Consultation,
+    MentorAssignment,
+    RegistrationVerification,
+)
 
 __all__ = [
     "Base",
@@ -37,4 +42,7 @@ __all__ = [
     "Lead",
     "FunnelStage",
     "UserFunnelStageHistory",
+    "Consultation",
+    "MentorAssignment",
+    "RegistrationVerification",
 ]

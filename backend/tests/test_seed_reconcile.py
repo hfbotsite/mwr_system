@@ -1,4 +1,4 @@
-"""Seed reconcile: role_permissions converges to the declared matrix (v2)."""
+"""Seed reconcile: role_permissions converges to the declared matrix (v3)."""
 
 from sqlalchemy import and_, delete, select
 
@@ -12,15 +12,24 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
         "teams:read", "teams:manage",
         "leads:read", "leads:create", "leads:assign",
         "funnel:read", "funnel:write",
+        "registrations:read", "registrations:verify",
     },
     "team_manager": {
         "roles:read", "users:read",
         "teams:read", "teams:manage",
         "leads:read", "leads:create", "leads:assign",
         "funnel:read", "funnel:write",
+        "registrations:read", "registrations:verify",
     },
-    "partner": {"teams:read", "leads:read", "funnel:read", "funnel:write"},
-    "sales_manager": {"leads:read", "funnel:read", "funnel:write"},
+    "partner": {
+        "teams:read", "leads:read",
+        "funnel:read", "funnel:write",
+        "registrations:read",
+    },
+    "sales_manager": {
+        "leads:read", "funnel:read", "funnel:write",
+        "registrations:read", "registrations:verify",
+    },
     "analyst": {"funnel:read", "teams:read"},
     "viewer": {"roles:read", "teams:read"},
     "content_manager": {"roles:read"},
@@ -83,19 +92,19 @@ async def test_seed_is_idempotent(session) -> None:
         for (code,) in (await session.execute(select(Permission.code))).all()
     }
     assert permissions == set(PERMISSIONS)
-    assert len(PERMISSIONS) == 10
+    assert len(PERMISSIONS) == 12
 
 
 async def test_matrix_pair_counts_match_documentation(session) -> None:
-    """Per-role grant counts fixed by ROLES_AND_PERMISSIONS.md (MVP-002)."""
+    """Per-role grant counts fixed by ROLES_AND_PERMISSIONS.md (MVP-003)."""
     matrix = await _load_matrix(session)
     assert {code: len(perms) for code, perms in sorted(matrix.items())} == {
         "analyst": 2,
         "content_manager": 1,
-        "owner": 10,
-        "partner": 4,
-        "sales_manager": 3,
-        "team_manager": 9,
+        "owner": 12,
+        "partner": 5,
+        "sales_manager": 5,
+        "team_manager": 11,
         "viewer": 2,
     }
 

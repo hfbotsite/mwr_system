@@ -32,3 +32,4 @@ build/
 
 # Python build artifacts
 *.egg-info/
+*.db-journal
