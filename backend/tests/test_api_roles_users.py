@@ -13,6 +13,32 @@ async def test_roles_requires_internal_key(client: httpx.AsyncClient) -> None:
     assert response.status_code == 401
 
 
+async def test_create_user_hashes_password_in_threadpool(
+    client: httpx.AsyncClient, monkeypatch
+) -> None:
+    """PBKDF2 hashing on user creation must run via run_in_threadpool, not
+    on the event loop (review MVP-002a)."""
+    import app.api.v1.users as users_module
+    from starlette.concurrency import run_in_threadpool as real_run
+
+    calls: list[str] = []
+
+    async def spy(func, *args, **kwargs):
+        calls.append(func.__name__)
+        return await real_run(func, *args, **kwargs)
+
+    monkeypatch.setattr(users_module, "run_in_threadpool", spy)
+
+    response = await client.post(
+        "/api/v1/users",
+        json={"email": "threadpool@example.com", "password": "tp-password-1",
+              "display_name": "TP"},
+        headers=PROTECTED,
+    )
+    assert response.status_code == 201, response.text
+    assert "hash_password" in calls
+
+
 async def test_roles_wrong_key_rejected(client: httpx.AsyncClient) -> None:
     response = await client.get("/api/v1/roles", headers={"X-Internal-Key": "wrong"})
     assert response.status_code == 401

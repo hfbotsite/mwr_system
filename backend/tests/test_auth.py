@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from sqlalchemy import select
 
-from app.core.security import hash_token
+from app.core.security import hash_password, hash_token
 from app.models.identity import Session, User
 
 from conftest import PROTECTED, bearer, create_test_owner, login
@@ -64,14 +64,109 @@ async def test_login_unknown_email_401(client: httpx.AsyncClient) -> None:
 async def test_login_user_without_password_401(
     client: httpx.AsyncClient, session_factory
 ) -> None:
-    """Bot users have no password; login must refuse with a dedicated detail."""
+    """Bot users have no password; login refuses with the unified 401 detail."""
     async with session_factory() as db:
         db.add(User(email="bot-user@example.com", display_name="Bot user"))
         await db.commit()
 
     response = await login(client, "bot-user@example.com", "some-password")
     assert response.status_code == 401
-    assert response.json()["detail"] == "no password set"
+    assert response.json()["detail"] == "Invalid email or password"
+
+
+async def test_login_inactive_user_unified_401(
+    client: httpx.AsyncClient, session_factory
+) -> None:
+    """A non-active account with a correct password gets the same unified
+    401 (review MVP-002a) — no separate message for blocked accounts."""
+    async with session_factory() as db:
+        db.add(
+            User(
+                email="blocked@example.com",
+                display_name="Blocked",
+                password_hash=hash_password("blocked-password-1"),
+                status="blocked",
+            )
+        )
+        await db.commit()
+
+    response = await login(client, "blocked@example.com", "blocked-password-1")
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid email or password"
+
+
+async def test_login_401_detail_is_uniform_across_failure_kinds(
+    client: httpx.AsyncClient, session_factory
+) -> None:
+    """Unknown email, no password, wrong password and inactive account all
+    produce byte-identical 401 details (no account enumeration)."""
+    async with session_factory() as db:
+        db.add(
+            User(email="bot2@example.com", display_name="Bot 2")
+        )  # no password
+        db.add(
+            User(
+                email="inactive@example.com",
+                display_name="Inactive",
+                password_hash=hash_password("inactive-password-1"),
+                status="suspended",
+            )
+        )
+        await db.commit()
+    owner_id, _ = await create_test_owner(
+        session_factory, "uniform-owner@example.com", "uniform-password-1"
+    )
+
+    wrong_pw = await login(client, "uniform-owner@example.com", "wrong-password")
+    unknown = await login(client, "ghost-uniform@example.com", "whatever")
+    no_password = await login(client, "bot2@example.com", "some-password")
+    inactive = await login(client, "inactive@example.com", "inactive-password-1")
+
+    details = {r.json()["detail"] for r in (wrong_pw, unknown, no_password, inactive)}
+    assert details == {"Invalid email or password"}
+    assert all(r.status_code == 401 for r in (wrong_pw, unknown, no_password, inactive))
+    assert owner_id  # owner exists and could log in (covered in happy path)
+
+
+async def test_dummy_password_hash_is_valid_pbkdf2() -> None:
+    """The anti-timing constant must be a real PBKDF2 hash so the dummy
+    verification cost matches a real one."""
+    from app.api.v1.auth import DUMMY_PASSWORD_HASH
+    from app.core.security import verify_password
+
+    parts = DUMMY_PASSWORD_HASH.split("$")
+    assert parts[0] == "pbkdf2_sha256"
+    assert int(parts[1]) >= 600_000
+    assert not verify_password("anything-real", DUMMY_PASSWORD_HASH)
+
+
+async def test_login_pbkdf2_runs_in_threadpool(
+    client: httpx.AsyncClient,
+    session_factory,
+    monkeypatch,
+) -> None:
+    """PBKDF2 verification must go through run_in_threadpool (review
+    MVP-002a), including the dummy verification for unknown emails."""
+    import app.api.v1.auth as auth_module
+    from starlette.concurrency import run_in_threadpool as real_run
+
+    calls: list[str] = []
+
+    async def spy(func, *args, **kwargs):
+        calls.append(func.__name__)
+        return await real_run(func, *args, **kwargs)
+
+    monkeypatch.setattr(auth_module, "run_in_threadpool", spy)
+
+    await create_test_owner(session_factory, OWNER_EMAIL, OWNER_PASSWORD)
+    ok = await login(client, OWNER_EMAIL, OWNER_PASSWORD)
+    assert ok.status_code == 200
+    assert "verify_password" in calls
+
+    calls.clear()
+    ghost = await login(client, "ghost-tp@example.com", "whatever")
+    assert ghost.status_code == 401
+    assert calls == ["verify_password"]  # dummy verification ran
 
 
 async def test_login_password_not_stored_raw(
@@ -130,6 +225,29 @@ async def test_auth_me_with_garbage_token_401(client: httpx.AsyncClient) -> None
         "/api/v1/auth/me", headers=bearer("not-a-real-token")
     )
     assert response.status_code == 401
+
+
+async def test_non_bearer_authorization_scheme_never_falls_back_to_service_key(
+    client: httpx.AsyncClient,
+) -> None:
+    """A present Authorization header with a non-bearer scheme must 401
+    immediately — even with a VALID X-Internal-Key (review MVP-002a)."""
+    response = await client.get(
+        "/api/v1/roles",
+        headers={"Authorization": "Basic Zm9v", **PROTECTED},
+    )
+    assert response.status_code == 401
+
+    # 'Bearer' without a token is likewise a hard 401, no service fallback.
+    empty_bearer = await client.get(
+        "/api/v1/roles",
+        headers={"Authorization": "Bearer", **PROTECTED},
+    )
+    assert empty_bearer.status_code == 401
+
+    # The internal key alone still authenticates (unchanged behaviour).
+    key_only = await client.get("/api/v1/roles", headers=PROTECTED)
+    assert key_only.status_code == 200
 
 
 async def test_logout_revokes_session(

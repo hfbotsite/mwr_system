@@ -2,9 +2,10 @@
 
 Fail-fast rules (ACCESS_CONTROL.md, MVP-001b):
 
-* In any non-dev environment an empty or default ``internal_api_key``
-  raises RuntimeError at startup (module-level ``app = create_app()`` runs
-  during import, so uvicorn refuses to boot with insecure settings).
+* In any non-dev environment an empty, default or too-short
+  (``MIN_INTERNAL_KEY_LENGTH``) ``internal_api_key`` raises RuntimeError at
+  startup (module-level ``app = create_app()`` runs during import, so
+  uvicorn refuses to boot with insecure settings).
 * In any non-dev environment interactive docs (Swagger/ReDoc/OpenAPI JSON)
   are disabled.
 """
@@ -17,6 +18,9 @@ from app.core.config import Settings, get_settings
 
 DEFAULT_INTERNAL_KEY = "change-me-internal-key"
 
+# Fail-fast minimum length in non-dev environments (review MVP-002a).
+MIN_INTERNAL_KEY_LENGTH = 32
+
 
 def validate_security_settings(settings: Settings) -> None:
     """Fail fast on insecure configuration in non-dev environments."""
@@ -27,6 +31,13 @@ def validate_security_settings(settings: Settings) -> None:
             "INTERNAL_API_KEY must be set to a strong, non-default value "
             f"when APP_ENV={settings.app_env!r} (got "
             f"{'an empty key' if not settings.internal_api_key else 'the default key'})"
+        )
+    if len(settings.internal_api_key) < MIN_INTERNAL_KEY_LENGTH:
+        raise RuntimeError(
+            "INTERNAL_API_KEY must be at least "
+            f"{MIN_INTERNAL_KEY_LENGTH} characters long when "
+            f"APP_ENV={settings.app_env!r} "
+            f"(got {len(settings.internal_api_key)} characters)"
         )
 
 

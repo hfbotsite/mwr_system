@@ -183,6 +183,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Downgrade restores schema but not the exact 0003 seed state
+    # (permissions inserted by 0002 seed are removed here; full state
+    # converges on re-upgrade) — accepted simplification (review MVP-002).
     bind = op.get_bind()
 
     op.drop_index("ix_ufsh_user", table_name="user_funnel_stage_history")

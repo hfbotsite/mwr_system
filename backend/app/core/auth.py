@@ -98,10 +98,16 @@ async def get_principal(
     """Resolve the request principal: Bearer session first, then service key.
 
     A malformed/invalid Bearer token fails the request outright — it never
-    falls through to the internal key.
+    falls through to the internal key. The same holds when an
+    ``Authorization`` header is present with a scheme other than ``Bearer``
+    (review MVP-002a): 401 immediately, no internal-key fallback.
     """
     auth_header = request.headers.get("Authorization", "")
-    if auth_header.lower().startswith(BEARER_PREFIX):
+    if auth_header:
+        if not auth_header.lower().startswith(BEARER_PREFIX):
+            raise _unauthorized(
+                "Invalid Authorization scheme: expected 'Bearer <token>'"
+            )
         token = auth_header[len(BEARER_PREFIX):].strip()
         if not token:
             raise _unauthorized("Invalid or expired session token")

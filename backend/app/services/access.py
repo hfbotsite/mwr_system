@@ -9,13 +9,17 @@ Scoping rules (ROLES_AND_PERMISSIONS.md, MVP-002):
 
 * service principal / project owner — unrestricted;
 * team_manager — teams he owns or manages (``team_role='manager'``
-  membership); for a target user: member of a managed team OR owner of a
-  lead assigned to a member of a managed team;
+  membership); for a target user: user of a managed team (membership holder
+  OR the team's ``owner_user_id``) OR owner of a lead assigned to a user of
+  a managed team;
 * partner / sales_manager — target users who have a lead assigned to the
   principal (``Lead.assigned_user_id == principal.user.id``);
 * analyst / viewer / content_manager — no per-user CRM access. In particular
   ``analyst`` may use ``funnel:read`` ONLY for the stage reference; reading a
   specific user's stage history is personal data and is denied here (403).
+
+A principal holding several project roles gets the UNION of the role
+conditions (any role that grants access is sufficient) — review MVP-002a.
 """
 
 from typing import Optional
@@ -79,6 +83,23 @@ async def managed_member_user_ids(
     return set(rows.scalars().all())
 
 
+async def managed_team_user_ids(
+    session: AsyncSession, team_ids: set[int]
+) -> set[int]:
+    """All users belonging to the given teams: membership holders PLUS the
+    teams' owning users (review MVP-002a — a team owner without a membership
+    row is part of the team manager's scope)."""
+    if not team_ids:
+        return set()
+    members = await managed_member_user_ids(session, team_ids)
+    rows = await session.execute(
+        select(Team.owner_user_id).where(
+            Team.id.in_(team_ids), Team.owner_user_id.is_not(None)
+        )
+    )
+    return members | set(rows.scalars().all())
+
+
 async def visible_team_ids(
     principal: Principal, session: AsyncSession
 ) -> Optional[set[int]]:
@@ -105,7 +126,10 @@ async def ensure_user_access(
     """Raise 403 unless the principal may act on the target user's CRM data.
 
     Applies to every per-user read AND write (stage history is personal
-    data for every role, including analyst).
+    data for every role, including analyst). With several project roles the
+    conditions are UNIONed: any single role granting access is sufficient
+    (review MVP-002a — the team_manager branch no longer short-circuits
+    with a 403 before partner/sales_manager conditions are evaluated).
     """
     if isinstance(principal, ServicePrincipal):
         return
@@ -113,27 +137,26 @@ async def ensure_user_access(
     if "owner" in roles:
         return
 
+    allowed = False
+
     if "team_manager" in roles:
         team_ids = await managed_team_ids(session, principal.user.id)
-        members = await managed_member_user_ids(session, team_ids)
-        if user_id in members:
-            return
-        if members:
+        team_users = await managed_team_user_ids(session, team_ids)
+        if user_id in team_users:
+            allowed = True
+        elif team_users:
             lead_exists = await session.execute(
                 select(Lead.id)
                 .where(
                     Lead.user_id == user_id,
-                    Lead.assigned_user_id.in_(members),
+                    Lead.assigned_user_id.in_(team_users),
                 )
                 .limit(1)
             )
             if lead_exists.scalar_one_or_none() is not None:
-                return
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=FORBIDDEN_DETAIL
-        )
+                allowed = True
 
-    if "partner" in roles or "sales_manager" in roles:
+    if not allowed and ("partner" in roles or "sales_manager" in roles):
         lead_exists = await session.execute(
             select(Lead.id)
             .where(
@@ -143,11 +166,12 @@ async def ensure_user_access(
             .limit(1)
         )
         if lead_exists.scalar_one_or_none() is not None:
-            return
+            allowed = True
 
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN, detail=FORBIDDEN_DETAIL
-    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=FORBIDDEN_DETAIL
+        )
 
 
 async def lead_scope_conditions(
@@ -155,10 +179,12 @@ async def lead_scope_conditions(
 ) -> Optional[list]:
     """WHERE conditions limiting GET /leads; ``None`` means unrestricted.
 
-    team_manager sees leads of his team members and leads assigned to his
-    team members; partner/sales_manager see leads assigned to themselves.
-    Roles without leads scoping (and no managed team / assignments) see no
-    rows at all.
+    team_manager sees leads of users of his teams (members or the team's
+    owner) and leads assigned to them; partner/sales_manager see leads
+    assigned to themselves. The returned conditions are combined with OR by
+    the caller (review MVP-002a): with a mixed role (e.g. team_manager +
+    partner) a lead visible to ANY of the roles is listed. Roles without
+    leads scoping (and no managed team / assignments) see no rows at all.
     """
     if isinstance(principal, ServicePrincipal):
         return None
@@ -169,12 +195,12 @@ async def lead_scope_conditions(
     conditions = []
     if "team_manager" in roles:
         team_ids = await managed_team_ids(session, principal.user.id)
-        members = await managed_member_user_ids(session, team_ids)
-        if members:
+        team_users = await managed_team_user_ids(session, team_ids)
+        if team_users:
             conditions.append(
                 or_(
-                    Lead.user_id.in_(members),
-                    Lead.assigned_user_id.in_(members),
+                    Lead.user_id.in_(team_users),
+                    Lead.assigned_user_id.in_(team_users),
                 )
             )
     if "partner" in roles or "sales_manager" in roles:

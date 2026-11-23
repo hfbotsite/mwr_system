@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from starlette.concurrency import run_in_threadpool
 
 from app.core.auth import require_permission
 from app.core.db import get_session
@@ -111,8 +112,11 @@ async def create_user(
                 detail=f"Invalid interest source(s): {sorted(set(bad_sources))}",
             )
 
+    # PBKDF2 (600k iterations) must not block the event loop.
     password_hash = (
-        hash_password(payload.password) if payload.password else None
+        await run_in_threadpool(hash_password, payload.password)
+        if payload.password
+        else None
     )
     user = User(
         email=str(payload.email) if payload.email else None,
@@ -170,7 +174,11 @@ async def create_user(
         ) from exc
 
     loaded = await _get_user(session, user.id)
-    assert loaded is not None  # just created above
+    if loaded is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="user disappeared after commit",
+        )
     return await _user_to_out(loaded)
 
 

@@ -16,7 +16,8 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, ServicePrincipal, require_permission
@@ -98,7 +99,14 @@ async def create_lead(
         created_by=created_by,
     )
     session.add(lead)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Lead violates a database constraint",
+        ) from exc
     await session.refresh(lead)
     return lead
 
@@ -112,7 +120,9 @@ async def list_leads(
     conditions = await lead_scope_conditions(principal, session)
     stmt = select(Lead).order_by(Lead.id)
     if conditions is not None:
-        stmt = stmt.where(*conditions)
+        # OR (review MVP-002a): a mixed-role principal (e.g. team_manager +
+        # partner) sees leads matching ANY of its role conditions.
+        stmt = stmt.where(or_(*conditions))
     if type is not None:
         stmt = stmt.where(Lead.type == type)
     return list((await session.execute(stmt)).scalars().all())

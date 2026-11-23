@@ -13,18 +13,28 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.auth import Principal, UserPrincipal, get_principal, user_permissions
 from app.core.config import Settings, get_settings
 from app.core.db import get_session
-from app.core.security import generate_session_token, hash_token, verify_password
+from app.core.security import (
+    generate_session_token,
+    hash_password,
+    hash_token,
+    verify_password,
+)
 from app.models.identity import Session, User
 from app.schemas.identity import LoginIn, MeOut, TokenOut
 
 router = APIRouter()
 
 LOGIN_FAILED_DETAIL = "Invalid email or password"
-NO_PASSWORD_DETAIL = "no password set"
+
+# Anti-timing for unknown emails (review MVP-002a): a real PBKDF2
+# verification runs against this pre-computed hash so the response time
+# does not reveal whether the email exists. Computed once at import.
+DUMMY_PASSWORD_HASH = hash_password("dummy-anti-timing-value")
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -45,12 +55,19 @@ async def login(
     user = (
         await db.execute(select(User).where(User.email == payload.email))
     ).scalar_one_or_none()
-    # Uniform 401 for unknown email / wrong password (no account enumeration).
+    # Uniform 401 for unknown email / missing password / wrong password /
+    # inactive account (no account enumeration).
     if user is None:
+        # Anti-timing: run a dummy PBKDF2 verification (off the event loop)
+        # so this path takes as long as a real password check.
+        await run_in_threadpool(verify_password, payload.password, DUMMY_PASSWORD_HASH)
         raise _unauthorized(LOGIN_FAILED_DETAIL)
-    if not user.password_hash:
-        raise _unauthorized(NO_PASSWORD_DETAIL)
-    if not verify_password(payload.password, user.password_hash):
+    password_ok = user.password_hash and await run_in_threadpool(
+        verify_password, payload.password, user.password_hash
+    )
+    if not password_ok:
+        raise _unauthorized(LOGIN_FAILED_DETAIL)
+    if user.status != "active":
         raise _unauthorized(LOGIN_FAILED_DETAIL)
 
     raw_token = generate_session_token()

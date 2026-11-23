@@ -348,3 +348,165 @@ async def test_service_principal_creates_lead_with_null_created_by(
     )
     assert response.status_code == 201, response.text
     assert response.json()["created_by"] is None
+
+
+async def test_mixed_team_manager_partner_role_union_scoping(
+    client: httpx.AsyncClient,
+) -> None:
+    """Mixed team_manager+partner role: scope conditions are UNIONed with OR
+    (review MVP-002a). A lead assigned to the principal himself is visible in
+    GET /leads even though it does not match the team_manager conditions, and
+    ensure_user_access passes via the partner branch instead of being
+    short-circuited by the team_manager 403."""
+    mixed = await make_user(
+        client, "mixed-mp@example.com", role_codes=["team_manager", "partner"]
+    )
+    member = await make_user(client, "member-mp@example.com", role_codes=["partner"])
+    target_a = await make_user(client, "target-a-mp@example.com")
+    target_b = await make_user(client, "target-b-mp@example.com")
+    stranger = await make_user(client, "stranger-mp@example.com")
+
+    team = (await create_team(client, mixed["token"], "Mixed Role Team")).json()
+    assert (await add_member(client, team["id"], member["id"])).status_code == 201
+
+    # lead_a matches ONLY the team_manager condition.
+    lead_a = (
+        await client.post(
+            "/api/v1/leads",
+            json={
+                "type": "personal",
+                "user_id": target_a["id"],
+                "assigned_user_id": member["id"],
+            },
+            headers=PROTECTED,
+        )
+    ).json()
+    # lead_b matches ONLY the partner condition (assigned to the principal).
+    lead_b = (
+        await client.post(
+            "/api/v1/leads",
+            json={
+                "type": "personal",
+                "user_id": target_b["id"],
+                "assigned_user_id": mixed["id"],
+            },
+            headers=PROTECTED,
+        )
+    ).json()
+
+    listing = await client.get("/api/v1/leads", headers=bearer(mixed["token"]))
+    assert listing.status_code == 200
+    assert sorted(l["id"] for l in listing.json()) == sorted(
+        [lead_a["id"], lead_b["id"]]
+    )
+
+    # ensure_user_access: partner branch (lead assigned to principal) grants
+    # access even though the TM branch would deny.
+    partner_branch = await client.get(
+        f"/api/v1/users/{target_b['id']}/funnel/customer",
+        headers=bearer(mixed["token"]),
+    )
+    assert partner_branch.status_code == 200, partner_branch.text
+
+    # TM branch still grants access for its own scope.
+    tm_branch = await client.get(
+        f"/api/v1/users/{target_a['id']}/funnel/customer",
+        headers=bearer(mixed["token"]),
+    )
+    assert tm_branch.status_code == 200
+
+    # No condition matches → still 403.
+    denied = await client.get(
+        f"/api/v1/users/{stranger['id']}/funnel/customer",
+        headers=bearer(mixed["token"]),
+    )
+    assert denied.status_code == 403
+
+
+async def test_team_owner_without_membership_visible_to_team_manager(
+    client: httpx.AsyncClient,
+) -> None:
+    """A team owner (owner_user_id, no membership row) of a team managed by a
+    team_manager is part of the TM's user set (review MVP-002a): the owner's
+    personal lead is listed and ensure_user_access passes."""
+    tm = await make_user(client, "tm-owner@example.com", role_codes=["team_manager"])
+    partner_owner = await make_user(
+        client, "p-owner@example.com", role_codes=["partner"]
+    )
+    outsider_owner = await make_user(
+        client, "p-outsider@example.com", role_codes=["partner"]
+    )
+    target = await make_user(client, "target-owner@example.com")
+    outsider_target = await make_user(client, "target-out@example.com")
+
+    # Partner-owned team created by a trusted service (owner_user_id from the
+    # body); the owning partner holds NO membership row in it.
+    team = (
+        await client.post(
+            "/api/v1/teams",
+            json={"name": "Owned Team", "owner_user_id": partner_owner["id"]},
+            headers=PROTECTED,
+        )
+    ).json()
+    assert team["owner_user_id"] == partner_owner["id"]
+
+    # TM manages this team via a manager membership.
+    manager = await client.post(
+        f"/api/v1/teams/{team['id']}/members",
+        json={"user_id": tm["id"], "team_role": "manager"},
+        headers=PROTECTED,
+    )
+    assert manager.status_code == 201, manager.text
+
+    # Personal lead of the team-owning partner.
+    lead = (
+        await client.post(
+            "/api/v1/leads",
+            json={
+                "type": "personal",
+                "user_id": target["id"],
+                "assigned_user_id": partner_owner["id"],
+            },
+            headers=PROTECTED,
+        )
+    ).json()
+
+    # Control: a lead owned by a partner whose team TM does NOT manage.
+    outsider_team = (
+        await client.post(
+            "/api/v1/teams",
+            json={"name": "Other Team", "owner_user_id": outsider_owner["id"]},
+            headers=PROTECTED,
+        )
+    ).json()
+    outsider_lead = (
+        await client.post(
+            "/api/v1/leads",
+            json={
+                "type": "personal",
+                "user_id": outsider_target["id"],
+                "assigned_user_id": outsider_owner["id"],
+            },
+            headers=PROTECTED,
+        )
+    ).json()
+
+    listing = await client.get("/api/v1/leads", headers=bearer(tm["token"]))
+    assert listing.status_code == 200
+    ids = [l["id"] for l in listing.json()]
+    assert lead["id"] in ids
+    assert outsider_lead["id"] not in ids
+
+    # ensure_user_access passes for the team-owner's lead target.
+    history = await client.get(
+        f"/api/v1/users/{target['id']}/funnel/customer",
+        headers=bearer(tm["token"]),
+    )
+    assert history.status_code == 200, history.text
+
+    # Outsider owner's target stays denied.
+    denied = await client.get(
+        f"/api/v1/users/{outsider_target['id']}/funnel/customer",
+        headers=bearer(tm["token"]),
+    )
+    assert denied.status_code == 403

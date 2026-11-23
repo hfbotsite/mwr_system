@@ -11,6 +11,7 @@ funnel:read for the reference (ROLES_AND_PERMISSIONS.md, PII limitation).
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, ServicePrincipal, require_permission
@@ -98,7 +99,14 @@ async def append_funnel_stage(
         changed_by=changed_by,
     )
     session.add(record)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Stage record violates a database constraint",
+        ) from exc
     await session.refresh(record)
     return record
 

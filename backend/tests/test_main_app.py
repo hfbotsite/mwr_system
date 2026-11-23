@@ -24,6 +24,22 @@ def test_staging_with_default_key_fails_fast() -> None:
         create_app(settings)
 
 
+def test_prod_with_short_key_fails_fast() -> None:
+    """Non-dev requires at least 32 characters (review MVP-002a)."""
+    settings = Settings(app_env="prod", internal_api_key="x" * 10)
+    with pytest.raises(RuntimeError, match="at least 32"):
+        create_app(settings)
+
+
+def test_prod_with_31_char_key_fails_fast_32_char_key_passes() -> None:
+    """Boundary: 31 chars → RuntimeError, 32 chars → app is created."""
+    short = Settings(app_env="prod", internal_api_key="x" * 31)
+    with pytest.raises(RuntimeError, match="at least 32"):
+        create_app(short)
+    ok = create_app(Settings(app_env="prod", internal_api_key="x" * 32))
+    assert ok.docs_url is None
+
+
 def test_prod_with_strong_key_docs_disabled() -> None:
     settings = Settings(app_env="prod", internal_api_key="x" * 40)
     app = create_app(settings)
