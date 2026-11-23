@@ -12,8 +12,11 @@ from sqlalchemy import select
 
 from app.models.audience import AiResult, Intent
 from app.models.identity import User
+from app.models.seed import INTENTS
 from app.services.intent_engine import (
     KEYWORD_MODEL_ID,
+    KEYWORD_STEMS,
+    IntentSuggestion,
     KeywordIntentEngine,
     classify_and_log,
     get_intent_engine,
@@ -146,6 +149,24 @@ async def test_input_truncated_to_1000(session) -> None:
     assert len(result.input_text) == 1000
 
 
+async def test_output_json_truncation_marks_the_cut(session) -> None:
+    """Over-wide output is cut to the column width with an explicit '...'
+    marker (review MVP-005a) — never silently halved. Validity of the
+    stored JSON after the cut is NOT guaranteed (documented)."""
+
+    class _LongMatchEngine:
+        model_id = "test-long-output"
+
+        async def classify(self, text: str, language: str):
+            return IntentSuggestion("travel_user", 1.0, ["x" * 400, "y" * 400])
+
+    _, result = await classify_and_log(
+        session, user_id=None, text="anything", language="ru", engine=_LongMatchEngine()
+    )
+    assert len(result.output_json) == 500
+    assert result.output_json.endswith("...")
+
+
 async def test_journal_linked_to_user(session) -> None:
     user = User(display_name="Bot User", locale="ru", status="active")
     session.add(user)
@@ -171,3 +192,10 @@ async def test_intent_vocabulary_matches_reference(session) -> None:
     )
     for intent in intents:
         assert intent.name_en and intent.name_ru
+
+
+def test_keyword_stems_keys_match_seed_intents() -> None:
+    """Dictionary ↔ seed consistency (review MVP-005a): every intent code
+    in the keyword dictionary is a seeded reference code and vice versa —
+    a typo on either side can never create a silent dead keyword."""
+    assert set(KEYWORD_STEMS.keys()) == {item["code"] for item in INTENTS}

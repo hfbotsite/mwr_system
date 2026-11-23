@@ -92,7 +92,8 @@ def upgrade() -> None:
         sa.Column("user_id", sa.BigInteger(), nullable=True),
         sa.Column("input_text", sa.String(length=1000), nullable=True),
         sa.Column("output_json", sa.String(length=500), nullable=True),
-        sa.Column("model", sa.String(length=40), nullable=True),
+        # 120 (review MVP-005a): room for future LLM provider model ids.
+        sa.Column("model", sa.String(length=120), nullable=True),
         sa.Column("confidence", sa.Float(), nullable=True),
         sa.Column("duration_ms", sa.BigInteger(), nullable=True),
         sa.Column("blocked_reason", sa.String(length=255), nullable=True),

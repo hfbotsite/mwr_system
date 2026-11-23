@@ -139,7 +139,12 @@ def parse_intent_callback(
     data: str, action: str
 ) -> Optional[tuple[int, str, Optional[str]]]:
     """Parse "intent:<action>:<ai_result_id>:<code>[:<proposed|none>]".
-    Pure function — unit-testable. Returns (ai_result_id, code, proposed)."""
+    Pure function — unit-testable. Returns (ai_result_id, code, proposed).
+
+    The ``proposed`` echo is parsed for keyboard-format stability only —
+    the server re-reads the proposal from ai_results.output_json and
+    never compares against this user-controlled value (review MVP-005a).
+    """
     parts = data.split(":")
     if len(parts) not in (4, 5) or parts[0] != "intent" or parts[1] != action:
         return None
@@ -414,7 +419,11 @@ async def on_free_text(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith(_CALLBACK_CONFIRM))
 async def on_intent_confirm(callback: CallbackQuery, state: FSMContext) -> None:
-    """User accepted the proposal → fix intent (source='bot') + 'confirmed'."""
+    """User accepted the proposal → fix intent (source='bot') + 'confirmed'.
+
+    A refused answer (foreign or already-answered ai_results row — the
+    service returns None) leaves the message text unchanged: only the
+    callback is dismissed."""
     if callback.data is None or callback.from_user is None:
         return
     parsed = parse_intent_callback(callback.data, "confirm")
@@ -429,11 +438,14 @@ async def on_intent_confirm(callback: CallbackQuery, state: FSMContext) -> None:
     locale = user.locale
     session_factory = get_session_factory()
     async with session_factory() as session:
-        await services.confirm_proposed_intent(
+        review = await services.confirm_proposed_intent(
             session, user.id, intent_code, ai_result_id
         )
         intent = await get_intent_or_none(session, intent_code)
     await state.set_state(None)
+    if review is None:
+        await callback.answer()
+        return
     display = intent_display_name(intent, locale) if intent else intent_code
     if callback.message is not None:
         await callback.message.edit_text(text(locale, "intent_saved", intent=display))
@@ -471,14 +483,17 @@ async def on_intent_manual(callback: CallbackQuery) -> None:
 @router.callback_query(F.data.startswith(_CALLBACK_PICK))
 async def on_intent_pick(callback: CallbackQuery, state: FSMContext) -> None:
     """Manual choice: fix the picked intent (source='bot'); the journaled
-    proposal becomes 'confirmed' (same intent) or 'corrected' (another)."""
+    proposal becomes 'confirmed' (same intent as the server-side journal)
+    or 'corrected' (another). The ``proposed`` part of callback_data is
+    NOT compared — it is user-controlled (review MVP-005a). A refused
+    review (foreign / already-answered row) leaves the text unchanged."""
     if callback.data is None or callback.from_user is None:
         return
     parsed = parse_intent_callback(callback.data, "pick")
     if parsed is None:
         await callback.answer()
         return
-    ai_result_id, intent_code, proposed_code = parsed
+    ai_result_id, intent_code, _ = parsed
     user = await _resolve_bot_user(callback.from_user.id)
     if user is None:
         await callback.answer()
@@ -486,15 +501,17 @@ async def on_intent_pick(callback: CallbackQuery, state: FSMContext) -> None:
     locale = user.locale
     session_factory = get_session_factory()
     async with session_factory() as session:
-        await services.choose_intent_manually(
+        review = await services.choose_intent_manually(
             session,
             user.id,
             intent_code,
             ai_result_id=ai_result_id,
-            proposed_code=proposed_code,
         )
         intent = await get_intent_or_none(session, intent_code)
     await state.set_state(None)
+    if ai_result_id is not None and review is None:
+        await callback.answer()
+        return
     display = intent_display_name(intent, locale) if intent else intent_code
     if callback.message is not None:
         await callback.message.edit_text(text(locale, "intent_saved", intent=display))

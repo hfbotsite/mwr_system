@@ -83,7 +83,9 @@ async def test_user_intents_items_and_review(
         await set_user_intent(
             session, int(target["id"]), classification.intent_code, source="bot"
         )
-        await set_ai_result_review(session, classification.ai_result_id, "confirmed")
+        await set_ai_result_review(
+            session, classification.ai_result_id, "confirmed", user_id=int(target["id"])
+        )
 
     listed = await client.get(
         f"/api/v1/users/{target['id']}/intents", headers=bearer(owner["token"])

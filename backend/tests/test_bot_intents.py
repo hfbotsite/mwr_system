@@ -8,6 +8,7 @@ session factory)."""
 from datetime import datetime, timezone
 from itertools import count
 from types import SimpleNamespace
+from typing import Optional
 
 from aiogram.types import Chat, Message
 from aiogram.types import User as TgUser
@@ -306,16 +307,19 @@ async def test_free_text_unknown_user_silently_ignored(
 
 
 async def test_manual_choice_same_as_proposal_confirms(session) -> None:
+    """Picking the journaled proposal's intent from the manual keyboard:
+    the server-side parse of output_json yields 'confirmed' (the
+    callback's proposed echo is not consulted)."""
     user, _ = await make_bot_user(session)
     classification = await services.classify_message(
         session, user_id=user.id, message_text="хочу путешествовать дёшево",
         language="ru",
     )
-    await services.choose_intent_manually(
+    outcome = await services.choose_intent_manually(
         session, user.id, classification.intent_code,
         ai_result_id=classification.ai_result_id,
-        proposed_code=classification.intent_code,
     )
+    assert outcome == "confirmed"
     assert (await ai_result_rows(session, user.id))[0].review_status == "confirmed"
     rows = await user_intent_rows(session, user.id)
     assert len(rows) == 1 and rows[0].source == "bot"
@@ -327,14 +331,128 @@ async def test_manual_choice_other_intent_corrects(session) -> None:
         session, user_id=user.id, message_text="хочу путешествовать дёшево",
         language="ru",
     )
-    await services.choose_intent_manually(
+    outcome = await services.choose_intent_manually(
         session, user.id, "club_membership",
         ai_result_id=classification.ai_result_id,
-        proposed_code=classification.intent_code,
     )
+    assert outcome == "corrected"
     assert (await ai_result_rows(session, user.id))[0].review_status == "corrected"
     rows = await user_intent_rows(session, user.id)
     assert [row.source for row in rows] == ["bot"]  # still the user's choice
+
+
+async def test_confirm_foreign_ai_result_self_declares_only(session) -> None:
+    """Forged confirm on somebody else's pending proposal (review MVP-005a
+    P2): the PRESSING user's intent is still fixed (explicit
+    self-declaration, source='bot') but the foreign journal row keeps
+    'pending' — nobody's review_status changes through a stolen id."""
+    owner, _ = await make_bot_user(session)
+    stranger, _ = await make_bot_user(session)
+    classification = await services.classify_message(
+        session, user_id=owner.id, message_text="хочу путешествовать дёшево",
+        language="ru",
+    )
+    outcome = await services.confirm_proposed_intent(
+        session, stranger.id, "travel_user", classification.ai_result_id
+    )
+    assert outcome is None  # the foreign row was refused
+    rows = await user_intent_rows(session, stranger.id)
+    assert len(rows) == 1 and rows[0].source == "bot"
+    results = await ai_result_rows(session, owner.id)
+    assert len(results) == 1
+    assert results[0].review_status == "pending"  # untouched
+
+
+async def test_confirm_forged_code_treated_as_corrected(session) -> None:
+    """«Да» with a callback code differing from the journaled proposal
+    (server-side parse from output_json, review MVP-005a P2): the pressed
+    intent is fixed (it remains the user's explicit choice) and the
+    journal row becomes 'corrected' — never 'confirmed'."""
+    user, _ = await make_bot_user(session)
+    classification = await services.classify_message(
+        session, user_id=user.id, message_text="хочу путешествовать дёшево",
+        language="ru",
+    )
+    outcome = await services.confirm_proposed_intent(
+        session, user.id, "club_membership", classification.ai_result_id
+    )
+    assert outcome == "corrected"
+    results = await ai_result_rows(session, user.id)
+    assert results[0].review_status == "corrected"
+    rows = await user_intent_rows(session, user.id)
+    assert len(rows) == 1 and rows[0].source == "bot"
+
+
+async def test_double_confirm_is_idempotent(session) -> None:
+    """Second press of the same «Да» button (double click / stale
+    keyboard): the answer was already recorded, so the journal row stays
+    'confirmed' and the user_intents row is the SAME row (upsert), no
+    crash."""
+    user, _ = await make_bot_user(session)
+    classification = await services.classify_message(
+        session, user_id=user.id, message_text="хочу путешествовать дёшево",
+        language="ru",
+    )
+    assert await services.confirm_proposed_intent(
+        session, user.id, "travel_user", classification.ai_result_id
+    ) == "confirmed"
+    rows = await user_intent_rows(session, user.id)
+    first_id = rows[0].id
+
+    assert await services.confirm_proposed_intent(
+        session, user.id, "travel_user", classification.ai_result_id
+    ) is None  # stale answer refused silently
+
+    rows_after = await user_intent_rows(session, user.id)
+    assert [row.id for row in rows_after] == [first_id]
+    results = await ai_result_rows(session, user.id)
+    assert len(results) == 1
+    assert results[0].review_status == "confirmed"
+
+
+async def test_confirm_callback_refusal_leaves_text_unchanged(
+    monkeypatch, session, session_factory
+) -> None:
+    """Handler-level refusal contract (review MVP-005a P2): a refused
+    review (foreign ai_result_id) dismisses the callback WITHOUT editing
+    the message text."""
+    from aiogram.types import CallbackQuery
+
+    owner, _ = await make_bot_user(session)
+    stranger, stranger_tg_id = await make_bot_user(session)
+    classification = await services.classify_message(
+        session, user_id=owner.id, message_text="хочу путешествовать дёшево",
+        language="ru",
+    )
+
+    edited: list[str] = []
+    answered: list[Optional[str]] = []
+
+    async def fake_edit_text(self, body, **kwargs):
+        edited.append(body)
+
+    async def fake_answer(self, body=None, **kwargs):
+        answered.append(body)
+
+    async def fake_resolve(telegram_user_id_):
+        return SimpleNamespace(locale="ru", id=stranger.id)
+
+    monkeypatch.setattr(handlers, "_resolve_bot_user", fake_resolve)
+    monkeypatch.setattr(handlers, "get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(Message, "edit_text", fake_edit_text)
+    monkeypatch.setattr(CallbackQuery, "answer", fake_answer)
+
+    callback = CallbackQuery(
+        id="1",
+        from_user=TgUser(id=stranger_tg_id, is_bot=False, first_name="Ivan"),
+        chat_instance="test",
+        data=f"intent:confirm:{classification.ai_result_id}:travel_user",
+        message=make_message(stranger_tg_id, "Похоже, вас интересует Путешествия"),
+    )
+    await handlers.on_intent_confirm(callback, FakeState())
+
+    assert edited == []  # message text NOT changed
+    assert answered == [None]  # callback.answer() dismissed the button
 
 
 def test_parse_intent_callback() -> None:

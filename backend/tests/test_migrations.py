@@ -43,3 +43,22 @@ def test_migration_chain_upgrade_downgrade_upgrade() -> None:
         _run_alembic(database_url, "upgrade", "head")
         _run_alembic(database_url, "downgrade", "base")
         _run_alembic(database_url, "upgrade", "head")
+
+
+def test_touch_events_metadata_index_matches_migration_0008() -> None:
+    """Index-name drift guard (review MVP-005a, QA D1): metadata.create_all
+    on sqlite must produce the same named index as migration 0008
+    (``ix_touch_events_telegram_user``) — ``index=True`` on the column
+    would auto-generate a different name and drift from the migration."""
+    import sqlalchemy as sa
+
+    from app.models import Base
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        Base.metadata.create_all(engine)
+        inspector = sa.inspect(engine)
+        names = {idx["name"] for idx in inspector.get_indexes("touch_events")}
+    finally:
+        engine.dispose()
+    assert "ix_touch_events_telegram_user" in names

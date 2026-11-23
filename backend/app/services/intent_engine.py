@@ -200,6 +200,23 @@ def get_intent_engine() -> IntentEngine:
     return KeywordIntentEngine()
 
 
+OUTPUT_JSON_LIMIT = 500
+
+
+def truncate_output_json(payload: str, limit: int = OUTPUT_JSON_LIMIT) -> str:
+    """Fit the serialized output into the column width.
+
+    An over-long payload is cut to ``limit - 3`` chars plus an explicit
+    ``'...'`` marker (review MVP-005a) — never silently halved without
+    one. NOTE: the stored value is NOT guaranteed to remain valid JSON
+    after the cut; the marker documents it so readers can tell a
+    truncated row from a complete one.
+    """
+    if len(payload) <= limit:
+        return payload
+    return payload[: limit - 3] + "..."
+
+
 async def log_intent_call(
     session: AsyncSession,
     *,
@@ -214,17 +231,21 @@ async def log_intent_call(
     """Journal one IntentEngine call to ai_results (ТЗ §4.12 invariant).
 
     ``input_text`` is truncated to 1000 chars, the output is stored as the
-    compact JSON ``{"intent": <code|null>, "matched": [...]}``. The row
-    starts with review_status=NULL; when the bot actually SHOWS the
-    proposal it flips the row to 'pending' until the user answers.
-    No commit by default — the caller owns the transaction.
+    compact JSON ``{"intent": <code|null>, "matched": [...]}`` (cut with an
+    explicit ``'...'`` marker when over 500 chars — validity of the stored
+    JSON is then not guaranteed). The row starts with review_status=NULL;
+    when the bot actually SHOWS the proposal it flips the row to 'pending'
+    until the user answers. No commit by default — the caller owns the
+    transaction.
     """
     output = {"intent": suggestion.intent_code, "matched": suggestion.matched_keywords}
     row = AiResult(
         task_type=task_type,
         user_id=user_id,
         input_text=(input_text or "")[:1000],
-        output_json=json.dumps(output, ensure_ascii=False)[:500],
+        output_json=truncate_output_json(
+            json.dumps(output, ensure_ascii=False)
+        ),
         model=model_id,
         confidence=suggestion.confidence if suggestion.intent_code else None,
         duration_ms=duration_ms,

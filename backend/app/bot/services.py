@@ -43,6 +43,8 @@ from app.services.intent_engine import (
     get_intent_engine,
 )
 from app.services.intents import (
+    get_reviewable_ai_result,
+    proposed_intent_code_from_output,
     set_ai_result_review,
     set_user_intent,
 )
@@ -466,17 +468,50 @@ async def classify_message(
     )
 
 
+async def _resolve_review_outcome(
+    session: AsyncSession, ai_result_id: int, user_id: int, intent_code: str
+) -> Optional[str]:
+    """Answer one journaled proposal and return the applied outcome.
+
+    SERVER-side decision (review MVP-005a): the proposal is re-read from
+    ``ai_results.output_json`` — the ``proposed`` echo in callback_data
+    is user-controlled and never compared. 'confirmed' when the pressed
+    code equals the journaled proposal, 'corrected' otherwise. None when
+    the row must not be touched (foreign user / not intent_detection /
+    already answered — set_ai_result_review refuses silently).
+    """
+    row = await get_reviewable_ai_result(session, ai_result_id, user_id)
+    if row is None:
+        return None
+    proposed = proposed_intent_code_from_output(row.output_json)
+    outcome = "confirmed" if proposed == intent_code else "corrected"
+    applied = await set_ai_result_review(
+        session, ai_result_id, outcome, user_id=user_id, commit=False
+    )
+    return outcome if applied is not None else None
+
+
 async def confirm_proposed_intent(
     session: AsyncSession, user_id: int, intent_code: str, ai_result_id: int
-) -> None:
+) -> Optional[str]:
     """User accepted the proposal: fix the intent (source='bot' — the
     decision is the user's, not the AI's) and mark the journaled result
-    'confirmed' (one transaction)."""
+    'confirmed' (one transaction).
+
+    A callback claiming a code other than the journaled proposal is NOT
+    a confirmation: the pressed intent is still fixed (it remains an
+    explicit user choice) and the journal row becomes 'corrected'. A
+    foreign or already-answered row changes nothing in the journal —
+    the self-declaration stands. Returns the applied outcome
+    ('confirmed' | 'corrected') or None when refused."""
     await set_user_intent(
         session, user_id, intent_code, source="bot", commit=False
     )
-    await set_ai_result_review(session, ai_result_id, "confirmed", commit=False)
+    review = await _resolve_review_outcome(
+        session, ai_result_id, user_id, intent_code
+    )
     await session.commit()
+    return review
 
 
 async def choose_intent_manually(
@@ -484,16 +519,20 @@ async def choose_intent_manually(
     user_id: int,
     intent_code: str,
     ai_result_id: Optional[int] = None,
-    proposed_code: Optional[str] = None,
-) -> None:
+) -> Optional[str]:
     """User picked an intent from the manual keyboard: fix it (source='bot')
     and review the journaled proposal — 'confirmed' when the choice equals
-    the proposal, 'corrected' when it differs. Without a pending proposal
-    (ai_result_id None) only the intent is fixed."""
+    the server-side journaled proposal, 'corrected' when it differs.
+    Without a journaled proposal (ai_result_id None) only the intent is
+    fixed. Returns the applied outcome or None (nothing journaled /
+    refused)."""
     await set_user_intent(
         session, user_id, intent_code, source="bot", commit=False
     )
+    review: Optional[str] = None
     if ai_result_id is not None:
-        review = "confirmed" if proposed_code == intent_code else "corrected"
-        await set_ai_result_review(session, ai_result_id, review, commit=False)
+        review = await _resolve_review_outcome(
+            session, ai_result_id, user_id, intent_code
+        )
     await session.commit()
+    return review

@@ -107,8 +107,9 @@ class AiResult(Base):
     input_text: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     output_json: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     # Engine/model identifier ('keyword-ru-en-v1' for the deterministic
-    # baseline; an LLM adapter will log its own model id after D-008).
-    model: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    # baseline; an LLM adapter will log its own model id after D-008 —
+    # provider ids can be long, hence 120).
+    model: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     duration_ms: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     blocked_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
