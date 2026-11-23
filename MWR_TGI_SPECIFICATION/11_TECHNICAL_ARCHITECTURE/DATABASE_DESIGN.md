@@ -20,7 +20,7 @@
 |---|---|---|
 | Identity | Users, Telegram Accounts, Roles, Permissions | основная запись пользователя |
 | Geography | Countries, Languages, Market Status | страна — самостоятельная сущность с полями ТЗ §4.3 и статусами Research/Approved for Promotion/Test Market/Restricted/Disabled |
-| Marketing | Sources (→ Traffic Sources), Campaigns, Ad Groups, Creatives | идентификаторы: source, campaign, ad group, creative, language, destination funnel |
+| Marketing | Sources (→ Traffic Sources), Campaigns, Ad Groups, Creatives, **Share Links, Referrers** (D-015) | идентификаторы ссылок: source, campaign, ad group, creative, language, destination funnel + ref/post; Share Links — генерированные тегированные ссылки распространителей |
 | Audience | Interests, Intents, User Events | события — в аналитической области |
 | CRM | Leads, Customers, Partners, Interactions | Lead содержит nullable-связь на User; конвертация лида в пользователя выполняет identity-resolution по telegram_account_id (без дублирования персоны, без потери истории); деталь — ERD |
 | Team | Teams, Team Memberships, Assignments | модель доступа, не план вознаграждений |
@@ -30,7 +30,7 @@
 | AI | AI Tasks, AI Results, Classification Records | журнал каждого AI-вызова |
 | Compliance | Rules, Approvals, Rights Records, Violations | права на медиа — обязательное поле для публикации |
 | Publishing | Channels, Schedules, Publication Records | режимы Auto/Conditional/Manual Review |
-| Analytics | Events, Aggregations, KPI Snapshots | first/last touch + промежуточные касания; единое определение «события» для Audience.User Events и Analytics.Events — ERD |
+| Analytics | Touch Events (вкл. referrer — D-015), Events, Aggregations, KPI Snapshots | first/last touch + промежуточные касания; единое определение «события» для Audience.User Events и Analytics.Events — ERD |
 | Security | Audit Logs, Consents, Access Records | согласия с возможностью отзыва |
 | Operations | Notifications, Tasks, Jobs, Errors | фоновые задачи Celery |
 
@@ -42,11 +42,12 @@
 - Один партнёр → входит в команду; один менеджер → управляет несколькими партнёрами.
 - Один материал → несколько языковых версий; → используется в нескольких кампаниях.
 - Один статус регистрации → история ручных подтверждений (кто, когда, основание).
+- Одно касание (Touch Event) → ссылка на Share Link / Referrer и на пользователя (D-015).
 
-## 4. Атрибуция
+## 4. Атрибуция (ТЗ §4.3 + D-015)
 
-Каждая рекламная ссылка несёт: source, campaign, ad group, creative, language, destination funnel. Для пользователя сохраняются first touch и last touch; при наличии данных — промежуточные касания (`../02_MARKETING/ATTRIBUTION_MODEL.md`).
+Каждая публичная ссылка несёт: source, campaign, ad group, creative, language, destination funnel (ТЗ §4.3) + **ref (код распространителя: partner / user / system / direct; внутренний ID и/или публичный юзернейм из параметров ссылки) и post (публикация, по возможности)**. Каждое касание хранит полный raw URL со всеми параметрами. Для пользователя сохраняются first touch и last touch; при наличии данных — промежуточные касания. Спецификация — `../02_MARKETING/ATTRIBUTION_MODEL.md`.
 
 ## 5. Что фиксируется на этапе ERD
 
-Точные таблицы, колонки, типы, ограничения целостности, индексы, партиционирование событий аналитики, стратегия миграций (Alembic), политика бэкапа и его охват (БД / S3 / Redis) с RPO/RTO (`BACKUP_AND_RECOVERY.md`), переименование коллизий сущностей (см. §2), матрица доступа по областям данных.
+Точные таблицы, колонки, типы, ограничения целостности, индексы, партиционирование событий аналитики, стратегия миграций (Alembic), политика бэкапа и его охват (БД / S3 / Redis) с RPO/RTO (`BACKUP_AND_RECOVERY.md`), переименование коллизий сущностей (см. §2), матрица доступа по областям данных, сущности Share Links / Referrers / Touch Events (D-015).
