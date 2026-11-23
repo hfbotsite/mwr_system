@@ -35,6 +35,8 @@ Telegram (Router Bot + Mini App) — центральная точка сбор�
 2. **Partner Growth** (привлечение и развитие партнёров): Income Interest → Business Interest → Qualified Partner → Consultation → Registration → Onboarding → Active Partner.
 3. **Team Growth** (управление партнёрской организацией): Team Structure → Lead Distribution → Partner Activity → Customer Growth → Team Analytics → Development.
 
+> Названия этапов в контурах — сокращённые (по ТЗ §2). Канонические стадии воронок фиксирует BUSINESS_REQUIREMENTS §2–3 (например, «Qualified Partner» в контуре = стадия «Qualified Partner Lead»).
+
 **Ключевой принцип:** один человек — одна основная запись, несколько ролей и интересов. Клиент может стать партнёром, партнёр — остаться клиентом; история взаимодействий не теряется.
 
 ## 5. Утверждённые параметры проекта (ТЗ §1.1)

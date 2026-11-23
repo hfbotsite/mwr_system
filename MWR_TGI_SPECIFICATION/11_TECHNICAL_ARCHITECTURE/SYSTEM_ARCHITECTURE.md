@@ -68,7 +68,7 @@
 | Mini App | интерфейс пользователя, initData-авторизация | `03_USER_EXPERIENCE/MINI_APP_UX.md`, `MINI_APP_FUNCTIONS.md` |
 | Marketing | источники, кампании, страны, атрибуция | `02_MARKETING/*` |
 | Content Intelligence | конвейер контента, 3 режима публикации | `06_CONTENT_INTELLIGENCE/*` |
-| AI Engine | 7 логических агентов на Orchestration Layer | `07_AI_ENGINE/*` |
+| AI Engine | 8 логических агентов (ролей) на Orchestration Layer | `07_AI_ENGINE/*` |
 | Compliance | правила, права, гейты публикаций | `10_COMPLIANCE/*` |
 | Analytics | KPI, воронки, кампании, команда, retention | `09_ANALYTICS/*` |
 | Web Admin | 20 разделов панели | `08_WEB_ADMIN/*` |
@@ -83,7 +83,7 @@ Bot/Mini App создаёт единую запись (Telegram user_id, язы�
 Central Leads из общих кампаний → централизованный пул → распределение вручную или по конфигурируемым правилам (язык, страна, доступность партнёра, загрузка менеджера, направление интереса). Personal Leads закреплены за партнёром и не переназначаются автоматически. У каждого Central Lead есть ответственный.
 
 ### 5.3 Контентный конвейер (ТЗ §4.11)
-1. Source Monitoring → 2. Content Extraction → 3. AI Classification → 4. Fact Verification → 5. Rights & Compliance → 6. Multilingual Adaptation (RU/EN без изменения фактических условий) → 7. Content Generation (заголовок, текст, CTA) → 8. Auto Publishing → 9. Performance Feedback.
+1. Source Monitoring → 2. Content Extraction → 3. AI Classification → 4. Fact Verification → 5. Rights & Compliance → 6. Multilingual Adaptation (RU/EN без изменения фактических условий) → 7. Content Generation (заголовок, текст, CTA) → 8. Auto Publishing (публикация по расписанию; режим публикации — атрибут материала) → 9. Performance Feedback.
 
 Режимы публикации: **Auto Publish** (разрешённые материалы, проверенные шаблоны) · **Conditional Publish** (с дополнительными условиями) · **Manual Review** (неизвестные права, финансовые заявления, брендовые материалы, спорные случаи). При `MWR Approval = Unknown` автопубликация материалов, требующих согласования, запрещена. Приписка Independent Distributor + логотип — обязательный гейт.
 
@@ -116,7 +116,9 @@ Central Leads из общих кампаний → централизованн�
 
 ## 7. API-группы (ТЗ §5.4)
 
-`/auth` · `/users` · `/countries` · `/campaigns` · `/intents` · `/leads` · `/customers` · `/partners` · `/teams` · `/assignments` · `/funnels` · `/registrations` · `/content` · `/media` · `/translations` · `/publishing` · `/compliance` · `/analytics` · `/reports` · `/notifications`
+`/auth` · `/users` · `/countries` · `/campaigns` · `/intents` · `/leads` · `/customers` · `/partners` · `/teams` · `/assignments` · `/funnels` · `/registrations` · `/content` · `/media` · `/translations` · `/publishing` · `/compliance` · `/analytics` · `/reports` · `/notifications` · `/consents`
+
+Группа `/consents` добавлена к списку ТЗ §5.4 для фиксации и отзыва согласий (приёмочный сценарий ТЗ §7.2-16); состав и размещение — `API_SPECIFICATION.md`.
 
 Каждый endpoint документируется: назначение, метод и URL, параметры, схема запроса, схема ответа, ошибки, права доступа, rate limits, требования к логированию → `API_SPECIFICATION.md`.
 
