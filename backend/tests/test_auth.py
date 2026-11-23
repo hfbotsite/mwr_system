@@ -110,7 +110,14 @@ async def test_auth_me_returns_roles_and_permissions(
     assert body["id"] == owner_id
     assert body["email"] == owner_email
     assert body["roles"] == ["owner"]
-    assert body["permissions"] == ["roles:read", "users:read", "users:write"]
+    assert body["permissions"] == sorted(
+        [
+            "roles:read", "users:read", "users:write",
+            "teams:read", "teams:manage",
+            "leads:read", "leads:create", "leads:assign",
+            "funnel:read", "funnel:write",
+        ]
+    )
 
 
 async def test_auth_me_without_token_401(client: httpx.AsyncClient) -> None:

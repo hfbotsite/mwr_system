@@ -79,8 +79,9 @@ def upgrade() -> None:
 
     _set_role_names(bind, {code: new for code, (_, new) in RU_NAME_CHANGES.items()})
 
-    # Reconcile role_permissions against the declared matrix (MVP-001b keeps
-    # the existing 3 permissions; new ones arrive with MVP-002).
+    # Reconcile role_permissions against the declared matrix. Since MVP-002
+    # the declared matrix (v2) includes the CRM permissions; 0004 seeds the
+    # funnel stage reference (needs its table, created there).
     seed_identity_sync(bind)
 
 

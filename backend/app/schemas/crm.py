@@ -1,0 +1,107 @@
+"""Pydantic v2 schemas for the CRM module (teams, leads, funnels)."""
+
+from datetime import datetime
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+TeamRole = Literal["manager", "partner"]
+LeadType = Literal["personal", "central"]
+FunnelType = Literal["customer", "partner"]
+
+
+# --- Teams -----------------------------------------------------------------
+
+
+class TeamCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    # Only honored for service principals (bot/workers); user principals
+    # always own the teams they create.
+    owner_user_id: Optional[int] = None
+
+
+class TeamMemberAdd(BaseModel):
+    user_id: int
+    team_role: TeamRole
+
+
+class TeamMembershipOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    team_id: int
+    user_id: int
+    team_role: str
+    joined_at: datetime
+
+
+class TeamOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    owner_user_id: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TeamDetailOut(TeamOut):
+    members: list[TeamMembershipOut] = []
+
+
+# --- Leads -----------------------------------------------------------------
+
+
+class LeadCreate(BaseModel):
+    type: LeadType
+    # Person behind the lead; linked at conversion (identity-resolution is a
+    # future task) — nullable by design (DATABASE_DESIGN §2 CRM).
+    user_id: Optional[int] = None
+    assigned_user_id: Optional[int] = None
+
+
+class LeadAssign(BaseModel):
+    user_id: int
+
+
+class LeadOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    type: str
+    user_id: Optional[int] = None
+    assigned_user_id: Optional[int] = None
+    assigned_at: Optional[datetime] = None
+    created_by: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+# --- Funnels ---------------------------------------------------------------
+
+
+class StageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    funnel_type: str
+    code: str
+    position: int
+    name_en: Optional[str] = None
+    name_ru: Optional[str] = None
+
+
+class StageAppendIn(BaseModel):
+    stage_code: str = Field(min_length=1, max_length=40)
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class StageHistoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    funnel_type: str
+    stage_code: str
+    entered_at: datetime
+    note: Optional[str] = None
+    changed_by: Optional[int] = None
