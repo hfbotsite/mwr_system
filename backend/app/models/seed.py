@@ -17,8 +17,11 @@ Single source of truth used by BOTH Alembic migrations and the test suite:
 The seed is idempotent: running it repeatedly converges the DB to the
 declared state.
 
-RBAC matrix v2 (MVP-002, ROLES_AND_PERMISSIONS.md): 10 permissions across
-7 roles. Analyst keeps ``funnel:read`` for the stage reference only —
+RBAC matrix v3 (MVP-003, ROLES_AND_PERMISSIONS.md): 12 permissions across
+7 roles. ``registrations:read`` / ``registrations:verify`` arrive with the
+registration-verification module: verify is granted to owner /
+team_manager / sales_manager (scoped), partner gets read-only access to
+his own users. Analyst keeps ``funnel:read`` for the stage reference only —
 reading a specific user's stage history is PII-scoped to owner /
 team_manager / partner / sales_manager (see app.services.access).
 """
@@ -58,9 +61,11 @@ PERMISSIONS: list[str] = [
     "leads:assign",
     "funnel:read",
     "funnel:write",
+    "registrations:read",
+    "registrations:verify",
 ]
 
-# RBAC matrix v2 (MVP-002). Scoping (which rows of a resource a role may
+# RBAC matrix v3 (MVP-003). Scoping (which rows of a resource a role may
 # touch) is enforced in the endpoints via app.services.access — this table
 # only decides whether a role holds a permission at all.
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -75,6 +80,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "leads:assign",
         "funnel:read",
         "funnel:write",
+        "registrations:read",
+        "registrations:verify",
     },
     "team_manager": {
         "roles:read",
@@ -86,9 +93,23 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "leads:assign",
         "funnel:read",
         "funnel:write",
+        "registrations:read",
+        "registrations:verify",
     },
-    "partner": {"teams:read", "leads:read", "funnel:read", "funnel:write"},
-    "sales_manager": {"leads:read", "funnel:read", "funnel:write"},
+    "partner": {
+        "teams:read",
+        "leads:read",
+        "funnel:read",
+        "funnel:write",
+        "registrations:read",
+    },
+    "sales_manager": {
+        "leads:read",
+        "funnel:read",
+        "funnel:write",
+        "registrations:read",
+        "registrations:verify",
+    },
     "analyst": {"funnel:read", "teams:read"},
     "viewer": {"roles:read", "teams:read"},
     "content_manager": {"roles:read"},  # content:* arrive with the content module
