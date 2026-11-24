@@ -31,7 +31,7 @@ Telegram Mini App — второй канал платформы (первый �
 | 6 | **Business** (`/business`) | Заглушка «материалы готовятся» |
 | 7 | **FAQ** (`/faq`) | Статический RU/EN список 7 нейтральных вопросов-ответов |
 | 8 | **Request Consultation** (`/consultation`) | Форма: свободное описание запроса → `POST /me/consultations` + подтверждение |
-| 9 | **My Interests** (`/interests`) | 5 намерений с отметкой текущих; выбор/отмена → `POST /me/intents` (`source='mini_app'`) |
+| 9 | **My Interests** (`/interests`) | 5 намерений с отметкой текущих; выбор → `POST /me/intents` (`source=mini_app`); снятие — отложено |
 | 10 | **Language & Country** (`/settings`) | Смена языка RU/EN (`PATCH /me`); выбор страны из списка `approved_for_promotion` (`GET /me/countries` → `PATCH /me`); блок «Приватность»: текущие согласия + переключатели |
 
 Кнопки «Связаться» на заглушках ведут в раздел Request Consultation;
