@@ -207,7 +207,7 @@ async def test_auth_me_returns_roles_and_permissions(
     assert body["roles"] == ["owner"]
     assert body["permissions"] == sorted(
         [
-            "roles:read", "users:read", "users:write",
+            "roles:read", "roles:assign", "users:read", "users:write",
             "teams:read", "teams:manage",
             "leads:read", "leads:create", "leads:assign",
             "funnel:read", "funnel:write",
@@ -336,6 +336,33 @@ async def test_team_manager_can_read_but_not_write(
     created = await client.post("/api/v1/users", json=payload, headers=PROTECTED)
     assert created.status_code == 201, created.text
     target = created.json()
+
+    # D-018 interim scoping (MVP-007): a team_manager sees profiles of users
+    # of his managed teams only — put the target into the TM's team.
+    owner_created = await client.post(
+        "/api/v1/users",
+        json={
+            "email": "owner-tm-read@example.com",
+            "password": "owner-password-123",
+            "role_codes": ["owner"],
+        },
+        headers=PROTECTED,
+    )
+    assert owner_created.status_code == 201
+    owner_token = (
+        await login(client, "owner-tm-read@example.com", "owner-password-123")
+    ).json()["access_token"]
+    team = await client.post(
+        "/api/v1/teams", json={"name": "TM Read Team"}, headers=bearer(owner_token)
+    )
+    assert team.status_code == 201
+    assert (
+        await client.post(
+            f"/api/v1/teams/{team.json()['id']}/members",
+            json={"user_id": target["id"], "team_role": "manager"},
+            headers=bearer(owner_token),
+        )
+    ).status_code == 201
 
     token = (await login(client, "tm@example.com", "tm-password-123")).json()[
         "access_token"

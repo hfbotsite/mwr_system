@@ -25,6 +25,10 @@ owner / team_manager / partner / sales_manager), ``countries:read``
 (owner / team_manager) and ``countries:manage`` (owner) for the D-004
 countries reference, and ``notifications:send`` (owner / team_manager)
 for the notification outbox.
+
+RBAC matrix v5 (MVP-007): adds ``roles:assign`` (owner only) — assigning
+and revoking user roles from the Web Admin. Matrix changes go through
+DECISION_LOG (D-021 pattern; D-024 records v5).
 """
 
 from sqlalchemy import and_, delete, insert, or_, select
@@ -72,14 +76,17 @@ PERMISSIONS: list[str] = [
     "countries:read",
     "countries:manage",
     "notifications:send",
+    # MVP-007
+    "roles:assign",
 ]
 
-# RBAC matrix v4 (MVP-004). Scoping (which rows of a resource a role may
+# RBAC matrix v5 (MVP-007). Scoping (which rows of a resource a role may
 # touch) is enforced in the endpoints via app.services.access — this table
 # only decides whether a role holds a permission at all.
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "owner": {
         "roles:read",
+        "roles:assign",
         "users:read",
         "users:write",
         "teams:read",

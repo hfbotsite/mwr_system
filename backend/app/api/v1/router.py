@@ -40,6 +40,11 @@ requirement explicitly —
                                          (foreign user_id → 403); service principal MUST
                                          pass explicit user_id (else 422)
 * ``GET /users/{id}/consents``           require_permission("funnel:read") + scope
+* ``GET /users`` (list)                  require_permission("users:read") + D-018 scope
+* ``GET /users/{id}/full``               require_permission("users:read") + D-018 scope
+* ``POST|DELETE /users/{id}/roles``      require_permission("roles:assign") (owner)
+* ``GET /admin/stats``                   require_permission("users:read") AND
+                                         require_permission("leads:read") + scope
 
 Row-level scoping lives in app.services.access (MVP-002); share-link
 scoping is implemented in app.api.v1.links (MVP-004).
@@ -48,6 +53,7 @@ scoping is implemented in app.api.v1.links (MVP-004).
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    admin,
     auth,
     countries,
     funnels,
@@ -75,3 +81,4 @@ router.include_router(links.router)
 router.include_router(notifications.router)
 router.include_router(intents.router)
 router.include_router(miniapp.router)
+router.include_router(admin.router)

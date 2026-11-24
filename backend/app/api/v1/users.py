@@ -2,16 +2,17 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 
-from app.core.auth import require_permission
+from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
 from app.core.db import get_session
 from app.core.security import hash_password
+from app.models.audience import Intent, UserIntent
 from app.models.identity import (
     Interest,
     Role,
@@ -20,7 +21,21 @@ from app.models.identity import (
     UserInterest,
     UserRole,
 )
+from app.schemas.admin import (
+    AdminUserFullOut,
+    ConsentMini,
+    RoleAssignIn,
+    UserIntentMini,
+    UserListItem,
+    UserListOut,
+)
 from app.schemas.identity import UserCreate, UserOut
+from app.services.access import (
+    ensure_user_profile_access,
+    visible_user_ids,
+)
+from app.services.consents import current_consents
+from app.services.registration import build_registration_summary
 
 router = APIRouter()
 
@@ -183,17 +198,220 @@ async def create_user(
 
 
 @router.get(
+    "/users",
+    response_model=UserListOut,
+    dependencies=[Depends(require_permission("users:read"))],
+)
+async def list_users(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = None,
+    country_code: str | None = None,
+    locale: str | None = None,
+) -> UserListOut:
+    """Scoped user list for the Web Admin (D-018 interim rule).
+
+    owner → all users; team_manager → users of his managed teams only;
+    other roles never hold ``users:read``.
+    """
+    visible = await visible_user_ids(principal, session)
+    filters = []
+    if visible is not None:
+        if not visible:
+            return UserListOut(total=0, items=[])
+        filters.append(User.id.in_(visible))
+    if search:
+        pattern = f"%{search}%"
+        filters.append(
+            or_(
+                User.email.ilike(pattern),
+                User.display_name.ilike(pattern),
+            )
+        )
+    if country_code:
+        filters.append(User.country_code == country_code.upper())
+    if locale:
+        filters.append(User.locale == locale)
+
+    total = await session.scalar(
+        select(func.count()).select_from(User).where(*filters)
+    )
+    rows = await session.execute(
+        select(User)
+        .where(*filters)
+        .order_by(User.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return UserListOut(
+        total=total or 0,
+        items=[UserListItem.model_validate(u) for u in rows.scalars().all()],
+    )
+
+
+@router.get(
     "/users/{user_id}",
     response_model=UserOut,
     dependencies=[Depends(require_permission("users:read"))],
 )
 async def get_user(
     user_id: int,
+    principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_session),
 ) -> UserOut:
+    """User profile; D-018 interim scoping — team_manager sees profiles of
+    his managed teams only (see ensure_user_profile_access)."""
     user = await _get_user(session, user_id)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
         )
+    await ensure_user_profile_access(principal, session, user_id)
     return await _user_to_out(user)
+
+
+@router.get(
+    "/users/{user_id}/full",
+    response_model=AdminUserFullOut,
+    dependencies=[Depends(require_permission("users:read"))],
+)
+async def get_user_full(
+    user_id: int,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> AdminUserFullOut:
+    """Aggregated user card: profile + intents + registration summary +
+    consents (Web Admin CRM view)."""
+    user = await _get_user(session, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+    await ensure_user_profile_access(principal, session, user_id)
+
+    intent_rows = await session.execute(
+        select(UserIntent, Intent)
+        .join(Intent, UserIntent.intent_id == Intent.id)
+        .where(UserIntent.user_id == user_id)
+        .order_by(UserIntent.created_at, UserIntent.id)
+    )
+    intents = [
+        UserIntentMini(
+            code=intent.code,
+            name_en=intent.name_en,
+            name_ru=intent.name_ru,
+            source=ui.source,
+            confidence=ui.confidence,
+            created_at=ui.created_at,
+        )
+        for ui, intent in intent_rows.all()
+    ]
+    registration = await build_registration_summary(session, user_id)
+    consents = await current_consents(session, user_id)
+    consents_mini = [
+        ConsentMini(
+            consent_type_code=code,
+            granted=state.granted,
+            changed_at=state.changed_at,
+        )
+        for code, state in sorted(consents.items())
+    ]
+    profile = (await _user_to_out(user)).model_dump(mode="json")
+    return AdminUserFullOut(
+        profile=profile,
+        roles=[role.code for role in user.roles],
+        intents=intents,
+        registration=registration,
+        consents=consents_mini,
+    )
+
+
+@router.post(
+    "/users/{user_id}/roles",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("roles:assign"))],
+)
+async def assign_role(
+    user_id: int,
+    payload: RoleAssignIn,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    user = await _get_user(session, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+    role = (
+        await session.execute(select(Role).where(Role.code == payload.role_code))
+    ).scalar_one_or_none()
+    if role is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Unknown role code: {payload.role_code}",
+        )
+    duplicate = await session.execute(
+        select(UserRole).where(
+            UserRole.user_id == user_id, UserRole.role_id == role.id
+        )
+    )
+    if duplicate.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="User already has this role",
+        )
+    session.add(UserRole(user_id=user_id, role_id=role.id))
+    await session.commit()
+    return {"user_id": user_id, "roles": [r.code for r in user.roles] + [role.code]}
+
+
+@router.delete(
+    "/users/{user_id}/roles/{role_code}",
+    dependencies=[Depends(require_permission("roles:assign"))],
+)
+async def revoke_role(
+    user_id: int,
+    role_code: str,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if (
+        not isinstance(principal, ServicePrincipal)
+        and principal.user.id == user_id
+        and role_code == "owner"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="cannot remove own owner role",
+        )
+    user = await _get_user(session, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+    role = (
+        await session.execute(select(Role).where(Role.code == role_code))
+    ).scalar_one_or_none()
+    if role is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Role not found"
+        )
+    pair = await session.execute(
+        select(UserRole).where(
+            UserRole.user_id == user_id, UserRole.role_id == role.id
+        )
+    )
+    if pair.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Role not assigned to user",
+        )
+    await session.execute(
+        delete(UserRole).where(
+            UserRole.user_id == user_id, UserRole.role_id == role.id
+        )
+    )
+    await session.commit()
+    remaining = [r.code for r in user.roles if r.code != role_code]
+    return {"user_id": user_id, "roles": remaining}

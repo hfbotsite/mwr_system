@@ -1,5 +1,87 @@
 # API_SPECIFICATION.md
 
-> **Статус:** Planned — заготовка, заполняется в соответствующей фазе Phase 0 / разработки.
-> **Содержание (по ТЗ):** Группы /auth … /notifications, состав описания каждого endpoint (ТЗ §5.4)
-> **Состав, входные данные, зависимости и критерии готовности:** определяются при заполнении документа (ТЗ §3.1).
+Статус: **Approved** (MVP-007) · Источник: ТЗ §5.4 · Фактическая реализация: `backend/app/api/v1/*` (prefix `/api/v1`)
+Формат: группа | метод | путь | permission | скоуп/примечания. Детальные схемы — pydantic-модели в `backend/app/schemas/`; ошибки — коды 401/403/404/405/409/422/500 как описано в §4.8 права.
+
+## 1. Auth (`auth.py`, MVP-001b)
+
+| Метод | Путь | Доступ | Примечания |
+|---|---|---|---|
+| POST | `/auth/login` | публично (email+password) | единый 401 без перечисления аккаунтов; dummy-верификация против timing; неактивный пользователь → 401; PBKDF2-SHA256 600k в threadpool |
+| POST | `/auth/logout` | Bearer-сессия | revoke текущей сессии |
+| GET | `/auth/me` | Bearer-сессия | {user, roles, permissions} |
+
+## 2. Mini App auth (`miniapp.py`, MVP-006)
+
+| Метод | Путь | Доступ | Примечания |
+|---|---|---|---|
+| POST | `/miniapp/auth` | публично (Telegram initData) | серверная HMAC-проверка (WebAppData), hex-валидация, TTL auth_date + clock-skew guard, 503 при пустом BOT_TOKEN; find-or-create пользователя; выдача Bearer-сессии |
+
+## 3. Self-service `/me/*` (principal-based; пользователь — только себя, чужой user_id → 403; сервис — явный `user_id`, иначе 422)
+
+| Метод | Путь | Доступ | Примечания |
+|---|---|---|---|
+| GET | `/me/profile` | principal | профиль + intents + consents + сводка регистрации |
+| PATCH | `/me` | principal | locale (ru/en), country_code (справочник, не disabled) |
+| GET / POST | `/me/intents` | principal | self-declaration намерения, source='mini_app' |
+| GET | `/me/registration` | principal | сводка дат ТЗ §4.6 (MVP-003 сервис) |
+| POST | `/me/consultations` | principal | фиксация консультации (append-only) |
+| GET / POST | `/me/consents` | principal | согласия append-only; отзыв (granted=false) — всегда; согласие отсутствует ≠ согласие |
+| GET | `/me/countries` | principal | только approved_for_promotion (выбор страны Mini App) |
+
+## 4. Roles & Users (Web Admin)
+
+| Метод | Путь | Permission | Скоуп/примечания |
+|---|---|---|---|
+| GET | `/roles` | roles:read | справочник ролей |
+| POST | `/users` | users:write | создание пользователя (+telegram_account, роли, интересы); дубли → 409 |
+| GET | `/users` | users:read | **список со скоупом D-018 interim**: owner — все, TM — пользователи его команд; search/limit(≤200)/offset/country/locale; total+items |
+| GET | `/users/{id}` | users:read | скоуп D-018 (TM — только свои команды) |
+| GET | `/users/{id}/full` | users:read | карточка: профиль+роли+intents+сводка регистрации+consents |
+| POST | `/users/{id}/roles` | roles:assign (owner) | назначить роль; дубль 409; неизвестный код 422 |
+| DELETE | `/users/{id}/roles/{role_code}` | roles:assign (owner) | снять роль; guard «нельзя снять свою owner-роль» → 422; не назначена → 404 |
+| GET | `/users/{id}/notifications` | notifications:send + scope | история отправок |
+
+## 5. Teams / Leads / Funnels / Registration / Mentors (MVP-002–003; скоупы — access.py)
+
+| Метод | Путь | Permission | Скоуп/примечания |
+|---|---|---|---|
+| POST | `/teams` | teams:manage | owner_user_id = создатель (сервис — из тела) |
+| GET | `/teams`, `/teams/{id}` | teams:read | owner — все; TM — управляемые; остальные — membership |
+| POST | `/teams/{id}/members` | teams:manage | владелец команды или owner; дубль 409 |
+| POST | `/leads` | leads:create | personal → assigned_user_id обязателен (422) и роль partner/sales_manager; central — в пул |
+| GET | `/leads` | leads:read | скоуп: owner все; TM — команда; partner/SM — назначенные; ?type= |
+| POST | `/leads/{id}/assign` | leads:assign | только central (personal → 422); assignee — partner/SM; TM — в пределах команды |
+| GET | `/funnels/{type}/stages` | funnel:read | справочник 10 customer + 9 partner |
+| POST | `/users/{id}/funnel/{type}/stages` | funnel:write + scope | append-only стадия (недействительная → 422) |
+| GET | `/users/{id}/funnel/{type}` | funnel:read + scope | история стадий |
+| POST | `/users/{id}/registration/status` | registrations:verify + scope | 7 статусов; referral_link только при link_sent |
+| GET | `/users/{id}/registration[/history]` | registrations:read + scope | сводка дат ТЗ §4.6 / история |
+| POST / GET | `/users/{id}/consultations` | funnel:write / read + scope | фиксация факта консультации |
+| POST | `/users/{id}/mentor` | teams:manage + scope | цель — роль partner; сам себе → 422; ≤1 открытая запись (частичный UNIQUE → 409) |
+| GET | `/users/{id}/mentors` | teams:read + scope | история назначений |
+
+## 6. Countries / Links / Notifications / Intents (MVP-004–005)
+
+| Метод | Путь | Permission | Скоуп/примечания |
+|---|---|---|---|
+| GET | `/countries` | countries:read | ?promotion_status= |
+| POST / PATCH | `/countries[/{id}]` | countries:manage | только owner; null в non-nullable → 422 |
+| POST | `/links` | links:manage | D-015; referrer_type=partner требует partner-роль цели; partner/SM — только себя (MVP-004a) |
+| GET | `/links` | links:manage | partner/SM — только свои; ?source= |
+| PATCH | `/links/{id}` | links:manage | только is_active; чужая → 403 |
+| POST | `/notifications/send` | notifications:send + scope | outbox (pending → бот доставляет) |
+| GET | `/intents` | любой авторизованный | справочник 5 намерений |
+| GET | `/users/{id}/intents` | funnel:read + scope | + last_ai_review |
+
+## 7. Admin (MVP-007)
+
+| Метод | Путь | Permission | Скоуп/примечания |
+|---|---|---|---|
+| GET | `/admin/stats` | users:read **и** leads:read | scope global (owner/сервис) или team (TM); counters: users_total, users_new_7d, leads_personal/central, leads_central_unassigned (только global), teams_total, share_links_active, consultations_total |
+
+## 8. Health
+
+| Метод | Путь | Доступ | Примечания |
+|---|---|---|---|
+| GET | `/health` | публично | liveness |

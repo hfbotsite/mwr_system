@@ -239,3 +239,50 @@ async def get_user_or_404(session: AsyncSession, user_id: int) -> User:
             status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
         )
     return user
+
+
+async def visible_user_ids(
+    principal: Principal, session: AsyncSession
+) -> Optional[set[int]]:
+    """User ids whose PROFILES the principal may see with ``users:read``;
+    ``None`` means unrestricted (all users).
+
+    D-018 interim rule (MVP-007): owner → all users; team_manager → users
+    of his managed teams only (privacy-conservative default, Web Admin);
+    other roles never hold ``users:read``. The final owner decision on
+    D-018 stays pending (DECISION_LOG).
+    """
+    if isinstance(principal, ServicePrincipal):
+        return None
+    roles = user_role_codes(principal)
+    if "owner" in roles:
+        return None
+    if "team_manager" in roles:
+        return await managed_team_user_ids(
+            session, await managed_team_ids(session, principal.user.id)
+        )
+    return set()
+
+
+async def ensure_user_profile_access(
+    principal: Principal, session: AsyncSession, user_id: int
+) -> None:
+    """403 unless the principal may read this user's PROFILE (users:read).
+
+    Same D-018 interim scoping as :func:`visible_user_ids`, for single-user
+    endpoints (GET /users/{id}, /users/{id}/full).
+    """
+    if isinstance(principal, ServicePrincipal):
+        return
+    roles = user_role_codes(principal)
+    if "owner" in roles:
+        return
+    if "team_manager" in roles:
+        team_users = await managed_team_user_ids(
+            session, await managed_team_ids(session, principal.user.id)
+        )
+        if user_id in team_users:
+            return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN, detail=FORBIDDEN_DETAIL
+    )
