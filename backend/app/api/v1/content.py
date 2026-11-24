@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
 from app.core.db import get_session
 from app.models.content import (
+    CampaignExpense,
     ContentItem,
     ContentPublication,
     ContentSource,
@@ -22,6 +23,8 @@ from app.models.content import (
     MediaAsset,
     PublishingChannel,
 )
+from app.models.marketing import ShareLink
+from app.schemas.expenses import ExpenseIn, ExpenseOut
 from app.schemas.content import (
     ChannelIn,
     ChannelOut,
@@ -480,3 +483,52 @@ async def retry_publication(
             status.HTTP_404_NOT_FOUND, "Failed publication not found"
         )
     return PublicationOut.model_validate(publication)
+
+
+# --- Campaign expenses (MVP-010, D-013 interim: original currency as-is,
+# aggregation groups by currency without conversion; append-only) ---
+
+
+@router.get("/content/expenses", response_model=list[ExpenseOut],
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_expenses(
+    session: AsyncSession = Depends(get_session),
+    share_link_id: int | None = None,
+) -> list[ExpenseOut]:
+    filters = []
+    if share_link_id:
+        filters.append(CampaignExpense.share_link_id == share_link_id)
+    rows = await session.execute(
+        select(CampaignExpense)
+        .where(*filters)
+        .order_by(CampaignExpense.expense_date, CampaignExpense.id)
+    )
+    return [ExpenseOut.model_validate(r) for r in rows.scalars().all()]
+
+
+@router.post("/content/expenses", response_model=ExpenseOut, status_code=201,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def create_expense(
+    payload: ExpenseIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> ExpenseOut:
+    link = (
+        await session.execute(
+            select(ShareLink).where(ShareLink.id == payload.share_link_id)
+        )
+    ).scalar_one_or_none()
+    if link is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Share link not found")
+    expense = CampaignExpense(
+        share_link_id=payload.share_link_id,
+        amount=payload.amount,
+        currency=payload.currency,
+        expense_date=payload.expense_date,
+        note=payload.note,
+        created_by=_actor_id(principal),
+    )
+    session.add(expense)
+    await session.commit()
+    await session.refresh(expense)
+    return ExpenseOut.model_validate(expense)

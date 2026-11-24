@@ -17,7 +17,7 @@
 | 8 | Partner Funnel | **Implemented (MVP-007)** | история стадий + добавление (append-only) |
 | 9 | Geo Analytics | Reserved | MapLibre-геоаналитика (MVP-008+) |
 | 10 | Traffic Sources | **Implemented (MVP-007, частично)** | Share Links (создание/список/отзыв, D-015); реестр источников/касаний — расширяется с кампаниями |
-| 11 | Campaigns | Reserved | кампании/расходы — с API рекламных платформ (MVP-008+) |
+| 11 | Campaigns | **Implemented (MVP-010, частично)** | расходы кампаний (append-only, по валютам D-013) и Performance Feedback по ссылкам; креативы/API рекламных платформ — по доступности |
 | 12 | Content Intelligence | **Implemented (MVP-008, ядро)** | источники (пустой реестр, D-009), ingestion, материалы+классификация, публикации (3 режима+гейты); Media Library и Performance Feedback — минимально/отложено |
 | 13 | Content Studio | **Implemented (MVP-008, частично)** | ручная композиция материалов + переводы RU/EN; полноценный редактор — MVP-009+ |
 | 14 | Scheduler | Reserved | планирование публикаций (MVP-008+) |

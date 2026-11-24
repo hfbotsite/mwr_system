@@ -39,8 +39,9 @@ interface CampaignRow {
   touches: number;
   leads: number;
   registered_users: number;
-  cost: number | null;
-  cpc: number | null;
+  cost_by_currency: Record<string, string>;
+  cpc_by_currency: Record<string, string | null>;
+  cpl_by_currency: Record<string, string | null>;
 }
 
 interface TeamPartner {
@@ -94,6 +95,7 @@ export default function ReportsPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [funnels, setFunnels] = useState<Record<string, FunnelStageRow[]> | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignRow[] | null>(null);
+  const [totalCosts, setTotalCosts] = useState<Record<string, string> | null>(null);
   const [team, setTeam] = useState<{ partners_count: number; partners: TeamPartner[]; note: string } | null>(null);
   const [retention, setRetention] = useState<Retention | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +105,11 @@ export default function ReportsPage() {
       apiFetch<Overview>("/api/v1/analytics/overview"),
       apiFetch<{ stages: FunnelStageRow[] }>("/api/v1/analytics/funnel/customer"),
       apiFetch<{ stages: FunnelStageRow[] }>("/api/v1/analytics/funnel/partner"),
-      apiFetch<{ links: CampaignRow[]; note: string }>("/api/v1/analytics/campaigns"),
+      apiFetch<{
+        links: CampaignRow[];
+        total_cost_by_currency: Record<string, string>;
+        note: string;
+      }>("/api/v1/analytics/campaigns"),
       apiFetch<{ partners_count: number; partners: TeamPartner[]; note: string }>(
         "/api/v1/analytics/team",
       ),
@@ -113,6 +119,7 @@ export default function ReportsPage() {
         setOverview(o);
         setFunnels({ customer: fc.stages, partner: fp.stages });
         setCampaigns(c.links);
+        setTotalCosts(c.total_cost_by_currency);
         setTeam(t);
         setRetention(r);
       })
@@ -153,7 +160,7 @@ export default function ReportsPage() {
         <section className="rounded-lg border p-4">
           <h2 className="mb-2 font-medium">Кампании (Performance Feedback по ссылкам)</h2>
           <Table
-            head={["Код", "Источник", "Кампания", "Referrer", "Касания", "Лиды", "Зарегистрировано", "Cost/CPC"]}
+            head={["Код", "Источник", "Кампания", "Referrer", "Касания", "Лиды", "Зарегистрировано", "Cost (по валютам)", "CPC/CPL"]}
             rows={campaigns.map((l) => [
               l.code,
               l.source,
@@ -162,7 +169,14 @@ export default function ReportsPage() {
               l.touches,
               l.leads,
               l.registered_users,
-              l.cost === null ? "—" : l.cost,
+              Object.keys(l.cost_by_currency).length
+                ? Object.entries(l.cost_by_currency)
+                    .map(([cur, v]) => `${cur} ${v}`)
+                    .join(", ")
+                : "—",
+              Object.entries(l.cpc_by_currency)
+                .map(([cur, v]) => `${cur} ${v ?? "—"}`)
+                .join(", ") || "—",
             ])}
           />
         </section>
@@ -185,6 +199,16 @@ export default function ReportsPage() {
           />
           <div className="mt-2 text-xs text-muted-foreground">{team.note}</div>
         </section>
+      )}
+
+      {totalCosts && Object.keys(totalCosts).length > 0 && (
+        <div className="text-sm text-muted-foreground">
+          Всего расходов:{" "}
+          {Object.entries(totalCosts)
+            .map(([cur, v]) => `${cur} ${v}`)
+            .join(", ")}{" "}
+          (без пересчёта, D-013 interim)
+        </div>
       )}
 
       {retention && (
