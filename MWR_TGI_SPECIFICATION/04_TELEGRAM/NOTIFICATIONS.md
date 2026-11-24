@@ -1,5 +1,14 @@
 # NOTIFICATIONS.md
 
-> **Статус:** Planned — заготовка, заполняется в соответствующей фазе Phase 0 / разработки.
-> **Содержание (по ТЗ):** Персональные уведомления (ТЗ §4.5)
-> **Состав, входные данные, зависимости и критерии готовности:** определяются при заполнении документа (ТЗ §3.1).
+Статус: **Approved** (MVP-004/011) · Источник: ТЗ §4.5 (персональные уведомления) · Реализация: `notifications` outbox + bot-поллер (5с, batch 20), `POST /notifications/send` + `GET /users/{id}/notifications`
+Связанные: ROUTER_BOT_SPEC.md, TELEGRAM_INTEGRATION.md, CRM consultations
+
+## 1. Механика (MVP-004)
+
+- `POST /notifications/send` (notifications:send + ensure_user_access) → строка `pending` → bot-поллер доставляет в Telegram → `sent` (message_id) / `failed` (error ≤255).
+- Пользователь без Telegram-аккаунта → failed «user has no telegram account».
+- skip_locked — безопасно при N инстансах (PG).
+
+## 2. Отложено
+
+- Retries failed (сейчас терминально; повтор — новый запрос), батч-шаблоны, push-кампании, preferences per user.

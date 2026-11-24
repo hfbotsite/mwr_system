@@ -5,12 +5,12 @@ manages everything; a team is created by its owning user; only the team's
 owning user or the project owner may change team composition.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import Principal, ServicePrincipal, require_permission
+from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
 from app.core.db import get_session
 from app.models.crm import Team, TeamMembership
 from app.models.identity import User
@@ -75,6 +75,8 @@ async def create_team(
 
 @router.get("/teams", response_model=list[TeamOut])
 async def list_teams(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     principal: Principal = Depends(require_permission("teams:read")),
     session: AsyncSession = Depends(get_session),
 ) -> list[Team]:
@@ -84,6 +86,7 @@ async def list_teams(
         if not team_ids:
             return []
         stmt = stmt.where(Team.id.in_(team_ids))
+    stmt = stmt.limit(limit).offset(offset)
     return list((await session.execute(stmt)).scalars().all())
 
 
@@ -169,3 +172,81 @@ async def add_team_member(
         ) from exc
     await session.refresh(membership)
     return membership
+
+
+@router.delete("/teams/{team_id}/members/{user_id}",
+               dependencies=[Depends(require_permission("teams:manage"))])
+async def remove_member(
+    team_id: int,
+    user_id: int,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Remove a team member. Team owner or project owner only (can_manage_team_members)."""
+    from app.services.access import can_manage_team_members, get_user_or_404
+
+    team = (
+        await session.execute(select(Team).where(Team.id == team_id))
+    ).scalar_one_or_none()
+    if team is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Team not found")
+    if not can_manage_team_members(principal, team):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the team owner or project owner")
+    membership = (
+        await session.execute(
+            select(TeamMembership).where(
+                TeamMembership.team_id == team_id,
+                TeamMembership.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if membership is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Membership not found")
+    if team.owner_user_id == user_id:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "cannot remove the team owner's membership",
+        )
+    await session.delete(membership)
+    await session.commit()
+    return {"team_id": team_id, "removed_user_id": user_id}
+
+
+@router.patch("/teams/{team_id}/members/{user_id}",
+              dependencies=[Depends(require_permission("teams:manage"))])
+async def patch_member_role(
+    team_id: int,
+    user_id: int,
+    payload: dict,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Change a member's team_role (manager/partner). Team owner or project owner."""
+    from app.services.access import can_manage_team_members
+
+    team = (
+        await session.execute(select(Team).where(Team.id == team_id))
+    ).scalar_one_or_none()
+    if team is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Team not found")
+    if not can_manage_team_members(principal, team):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the team owner or project owner")
+    new_role = payload.get("team_role")
+    if new_role not in ("manager", "partner"):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "team_role must be manager or partner",
+        )
+    membership = (
+        await session.execute(
+            select(TeamMembership).where(
+                TeamMembership.team_id == team_id,
+                TeamMembership.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if membership is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Membership not found")
+    membership.team_role = new_role
+    await session.commit()
+    return {"team_id": team_id, "user_id": user_id, "team_role": new_role}

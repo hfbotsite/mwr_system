@@ -58,3 +58,27 @@ async def list_user_notifications(
         .order_by(Notification.created_at, Notification.id)
     )
     return list((await session.execute(stmt)).scalars().all())
+
+
+@router.post("/notifications/{notification_id}/retry",
+             dependencies=[Depends(require_permission("notifications:send"))])
+async def retry_notification(
+    notification_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Requeue a failed notification (failed -> pending; bot delivers again)."""
+    from fastapi import HTTPException, status as st
+
+    notification = (
+        await session.execute(
+            select(Notification).where(Notification.id == notification_id)
+        )
+    ).scalar_one_or_none()
+    if notification is None or notification.status != "failed":
+        raise HTTPException(
+            st.HTTP_404_NOT_FOUND, "Failed notification not found"
+        )
+    notification.status = "pending"
+    notification.error = None
+    await session.commit()
+    return {"id": notification.id, "status": notification.status}

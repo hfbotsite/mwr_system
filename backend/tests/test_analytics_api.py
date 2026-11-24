@@ -315,3 +315,31 @@ async def test_retry_service_requeues_failed(session) -> None:
     assert retried.blocked_reason is None
     # Non-failed publication is not retryable.
     assert await retry_failed_publication(session, publication.id) is None
+
+
+async def test_funnel_current_stage_distribution(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    uid = world["end_user_id"]
+    resp = await client.get(
+        "/api/v1/analytics/funnel/customer", headers=bearer(world["owner"]["token"])
+    )
+    assert resp.status_code == 200
+    dist = resp.json()["current_distribution"]
+    # current = LATEST stage per user: end user ended at membership_interested
+    assert dist == {"membership_interested": 1}
+
+
+async def test_retention_churn_by_reason(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    uid = world["end_user_id"]
+    await client.post(
+        f"/api/v1/users/{uid}/registration/status",
+        json={"status": "rejected", "note": "price too high"},
+        headers=bearer(world["owner"]["token"]),
+    )
+    resp = await client.get(
+        "/api/v1/analytics/retention", headers=bearer(world["owner"]["token"])
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["churn_by_reason"].get("price too high", 0) >= 1

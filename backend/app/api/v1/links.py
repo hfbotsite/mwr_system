@@ -23,7 +23,7 @@ the deep-link payload is the opaque ``code``.
 import secrets
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Query, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -189,6 +189,8 @@ async def create_share_link(
 @router.get("/links", response_model=list[ShareLinkOut])
 async def list_share_links(
     source: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     principal: Principal = Depends(require_permission("links:manage")),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
@@ -199,6 +201,7 @@ async def list_share_links(
         stmt = stmt.where(ShareLink.created_by == principal.user.id)
     if source is not None:
         stmt = stmt.where(ShareLink.source == source)
+    stmt = stmt.limit(limit).offset(offset)
     links = (await session.execute(stmt)).scalars().all()
     return [link_to_out(link, settings) for link in links]
 

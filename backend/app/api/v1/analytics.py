@@ -207,15 +207,31 @@ async def funnel_analytics(
         }
         for code, position, name_ru in stages
     ]
+    # Current-stage distribution: latest entry per user (python-side, MVP-012).
+    hist_rows = (
+        await session.execute(
+            select(
+                UserFunnelStageHistory.user_id,
+                UserFunnelStageHistory.stage_code,
+                UserFunnelStageHistory.entered_at,
+                UserFunnelStageHistory.id,
+            ).where(UserFunnelStageHistory.funnel_type == funnel_type)
+        )
+    ).all()
+    latest: dict[int, str] = {}
+    for user_id, stage_code, entered_at, row_id in sorted(
+        hist_rows, key=lambda r: (r[2], r[3])
+    ):
+        latest[user_id] = stage_code
+    current_distribution: dict[str, int] = {}
+    for code in latest.values():
+        current_distribution[code] = current_distribution.get(code, 0) + 1
+
     return {
         "funnel_type": funnel_type,
         "stages": stages_out,
-        "users_in_funnel": await session.scalar(
-            select(func.count(func.distinct(UserFunnelStageHistory.user_id))).where(
-                UserFunnelStageHistory.funnel_type == funnel_type
-            )
-        )
-        or 0,
+        "users_in_funnel": len(latest),
+        "current_distribution": current_distribution,
     }
 
 
@@ -417,11 +433,21 @@ async def retention_analytics(
             )
         )
     ) or 0
+    churn_rows = await session.execute(
+        select(RegistrationVerification.note, func.count())
+        .where(
+            RegistrationVerification.status == "rejected",
+            RegistrationVerification.note.is_not(None),
+        )
+        .group_by(RegistrationVerification.note)
+    )
+    churn_by_reason = {note: count for note, count in churn_rows.all()}
     return {
         "verifications_by_status": by_status,
         "retained_customers_reached": retained,
+        "churn_by_reason": churn_by_reason,
         "note": "churn reasons are stored per rejected record (loss_reasons in "
-        "the per-user summary); aggregation by reason — MVP-009+",
+        "the per-user summary); aggregation by reason — implemented MVP-012",
     }
 
 

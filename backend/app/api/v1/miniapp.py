@@ -419,3 +419,39 @@ async def get_user_consents(
             for row in history
         ],
     )
+
+
+@router.delete("/me/intents/{intent_code}",
+               dependencies=[Depends(require_permission("funnel:write"))])
+async def delete_own_intent(
+    intent_code: str,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Снятие намерения пользователем (ТЗ §4.4 — user correction). Only self."""
+    if isinstance(principal, ServicePrincipal):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "service principal must pass explicit user_id — use POST /me/intents",
+        )
+    user_id = principal.user.id
+    from app.models.audience import Intent, UserIntent
+
+    intent = (
+        await session.execute(select(Intent).where(Intent.code == intent_code))
+    ).scalar_one_or_none()
+    if intent is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Intent not found")
+    row = (
+        await session.execute(
+            select(UserIntent).where(
+                UserIntent.user_id == user_id,
+                UserIntent.intent_id == intent.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Intent not set for user")
+    await session.delete(row)
+    await session.commit()
+    return {"removed": intent_code}
