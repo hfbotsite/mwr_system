@@ -29,7 +29,7 @@ Telegram Mini App — второй канал платформы (первый �
 | 4 | **Membership** (`/membership`) | Заглушка «материалы готовятся» — БЕЗ упоминания компаний |
 | 5 | **Income Opportunity** (`/income`) | Заглушка «материалы готовятся» — без обещаний дохода (инвариант 4) |
 | 6 | **Business** (`/business`) | Заглушка «материалы готовятся» |
-| 7 | **FAQ** (`/faq`) | Статический RU/EN список 6 нейтральных вопросов-ответов |
+| 7 | **FAQ** (`/faq`) | Статический RU/EN список 7 нейтральных вопросов-ответов |
 | 8 | **Request Consultation** (`/consultation`) | Форма: свободное описание запроса → `POST /me/consultations` + подтверждение |
 | 9 | **My Interests** (`/interests`) | 5 намерений с отметкой текущих; выбор/отмена → `POST /me/intents` (`source='mini_app'`) |
 | 10 | **Language & Country** (`/settings`) | Смена языка RU/EN (`PATCH /me`); выбор страны из списка `approved_for_promotion` (`GET /me/countries` → `PATCH /me`); блок «Приватность»: текущие согласия + переключатели |
@@ -41,11 +41,14 @@ Telegram Mini App — второй канал платформы (первый �
 ## 3. Auth-flow и dev-режим
 
 1. При старте берётся `Telegram.WebApp.initData` → `POST /api/v1/miniapp/auth` →
-   `{access_token, expires_at, user}`; токен хранится в памяти с fallback в
-   `localStorage`; все запросы `/me/*` идут с `Authorization: Bearer`.
+   `{access_token, expires_at, user}`; токен хранится **только в памяти**
+   (memory-only, без `localStorage` — минимизация последствий компрометации
+   через XSS, ревью MVP-006a); при каждой загрузке приложения initData
+   обменивается заново; все запросы `/me/*` идут с `Authorization: Bearer`.
 2. Без Telegram (dev/тест): если `initData` отсутствует и задана переменная
    `NEXT_PUBLIC_DEV_INITDATA` (готовая строка initData для тестового бота) —
-   используется она. **В прод-сборке флаг не выставляется.**
+   используется она. **В прод-сборке флаг не выставляется** — прод-сборка с
+   выставленным флагом падает на этапе build (guard в `next.config.ts`).
 3. Если ни initData, ни dev-строки нет — экран «Откройте через Telegram».
 
 API base URL: `NEXT_PUBLIC_API_BASE_URL` (по умолчанию `http://localhost:8001`).
@@ -66,10 +69,14 @@ API base URL: `NEXT_PUBLIC_API_BASE_URL` (по умолчанию `http://localh
 
 ## 6. Стилистика
 
-Тёмная тема, совместимая с Telegram (опционально учитывается
-`WebApp.colorScheme`); брендинг — «World Travel Insider» текстом; логотипы
+Тёмная тема — **зафиксирована** (`dark` в layout, `WebApp.colorScheme` не
+учитывается); брендинг — «World Travel Insider» текстом; логотипы
 сторонних компаний не используются; favicon — нейтральный (инвариант 3);
 никаких обещаний пассивного дохода (инвариант 4).
+
+Упрощение MVP: атрибут `lang="ru"` в layout задан жёстко (не переключается
+при смене языка) — контент полностью локализуется через словарь
+`src/lib/i18n/{ru,en}.ts`, сам атрибут `html lang` остаётся `ru`.
 
 ## 7. API Mini App (backend)
 

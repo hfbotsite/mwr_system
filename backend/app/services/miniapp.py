@@ -12,7 +12,8 @@ The comparison is constant-time (``secrets.compare_digest``). On top of
 the signature, ``auth_date`` must be within
 ``settings.miniapp_initdata_ttl_seconds`` (replay protection: an
 intercepted initData stops working after the TTL even if the signature is
-still valid).
+still valid) and must not be in the future beyond a small clock-skew
+allowance.
 
 The user identity is extracted ONLY from the signature-verified ``user``
 field. Find-or-create mirrors the bot logic (one person — one primary
@@ -28,6 +29,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import urllib.parse
 from dataclasses import dataclass
@@ -54,6 +56,13 @@ INVALID_INIT_DATA_DETAIL = "Invalid Telegram initData"
 _INIT_DATA_HASH_KEY = "hash"
 _INIT_DATA_AUTH_DATE_KEY = "auth_date"
 _INIT_DATA_USER_KEY = "user"
+
+# initData hash is always a 64-char lowercase/uppercase hex digest.
+_INIT_DATA_HASH_RE = re.compile(r"[0-9a-fA-F]{64}")
+
+# auth_date slightly in the future is accepted (client/server clock skew);
+# anything further ahead is a forged/replayed payload (review MVP-006a).
+AUTH_DATE_MAX_CLOCK_SKEW_SECONDS = 60
 
 
 class MiniAppAuthDisabled(Exception):
@@ -98,6 +107,11 @@ def verify_init_data(init_data: str, bot_token: str) -> MiniAppIdentity:
     provided_hash = fields.pop(_INIT_DATA_HASH_KEY, None)
     if not provided_hash or not pairs:
         raise MiniAppAuthError(INVALID_INIT_DATA_DETAIL)
+    # The hash must be exactly 64 hex digits. Without this guard a non-ASCII
+    # value would blow up inside compare_digest (TypeError → 500) instead of
+    # the uniform 401 (review MVP-006a).
+    if not _INIT_DATA_HASH_RE.fullmatch(provided_hash):
+        raise MiniAppAuthError(INVALID_INIT_DATA_DETAIL)
 
     data_check_string = "\n".join(
         f"{key}={value}" for key, value in sorted(fields.items())
@@ -108,7 +122,11 @@ def verify_init_data(init_data: str, bot_token: str) -> MiniAppIdentity:
     computed_hash = hmac.new(
         secret_key, data_check_string.encode("utf-8"), hashlib.sha256
     ).hexdigest()
-    if not secrets.compare_digest(computed_hash, provided_hash.lower()):
+    # compare_digest in BYTES: the str variant rejects non-ASCII input with
+    # TypeError instead of returning False (hex format is enforced above).
+    if not secrets.compare_digest(
+        computed_hash.encode(), provided_hash.lower().encode()
+    ):
         raise MiniAppAuthError(INVALID_INIT_DATA_DETAIL)
 
     return _extract_identity(fields)
@@ -154,9 +172,17 @@ def _extract_identity(fields: dict[str, str]) -> MiniAppIdentity:
 def ensure_init_data_freshness(
     auth_date: int, settings: Settings
 ) -> None:
-    """Reject initData signed longer ago than the configured TTL (401)."""
+    """Reject initData signed outside the freshness window (401).
+
+    Both directions are checked: signed longer ago than the configured TTL
+    (replay protection) and signed in the future (beyond a small clock-skew
+    allowance — an ``auth_date`` hours ahead is a forged payload).
+    """
     now = int(datetime.now(timezone.utc).timestamp())
-    if now - auth_date > settings.miniapp_initdata_ttl_seconds:
+    if (
+        auth_date > now + AUTH_DATE_MAX_CLOCK_SKEW_SECONDS
+        or now - auth_date > settings.miniapp_initdata_ttl_seconds
+    ):
         raise MiniAppAuthError(INVALID_INIT_DATA_DETAIL)
 
 

@@ -1,16 +1,15 @@
 // Thin API client for the Mini App backend (all /api/v1 endpoints).
-// The bearer token lives in memory with a localStorage fallback; it is
-// obtained exclusively from the server-verified initData exchange.
+// The bearer token is MEMORY-ONLY (never persisted to localStorage — XSS
+// impact minimization, review MVP-006a); it is obtained exclusively from
+// the server-verified initData exchange, which every app boot re-runs.
 import { getInitData } from "./telegram";
 
 export const API_BASE: string =
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8001";
 
-const TOKEN_KEY = "wti_miniapp_token";
-
 // Dev fallback (documented in MINI_APP_UX.md §3): used ONLY when Telegram
 // initData is unavailable and the build-time flag is set; production
-// builds must not define it.
+// builds must not define it (enforced in next.config.ts).
 const DEV_INIT_DATA: string = process.env.NEXT_PUBLIC_DEV_INITDATA || "";
 
 let memoryToken: string | null = null;
@@ -25,29 +24,14 @@ export class ApiError extends Error {
 
 export function setToken(token: string): void {
   memoryToken = token;
-  try {
-    window.localStorage.setItem(TOKEN_KEY, token);
-  } catch {
-    // localStorage may be unavailable (private mode) — memory is enough.
-  }
 }
 
 export function getToken(): string | null {
-  if (memoryToken) return memoryToken;
-  try {
-    return window.localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+  return memoryToken;
 }
 
 export function clearToken(): void {
   memoryToken = null;
-  try {
-    window.localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // ignore
-  }
 }
 
 /** initData for the auth exchange: Telegram first, dev string as fallback. */

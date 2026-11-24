@@ -145,6 +145,51 @@ async def test_miniapp_auth_stale_auth_date_401(
     assert response.status_code == 401
 
 
+async def test_miniapp_auth_future_auth_date_401(
+    miniapp_client: httpx.AsyncClient,
+) -> None:
+    """auth_date far in the future (beyond the 60s clock-skew allowance)
+    is a forged payload → 401 (review MVP-006a)."""
+    future = time.time() + 3600
+    response = await miniapp_auth(
+        miniapp_client, build_init_data(auth_date=future)
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid Telegram initData"
+
+
+async def test_miniapp_auth_recent_future_auth_date_ok(
+    miniapp_client: httpx.AsyncClient,
+) -> None:
+    """A 30s client/server clock skew is within the 60s allowance → 200."""
+    skewed = time.time() + 30
+    response = await miniapp_auth(
+        miniapp_client, build_init_data(auth_date=skewed)
+    )
+    assert response.status_code == 200, response.text
+
+
+async def test_miniapp_auth_non_ascii_hash_401(
+    miniapp_client: httpx.AsyncClient,
+) -> None:
+    """A non-ASCII hash (Cyrillic «библиотека») must be a uniform 401 —
+    without the hex-format guard compare_digest(str, str) raises TypeError
+    → 500 (review MVP-006a)."""
+    tampered = tamper_field(build_init_data(), "hash", "библиотека")
+    response = await miniapp_auth(miniapp_client, tampered)
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid Telegram initData"
+
+
+async def test_miniapp_auth_short_hash_401(
+    miniapp_client: httpx.AsyncClient,
+) -> None:
+    """The hash must be exactly 64 hex characters: 63 → 401."""
+    tampered = tamper_field(build_init_data(), "hash", "a" * 63)
+    response = await miniapp_auth(miniapp_client, tampered)
+    assert response.status_code == 401
+
+
 async def test_miniapp_auth_disabled_503(client: httpx.AsyncClient) -> None:
     """Empty bot_token → 503 BEFORE any signature work (fail closed)."""
     app.dependency_overrides[get_settings] = lambda: miniapp_settings(bot_token="")

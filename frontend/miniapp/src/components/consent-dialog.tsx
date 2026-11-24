@@ -32,6 +32,7 @@ export function ConsentDialog() {
     data_processing: false,
   });
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
 
   // "First entry" = no consent records at all (every changed_at is null).
   // The dialog stays open until the choice is saved; once consents are
@@ -44,13 +45,28 @@ export function ConsentDialog() {
 
   async function save() {
     setSaving(true);
+    setSaveError(false);
     try {
       for (const consentType of CONSENT_TYPES) {
         await setConsent(consentType, choices[consentType]);
       }
-      await refreshProfile();
+    } catch {
+      // On failure keep the dialog open with the user's choices intact and
+      // show an error. Retrying is safe: consent records are append-only,
+      // so a partial save followed by a retry may create duplicate records,
+      // which the model accepts (the newest record per type wins).
+      setSaveError(true);
     } finally {
       setSaving(false);
+      // Re-sync with the server in BOTH outcomes: on success the dialog
+      // closes; after a failure it reflects whatever was actually saved.
+      // A refresh failure must not mask the save outcome, hence its own
+      // try/catch.
+      try {
+        await refreshProfile();
+      } catch {
+        // ignore — the dialog stays open and Save can be pressed again
+      }
     }
   }
 
@@ -77,6 +93,9 @@ export function ConsentDialog() {
             </div>
           ))}
         </div>
+        {saveError ? (
+          <p className="text-sm text-destructive">{t("consents_save_error")}</p>
+        ) : null}
         <DialogFooter>
           <Button onClick={save} disabled={saving}>
             {t("consent_dialog_save")}

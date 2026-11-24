@@ -68,7 +68,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   /** Exchange initData for a session and load the profile.
-   * Every setState happens after an await boundary. */
+   * The resulting token is memory-only (no localStorage): every boot
+   * re-exchanges initData. Every setState happens after an await boundary. */
   const runAuth = useCallback(
     async (initData: string) => {
       try {

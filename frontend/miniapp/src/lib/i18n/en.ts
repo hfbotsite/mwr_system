@@ -103,6 +103,8 @@ const en: Dictionary = {
   consent_dialog_body:
     "Please choose which consents you provide. Both options are off by default.",
   consent_dialog_save: "Save choices",
+  consents_save_error:
+    "Failed to save your consents. Please try again.",
 
   status_not_started: "Not started",
   status_link_sent: "Link sent",
