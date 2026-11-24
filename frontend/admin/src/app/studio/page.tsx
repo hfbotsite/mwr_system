@@ -1,0 +1,134 @@
+/* eslint-disable react-hooks/set-state-in-effect -- data-fetch-on-mount (auth-gated admin page) */
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+
+import { apiFetch, hasPermission } from "@/lib/api";
+
+interface Item {
+  id: number;
+  title: string;
+  status: string;
+}
+interface Translation {
+  id: number;
+  content_item_id: number;
+  language: string;
+  title: string;
+  body_text: string;
+  status: string;
+}
+
+export default function StudioPage() {
+  const [items, setItems] = useState<Item[]>([]);
+  const [itemId, setItemId] = useState<number | null>(null);
+  const [translations, setTranslations] = useState<Translation[]>([]);
+  const [language, setLanguage] = useState<"ru" | "en">("en");
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const canManage = hasPermission("content:manage");
+
+  const load = useCallback(async () => {
+    try {
+      const list = await apiFetch<{ items: Item[] }>("/api/v1/content/items");
+      setItems(list.items);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "error");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const loadTranslations = useCallback(async (uid: number) => {
+    setTranslations(await apiFetch<Translation[]>(`/api/v1/content/items/${uid}/translations`));
+  }, []);
+
+  async function saveTranslation() {
+    if (itemId === null) return;
+    try {
+      await apiFetch(`/api/v1/content/items/${itemId}/translations`, {
+        method: "POST",
+        body: JSON.stringify({ language, title, body_text: body }),
+      });
+      setMessage("Перевод сохранён");
+      setError(null);
+      await loadTranslations(itemId);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "error");
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <h1 className="text-xl font-semibold">Content Studio</h1>
+      {error && <div className="text-destructive">{error}</div>}
+      {message && <div className="text-sm text-green-600">{message}</div>}
+      <div className="flex items-center gap-2 text-sm">
+        <span>Материал:</span>
+        <select
+          className="w-80 rounded border px-2 py-1"
+          value={itemId ?? ""}
+          onChange={(e) => {
+            const uid = Number(e.target.value);
+            setItemId(uid || null);
+            if (uid) void loadTranslations(uid);
+          }}
+        >
+          <option value="">— выберите —</option>
+          {items.map((i) => (
+            <option key={i.id} value={i.id}>
+              #{i.id} [{i.status}] {i.title}
+            </option>
+          ))}
+        </select>
+      </div>
+      {itemId !== null && canManage && (
+        <div className="space-y-2 rounded-lg border p-4">
+          <div className="flex items-center gap-2 text-sm">
+            <span>Язык перевода:</span>
+            <select className="rounded border px-2 py-1" value={language} onChange={(e) => setLanguage(e.target.value as "ru" | "en")}>
+              <option value="ru">ru</option>
+              <option value="en">en</option>
+            </select>
+            <span className="text-xs text-muted-foreground">
+              Перевод не должен изменять фактические условия (ТЗ §7.2-12).
+            </span>
+          </div>
+          <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок перевода" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст перевода" value={body} onChange={(e) => setBody(e.target.value)} />
+          <button className="rounded border px-3 py-1 text-sm hover:bg-accent" onClick={() => void saveTranslation()}>
+            Сохранить перевод
+          </button>
+        </div>
+      )}
+      {itemId !== null && (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b text-left text-muted-foreground">
+              <th className="py-2">ID</th>
+              <th className="py-2">Язык</th>
+              <th className="py-2">Заголовок</th>
+              <th className="py-2">Статус</th>
+            </tr>
+          </thead>
+          <tbody>
+            {translations.map((t) => (
+              <tr key={t.id} className="border-b">
+                <td className="py-2">{t.id}</td>
+                <td className="py-2">{t.language}</td>
+                <td className="py-2">{t.title}</td>
+                <td className="py-2">{t.status}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}

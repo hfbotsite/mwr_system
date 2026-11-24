@@ -4,7 +4,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { apiFetch, ApiError, hasPermission } from "@/lib/api";
+import { apiFetch, hasPermission } from "@/lib/api";
 
 interface Full {
   profile: {

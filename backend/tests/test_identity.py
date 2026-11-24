@@ -33,7 +33,7 @@ async def test_seed_exactly_seven_system_roles(session) -> None:
 
 
 async def test_seed_permission_matrix(session) -> None:
-    """RBAC matrix v5 (MVP-007, ROLES_AND_PERMISSIONS.md): 17 permissions."""
+    """RBAC matrix v6 (MVP-008, ROLES_AND_PERMISSIONS.md): 20 permissions."""
     roles = {r.code: r for r in (await session.execute(select(Role))).scalars()}
     expected = {
         "owner": {
@@ -44,6 +44,7 @@ async def test_seed_permission_matrix(session) -> None:
             "registrations:read", "registrations:verify",
             "links:manage", "countries:read", "countries:manage",
             "notifications:send",
+            "content:read", "content:manage", "content:publish",
         },
         "team_manager": {
             "roles:read", "users:read",
@@ -66,7 +67,7 @@ async def test_seed_permission_matrix(session) -> None:
         },
         "analyst": {"funnel:read", "teams:read"},
         "viewer": {"roles:read", "teams:read"},
-        "content_manager": {"roles:read"},
+        "content_manager": {"roles:read", "content:read", "content:manage", "content:publish"},
     }
     for code, expected_permissions in expected.items():
         assert {p.code for p in roles[code].permissions} == expected_permissions, code
@@ -82,6 +83,7 @@ async def test_seed_permission_matrix(session) -> None:
         "registrations:read", "registrations:verify",
         "links:manage", "countries:read", "countries:manage",
         "notifications:send",
+        "content:read", "content:manage", "content:publish",
     }
 
 

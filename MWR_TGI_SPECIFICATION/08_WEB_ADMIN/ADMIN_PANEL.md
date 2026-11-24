@@ -18,8 +18,8 @@
 | 9 | Geo Analytics | Reserved | MapLibre-геоаналитика (MVP-008+) |
 | 10 | Traffic Sources | **Implemented (MVP-007, частично)** | Share Links (создание/список/отзыв, D-015); реестр источников/касаний — расширяется с кампаниями |
 | 11 | Campaigns | Reserved | кампании/расходы — с API рекламных платформ (MVP-008+) |
-| 12 | Content Intelligence | Reserved | модуль MVP-008+ (Content Sources пуст — строгий режим публикаций) |
-| 13 | Content Studio | Reserved | ручная работа с контентом (MVP-008+) |
+| 12 | Content Intelligence | **Implemented (MVP-008, ядро)** | источники (пустой реестр, D-009), ingestion, материалы+классификация, публикации (3 режима+гейты); Media Library и Performance Feedback — минимально/отложено |
+| 13 | Content Studio | **Implemented (MVP-008, частично)** | ручная композиция материалов + переводы RU/EN; полноценный редактор — MVP-009+ |
 | 14 | Scheduler | Reserved | планирование публикаций (MVP-008+) |
 | 15 | Translations | Reserved | переводы RU/EN (MVP-008+) |
 | 16 | Compliance | Reserved | гейты/реестр прав (MVP-008+) |

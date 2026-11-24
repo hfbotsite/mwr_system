@@ -78,9 +78,13 @@ PERMISSIONS: list[str] = [
     "notifications:send",
     # MVP-007
     "roles:assign",
+    # MVP-008 (Content Intelligence)
+    "content:read",
+    "content:manage",
+    "content:publish",
 ]
 
-# RBAC matrix v5 (MVP-007). Scoping (which rows of a resource a role may
+# RBAC matrix v6 (MVP-008). Scoping (which rows of a resource a role may
 # touch) is enforced in the endpoints via app.services.access — this table
 # only decides whether a role holds a permission at all.
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -102,6 +106,9 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "countries:read",
         "countries:manage",
         "notifications:send",
+        "content:read",
+        "content:manage",
+        "content:publish",
     },
     "team_manager": {
         "roles:read",
@@ -137,7 +144,12 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     },
     "analyst": {"funnel:read", "teams:read"},
     "viewer": {"roles:read", "teams:read"},
-    "content_manager": {"roles:read"},  # content:* arrive with the content module
+    "content_manager": {
+        "roles:read",
+        "content:read",
+        "content:manage",
+        "content:publish",
+    },  # content:* — the Content Intelligence module (MVP-008)
 }
 
 # Canonical funnel stages (BUSINESS_REQUIREMENTS §2–§3; ТЗ §4.6–§4.7).

@@ -1,0 +1,465 @@
+"""Content Intelligence endpoints (MVP-008).
+
+All routes are staff-only (content:read / content:manage / content:publish
+— RBAC v6, D-024 pattern). Delivery of approved publications happens in the
+bot outbox loop (process_pending_publications).
+"""
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
+from app.core.db import get_session
+from app.models.content import (
+    ContentItem,
+    ContentPublication,
+    ContentSource,
+    ContentTranslation,
+    MediaAsset,
+    PublishingChannel,
+)
+from app.schemas.content import (
+    ChannelIn,
+    ChannelOut,
+    ClassifyOut,
+    ClassifyRequest,
+    IngestIn,
+    IngestOut,
+    ItemIn,
+    ItemListOut,
+    ItemOut,
+    MediaIn,
+    MediaOut,
+    MediaPatch,
+    PublicationIn,
+    PublicationListOut,
+    PublicationOut,
+    SourceIn,
+    SourceOut,
+    SourcePatch,
+    TranslationIn,
+    TranslationOut,
+)
+from app.services.content import (
+    classify_content,
+    default_rss_fetcher,
+    ingest_source,
+    request_publication,
+    set_publication_status,
+    upsert_translation,
+)
+
+router = APIRouter()
+
+
+def _actor_id(principal: Principal) -> int | None:
+    """NULL actor = trusted service principal (bot/pipeline)."""
+    return None if isinstance(principal, ServicePrincipal) else principal.user.id
+
+
+def _actor_id(principal: Principal) -> int | None:
+    return None if isinstance(principal, ServicePrincipal) else principal.user.id
+
+
+def _value_error_422(exc: ValueError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+    )
+
+
+# --- Sources (registry starts EMPTY, D-009) ---
+
+
+@router.get("/content/sources", response_model=list[SourceOut],
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_sources(session: AsyncSession = Depends(get_session)) -> list[SourceOut]:
+    rows = await session.execute(select(ContentSource).order_by(ContentSource.id))
+    return [SourceOut.model_validate(r) for r in rows.scalars().all()]
+
+
+@router.post("/content/sources", response_model=SourceOut, status_code=201,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def create_source(
+    payload: SourceIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> SourceOut:
+    source = ContentSource(
+        **payload.model_dump(), created_by=_actor_id(principal)
+    )
+    session.add(source)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Source code already exists") from exc
+    await session.refresh(source)
+    return SourceOut.model_validate(source)
+
+
+@router.patch("/content/sources/{source_id}", response_model=SourceOut,
+              dependencies=[Depends(require_permission("content:manage"))])
+async def patch_source(
+    source_id: int,
+    payload: SourcePatch,
+    session: AsyncSession = Depends(get_session),
+) -> SourceOut:
+    source = (
+        await session.execute(select(ContentSource).where(ContentSource.id == source_id))
+    ).scalar_one_or_none()
+    if source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Source not found")
+    changes = payload.model_dump(exclude_unset=True)
+    if "name" in changes and changes["name"] is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "name cannot be null"
+        )
+    for key, value in changes.items():
+        setattr(source, key, value)
+    await session.commit()
+    await session.refresh(source)
+    return SourceOut.model_validate(source)
+
+
+# --- Ingestion ---
+
+
+@router.post("/content/pipeline/ingest", response_model=IngestOut,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def run_ingestion(
+    payload: IngestIn | None = None,
+    session: AsyncSession = Depends(get_session),
+) -> IngestOut:
+    """Fetch + dedupe items for active RSS sources (or one given source).
+
+    The network fetcher is the default RSS adapter; offline checks inject a
+    fake fetcher at the service layer.
+    """
+    query = select(ContentSource).where(
+        ContentSource.is_active.is_(True), ContentSource.kind == "rss"
+    )
+    if payload is not None and payload.source_id is not None:
+        query = query.where(ContentSource.id == payload.source_id)
+    sources = (await session.execute(query)).scalars().all()
+    results = []
+    for source in sources:
+        try:
+            outcome = await ingest_source(session, source, default_rss_fetcher)
+        except Exception as exc:  # network/parse error → per-source failure
+            results.append({"source": source.code, "error": str(exc)[:200]})
+            continue
+        results.append({"source": source.code, **outcome})
+    return IngestOut(sources=results)
+
+
+# --- Items ---
+
+
+@router.get("/content/items", response_model=ItemListOut,
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_items(
+    session: AsyncSession = Depends(get_session),
+    item_status: str | None = Query(None, alias="status"),
+    source_id: int | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> ItemListOut:
+    filters = []
+    if item_status:
+        filters.append(ContentItem.status == item_status)
+    if source_id:
+        filters.append(ContentItem.source_id == source_id)
+    total = await session.scalar(
+        select(func.count()).select_from(ContentItem).where(*filters)
+    )
+    rows = await session.execute(
+        select(ContentItem)
+        .where(*filters)
+        .order_by(ContentItem.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return ItemListOut(
+        total=total or 0,
+        items=[ItemOut.model_validate(r) for r in rows.scalars().all()],
+    )
+
+
+@router.get("/content/items/{item_id}", response_model=ItemOut,
+            dependencies=[Depends(require_permission("content:read"))])
+async def get_item(item_id: int, session: AsyncSession = Depends(get_session)) -> ItemOut:
+    item = (
+        await session.execute(select(ContentItem).where(ContentItem.id == item_id))
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+    return ItemOut.model_validate(item)
+
+
+@router.post("/content/items", response_model=ItemOut, status_code=201,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def create_item(
+    payload: ItemIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> ItemOut:
+    item = ContentItem(**payload.model_dump(), created_by=_actor_id(principal))
+    session.add(item)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "external_url already ingested"
+        ) from exc
+    await session.refresh(item)
+    return ItemOut.model_validate(item)
+
+
+@router.post("/content/items/{item_id}/classify", response_model=ClassifyOut,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def classify_item(
+    item_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> ClassifyOut:
+    item = (
+        await session.execute(select(ContentItem).where(ContentItem.id == item_id))
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+    topic, audience = classify_content(session, item)
+    if topic is not None:
+        item.topic = topic
+        item.audience = audience
+    item.status = "classified"
+    await session.commit()
+    await session.refresh(item)
+    return ClassifyOut(topic=item.topic, audience=item.audience, status=item.status)
+
+
+# --- Translations ---
+
+
+@router.get("/content/items/{item_id}/translations", response_model=list[TranslationOut],
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_translations(
+    item_id: int, session: AsyncSession = Depends(get_session)
+) -> list[TranslationOut]:
+    rows = await session.execute(
+        select(ContentTranslation)
+        .where(ContentTranslation.content_item_id == item_id)
+        .order_by(ContentTranslation.language)
+    )
+    return [TranslationOut.model_validate(r) for r in rows.scalars().all()]
+
+
+@router.post("/content/items/{item_id}/translations", response_model=TranslationOut,
+             status_code=201, dependencies=[Depends(require_permission("content:manage"))])
+async def upsert_item_translation(
+    item_id: int,
+    payload: TranslationIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> TranslationOut:
+    item = (
+        await session.execute(select(ContentItem).where(ContentItem.id == item_id))
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+    try:
+        row = await upsert_translation(
+            session,
+            item_id,
+            payload.language,
+            payload.title,
+            payload.body_text,
+            _actor_id(principal),
+        )
+    except ValueError as exc:
+        raise _value_error_422(exc) from exc
+    return TranslationOut.model_validate(row)
+
+
+# --- Media assets (rights registry) ---
+
+
+@router.get("/media/assets", response_model=list[MediaOut],
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_media(
+    session: AsyncSession = Depends(get_session),
+    content_item_id: int | None = None,
+) -> list[MediaOut]:
+    filters = []
+    if content_item_id:
+        filters.append(MediaAsset.content_item_id == content_item_id)
+    rows = await session.execute(
+        select(MediaAsset).where(*filters).order_by(MediaAsset.id)
+    )
+    return [MediaOut.model_validate(r) for r in rows.scalars().all()]
+
+
+@router.post("/content/items/{item_id}/media", response_model=MediaOut, status_code=201,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def add_media(
+    item_id: int,
+    payload: MediaIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> MediaOut:
+    item = (
+        await session.execute(select(ContentItem).where(ContentItem.id == item_id))
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+    asset = MediaAsset(
+        content_item_id=item_id,
+        **payload.model_dump(),
+        created_by=_actor_id(principal),
+    )
+    session.add(asset)
+    await session.commit()
+    await session.refresh(asset)
+    return MediaOut.model_validate(asset)
+
+
+@router.patch("/media/{media_id}", response_model=MediaOut,
+              dependencies=[Depends(require_permission("content:manage"))])
+async def patch_media(
+    media_id: int,
+    payload: MediaPatch,
+    session: AsyncSession = Depends(get_session),
+) -> MediaOut:
+    asset = (
+        await session.execute(select(MediaAsset).where(MediaAsset.id == media_id))
+    ).scalar_one_or_none()
+    if asset is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Media asset not found")
+    changes = payload.model_dump(exclude_unset=True)
+    for key, value in changes.items():
+        setattr(asset, key, value)
+    await session.commit()
+    await session.refresh(asset)
+    return MediaOut.model_validate(asset)
+
+
+# --- Channels ---
+
+
+@router.get("/content/channels", response_model=list[ChannelOut],
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_channels(session: AsyncSession = Depends(get_session)) -> list[ChannelOut]:
+    rows = await session.execute(
+        select(PublishingChannel).order_by(PublishingChannel.id)
+    )
+    return [ChannelOut.model_validate(r) for r in rows.scalars().all()]
+
+
+@router.post("/content/channels", response_model=ChannelOut, status_code=201,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def create_channel(
+    payload: ChannelIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> ChannelOut:
+    channel = PublishingChannel(
+        **payload.model_dump(), created_by=_actor_id(principal)
+    )
+    session.add(channel)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Channel code already exists") from exc
+    await session.refresh(channel)
+    return ChannelOut.model_validate(channel)
+
+
+# --- Publications (gates + 3 modes) ---
+
+
+@router.post("/content/publications", response_model=PublicationOut, status_code=201,
+             dependencies=[Depends(require_permission("content:publish"))])
+async def create_publication(
+    payload: PublicationIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> PublicationOut:
+    try:
+        publication = await request_publication(
+            session,
+            payload.content_item_id,
+            payload.translation_id,
+            payload.channel_id,
+            payload.mode,
+            _actor_id(principal),
+        )
+    except ValueError as exc:
+        raise _value_error_422(exc) from exc
+    return PublicationOut.model_validate(publication)
+
+
+@router.get("/content/publications", response_model=PublicationListOut,
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_publications(
+    session: AsyncSession = Depends(get_session),
+    publication_status: str | None = Query(None, alias="status"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> PublicationListOut:
+    filters = []
+    if publication_status:
+        filters.append(ContentPublication.status == publication_status)
+    total = await session.scalar(
+        select(func.count()).select_from(ContentPublication).where(*filters)
+    )
+    rows = await session.execute(
+        select(ContentPublication)
+        .where(*filters)
+        .order_by(ContentPublication.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return PublicationListOut(
+        total=total or 0,
+        items=[PublicationOut.model_validate(r) for r in rows.scalars().all()],
+    )
+
+
+@router.post("/content/publications/{publication_id}/approve",
+             response_model=PublicationOut,
+             dependencies=[Depends(require_permission("content:publish"))])
+async def approve_publication(
+    publication_id: int,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> PublicationOut:
+    publication = await set_publication_status(
+        session, publication_id, "approved", _actor_id(principal)
+    )
+    if publication is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "Pending publication not found"
+        )
+    return PublicationOut.model_validate(publication)
+
+
+@router.post("/content/publications/{publication_id}/reject",
+             response_model=PublicationOut,
+             dependencies=[Depends(require_permission("content:publish"))])
+async def reject_publication(
+    publication_id: int,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> PublicationOut:
+    publication = await set_publication_status(
+        session, publication_id, "rejected", _actor_id(principal)
+    )
+    if publication is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "Pending publication not found"
+        )
+    return PublicationOut.model_validate(publication)

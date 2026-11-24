@@ -2,6 +2,14 @@
 
 from app.models.audience import AiResult, Intent, UserIntent
 from app.models.base import Base, TimestampMixin
+from app.models.content import (
+    ContentItem,
+    ContentPublication,
+    ContentSource,
+    ContentTranslation,
+    MediaAsset,
+    PublishingChannel,
+)
 from app.models.crm import (
     FunnelStage,
     Lead,
@@ -59,4 +67,10 @@ __all__ = [
     "AiResult",
     "Consent",
     "ConsentType",
+    "ContentSource",
+    "ContentItem",
+    "MediaAsset",
+    "ContentTranslation",
+    "PublishingChannel",
+    "ContentPublication",
 ]

@@ -85,3 +85,23 @@
 | Метод | Путь | Доступ | Примечания |
 |---|---|---|---|
 | GET | `/health` | публично | liveness |
+
+## 9. Content Intelligence (`content.py`, MVP-008; permission: content:read / content:manage / content:publish)
+
+| Метод | Путь | Permission | Примечания |
+|---|---|---|---|
+| GET | `/content/sources` | content:read | реестр источников (изначально пуст, D-009) |
+| POST / PATCH | `/content/sources[/{id}]` | content:manage | создание; PATCH — name/is_active (name null → 422) |
+| POST | `/content/pipeline/ingest` | content:manage | fetch+dedupe активных rss-источников (fetcher инъекцией) |
+| GET / POST | `/content/items[/{id}]` | content:read / manage | ручные материалы; дубли external_url → 409 |
+| POST | `/content/items/{id}/classify` | content:manage | детерминированная классификация + журнал ai_results |
+| GET / POST | `/content/items/{id}/translations` | content:read / manage | ручные переводы (upsert по языку) |
+| GET | `/media/assets` | content:read | реестр медиа-прав (?content_item_id=) |
+| POST | `/content/items/{id}/media` | content:manage | регистрация медиа (rights_status по умолчанию unknown) |
+| PATCH | `/media/{id}` | content:manage | статус прав (unknown/confirmed/denied) |
+| GET / POST | `/content/channels` | content:read / manage | каналы доставки (telegram RU/EN) |
+| POST | `/content/publications` | content:publish | 3 режима + гейты: auto→approved/blocked; conditional, manual_review→pending; hard-блок (income claims, отсутствие приписки) → blocked |
+| GET | `/content/publications` | content:read | ?status=, пагинация |
+| POST | `/content/publications/{id}/approve` , `/reject` | content:publish | только pending (иначе 404) |
+
+Delivery: bot-поллер доставляет `approved` публикации в Telegram-каналы (published/failed).
