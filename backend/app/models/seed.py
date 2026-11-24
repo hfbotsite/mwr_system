@@ -34,6 +34,7 @@ from app.models.audience import Intent
 from app.models.crm import FunnelStage
 from app.models.geo import Country
 from app.models.identity import Permission, Role, role_permissions
+from app.models.security import ConsentType
 
 ROLES: list[dict[str, str]] = [
     {"code": "owner", "name_en": "Owner", "name_ru": "Владелец"},
@@ -417,6 +418,46 @@ async def seed_intents(session: AsyncSession) -> None:
 
     def _run(sync_session) -> None:
         seed_intents_sync(sync_session)
+
+    await session.run_sync(_run)
+    await session.commit()
+
+
+# Consent types (PRIVACY_AND_CONSENT.md §2, ТЗ §4.15; MVP-006).
+# Insert-if-missing by code; exactly these two exist in the MVP.
+CONSENT_TYPES: list[dict[str, str]] = [
+    {
+        "code": "marketing_messages",
+        "name_en": "Marketing messages",
+        "name_ru": "Маркетинговые сообщения",
+    },
+    {
+        "code": "data_processing",
+        "name_en": "Data processing",
+        "name_ru": "Обработка персональных данных",
+    },
+]
+
+
+def seed_consent_types_sync(bind) -> None:
+    """Insert-if-missing consent types by code (MVP-006). No commit.
+
+    Existing rows are never updated: the codes are the fixed consent
+    vocabulary; renames would be a DECISION_LOG matter.
+    """
+    existing = {code for (code,) in bind.execute(select(ConsentType.code))}
+    missing = [
+        dict(item) for item in CONSENT_TYPES if item["code"] not in existing
+    ]
+    if missing:
+        bind.execute(insert(ConsentType), missing)
+
+
+async def seed_consent_types(session: AsyncSession) -> None:
+    """Async consent types variant for the test suite (commits when done)."""
+
+    def _run(sync_session) -> None:
+        seed_consent_types_sync(sync_session)
 
     await session.run_sync(_run)
     await session.commit()

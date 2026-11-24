@@ -30,8 +30,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base
 from app.models.identity import BIGINT_PK
 
-# Where a user intent came from (``user_intents.source``).
-INTENT_SOURCES = ("bot", "admin", "ai")
+# Where a user intent came from (``user_intents.source``). 'mini_app'
+# arrives with MVP-006: an explicit choice inside the Telegram Mini App is
+# the same self-declaration as a bot menu press (INTENT_DETECTION.md §2).
+INTENT_SOURCES = ("bot", "admin", "ai", "mini_app")
 
 # Review outcome of a proposed AI result (``ai_results.review_status``):
 # NULL = not proposed to the user / not yet reviewed; 'pending' = proposal

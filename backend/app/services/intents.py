@@ -81,7 +81,9 @@ async def set_user_intent(
 
     Re-fixing the same intent UPDATES the existing row in place: source,
     confidence and created_at reflect the latest fixation; the row id
-    never changes. ``source`` must be 'bot' | 'admin' | 'ai'.
+    never changes. ``source`` must be 'bot' | 'admin' | 'ai' | 'mini_app'
+    (MVP-006: an explicit choice inside the Mini App is a self-declaration
+    like a bot menu press).
 
     ``confidence`` is only meaningful for source='ai' (proposal accepted
     as-is); bot/admin fixation is a fact and passes None. A non-None

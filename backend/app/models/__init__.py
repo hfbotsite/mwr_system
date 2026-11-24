@@ -28,6 +28,7 @@ from app.models.registration import (
     MentorAssignment,
     RegistrationVerification,
 )
+from app.models.security import Consent, ConsentType
 
 __all__ = [
     "Base",
@@ -56,4 +57,6 @@ __all__ = [
     "Intent",
     "UserIntent",
     "AiResult",
+    "Consent",
+    "ConsentType",
 ]

@@ -19,7 +19,12 @@ from app.core.config import get_settings
 from app.core.db import get_session
 from app.main import app
 from app.models import Base
-from app.models.seed import seed_countries, seed_crm, seed_intents
+from app.models.seed import (
+    seed_consent_types,
+    seed_countries,
+    seed_crm,
+    seed_intents,
+)
 
 TEST_DATABASE_URL: str = os.environ.get(
     "TEST_DATABASE_URL", "sqlite+aiosqlite:///./test.db"
@@ -103,6 +108,7 @@ async def session(session_factory) -> AsyncIterator[AsyncSession]:
         await seed_crm(db)
         await seed_countries(db)
         await seed_intents(db)
+        await seed_consent_types(db)
         yield db
 
 
@@ -118,6 +124,7 @@ async def client(session_factory) -> AsyncIterator[httpx.AsyncClient]:
         await seed_crm(db)
         await seed_countries(db)
         await seed_intents(db)
+        await seed_consent_types(db)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
