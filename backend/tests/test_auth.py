@@ -215,6 +215,7 @@ async def test_auth_me_returns_roles_and_permissions(
             "links:manage", "countries:read", "countries:manage",
             "notifications:send",
             "content:read", "content:manage", "content:publish",
+            "analytics:read",
         ]
     )
 

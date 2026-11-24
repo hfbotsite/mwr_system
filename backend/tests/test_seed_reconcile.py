@@ -1,4 +1,4 @@
-"""Seed reconcile: role_permissions converges to the declared matrix (v6)."""
+"""Seed reconcile: role_permissions converges to the declared matrix (v7)."""
 
 from sqlalchemy import and_, delete, select
 
@@ -16,6 +16,7 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
         "links:manage", "countries:read", "countries:manage",
         "notifications:send",
         "content:read", "content:manage", "content:publish",
+        "analytics:read",
     },
     "team_manager": {
         "roles:read", "users:read",
@@ -24,6 +25,7 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
         "funnel:read", "funnel:write",
         "registrations:read", "registrations:verify",
         "links:manage", "countries:read", "notifications:send",
+        "analytics:read",
     },
     "partner": {
         "teams:read", "leads:read",
@@ -36,7 +38,7 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
         "registrations:read", "registrations:verify",
         "links:manage",
     },
-    "analyst": {"funnel:read", "teams:read"},
+    "analyst": {"funnel:read", "teams:read", "analytics:read"},
     "viewer": {"roles:read", "teams:read"},
     "content_manager": {"roles:read", "content:read", "content:manage", "content:publish"},
 }
@@ -98,24 +100,24 @@ async def test_seed_is_idempotent(session) -> None:
         for (code,) in (await session.execute(select(Permission.code))).all()
     }
     assert permissions == set(PERMISSIONS)
-    assert len(PERMISSIONS) == 20
+    assert len(PERMISSIONS) == 21
 
 
 async def test_matrix_pair_counts_match_documentation(session) -> None:
-    """Per-role grant counts fixed by ROLES_AND_PERMISSIONS.md (matrix v6,
-    MVP-008): 54 grants across 7 roles."""
+    """Per-role grant counts fixed by ROLES_AND_PERMISSIONS.md (matrix v7,
+    MVP-009): 57 grants across 7 roles."""
     matrix = await _load_matrix(session)
     counts = {code: len(perms) for code, perms in sorted(matrix.items())}
     assert counts == {
-        "analyst": 2,
+        "analyst": 3,
         "content_manager": 4,
-        "owner": 20,
+        "owner": 21,
         "partner": 6,
         "sales_manager": 6,
-        "team_manager": 14,
+        "team_manager": 15,
         "viewer": 2,
     }
-    assert sum(counts.values()) == 54
+    assert sum(counts.values()) == 57
 
 
 async def test_funnel_stages_seeded_10_plus_9(session) -> None:
