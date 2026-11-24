@@ -20,13 +20,39 @@ from app.bot.handlers import router as bot_router
 from app.bot.services import process_pending_notifications
 from app.core.config import get_settings
 from app.core.db import get_session_factory
-from app.services.content import process_pending_publications
+from app.services.content import (
+    default_rss_fetcher,
+    process_pending_publications,
+    process_scheduled_ingestion,
+)
 
 logger = logging.getLogger("tgi.bot")
 
 OUTBOX_POLL_INTERVAL_SECONDS = 5.0
 OUTBOX_BATCH_SIZE = 20
 PUBLICATION_POLL_INTERVAL_SECONDS = 15.0
+
+
+async def run_ingestion_scheduler(session_factory) -> None:
+    """Loop: scheduled RSS ingestion every ``ingest_interval_seconds`` (MVP-011).
+
+    Interval 0 (default) → the scheduler never runs a cycle; ingestion stays
+    manual via POST /content/pipeline/ingest (CONTENT_SCHEDULER.md)."""
+    settings = get_settings()
+    interval = float(settings.ingest_interval_seconds)
+    if interval <= 0:
+        logger.info("Ingestion scheduler disabled (ingest_interval_seconds=0)")
+        return
+    logger.info("Ingestion scheduler started (interval=%.1fs)", interval)
+    while True:
+        try:
+            outcome = await process_scheduled_ingestion(
+                session_factory, default_rss_fetcher
+            )
+            logger.info("Scheduled ingestion: %s", outcome)
+        except Exception:  # noqa: BLE001 — the scheduler must survive DB hiccups
+            logger.exception("Ingestion scheduler cycle failed")
+        await asyncio.sleep(interval)
 
 
 async def run_publication_poller(bot: Bot, interval: float = PUBLICATION_POLL_INTERVAL_SECONDS) -> None:
@@ -89,6 +115,7 @@ async def main() -> int:
 
     outbox_task = asyncio.create_task(run_outbox_poller(bot))
     publication_task = asyncio.create_task(run_publication_poller(bot))
+    ingestion_task = asyncio.create_task(run_ingestion_scheduler(session_factory))
     logger.info("Router bot started (long polling)")
     try:
         await dispatcher.start_polling(bot)
@@ -101,6 +128,11 @@ async def main() -> int:
         publication_task.cancel()
         try:
             await publication_task
+        except asyncio.CancelledError:
+            pass
+        ingestion_task.cancel()
+        try:
+            await ingestion_task
         except asyncio.CancelledError:
             pass
         await bot.session.close()

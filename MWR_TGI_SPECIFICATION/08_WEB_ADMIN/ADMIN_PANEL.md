@@ -8,7 +8,7 @@
 | № | Раздел | Статус | Примечание |
 |---|---|---|---|
 | 1 | Dashboard | **Implemented (MVP-007)** | GET /admin/stats; см. DASHBOARD.md |
-| 2 | Audience | Reserved | список/сегментация аудитории — с User Events/аналитикой (MVP-008+) |
+| 2 | Audience | **Implemented (MVP-011)** | сегментация: страны/языки/намерения/статусы регистрации/достижение стадий (агрегаты, analytics:read) |
 | 3 | Leads CRM | **Implemented (MVP-007)** | список лидов (Personal/Central), создание, назначение ответственного |
 | 4 | Customers | **Implemented (MVP-007, частично)** | карточка пользователя через Users → full (профиль, воронка, верификация, согласия); отдельный список «только клиенты» — с воронкой стадий (MVP-008+) |
 | 5 | Partners | Reserved | отдельный partners-реестр с onboarding-шагами (MVP-008+) |
@@ -17,13 +17,13 @@
 | 8 | Partner Funnel | **Implemented (MVP-007)** | история стадий + добавление (append-only) |
 | 9 | Geo Analytics | Reserved | MapLibre-геоаналитика (MVP-008+) |
 | 10 | Traffic Sources | **Implemented (MVP-007, частично)** | Share Links (создание/список/отзыв, D-015); реестр источников/касаний — расширяется с кампаниями |
-| 11 | Campaigns | **Implemented (MVP-010, частично)** | расходы кампаний (append-only, по валютам D-013) и Performance Feedback по ссылкам; креативы/API рекламных платформ — по доступности |
+| 11 | Campaigns | **Implemented (MVP-008/010/011)** | группировка по кампаниям, креативы/группы ссылок, расходы (D-013), Performance Feedback; API рекламных платформ — по доступности |
 | 12 | Content Intelligence | **Implemented (MVP-008, ядро)** | источники (пустой реестр, D-009), ingestion, материалы+классификация, публикации (3 режима+гейты); Media Library и Performance Feedback — минимально/отложено |
 | 13 | Content Studio | **Implemented (MVP-008, частично)** | ручная композиция материалов + переводы RU/EN; полноценный редактор — MVP-009+ |
 | 14 | Scheduler | Reserved | планирование публикаций (MVP-008+) |
 | 15 | Translations | Reserved | переводы RU/EN (MVP-008+) |
-| 16 | Compliance | Reserved | гейты/реестр прав (MVP-008+) |
-| 17 | AI Analytics | Reserved | ai_results-аналитика и AI-отчёты (MVP-008+) |
+| 16 | Compliance | **Implemented (MVP-011)** | медиа-права, заблокированные публикации с причинами, AI-журнал (агрегат) |
+| 17 | AI Analytics | **Implemented (MVP-011)** | агрегат по задачам/моделям/review (analytics:read); детальный журнал — owner-only (input_text = ПД) |
 | 18 | Reports | Reserved | отчёты: факты/расчёты/AI-гипотезы (MVP-008+) |
 | 19 | Users & Roles | **Implemented (MVP-007)** | список/поиск/пагинация, карточка, назначение/снятие ролей (owner, roles:assign) |
 | 20 | Settings | **Implemented (MVP-007, частично)** | Countries-справочник (статусы D-004); остальные настройки — по мере модулей |

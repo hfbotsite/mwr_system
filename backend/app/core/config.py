@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Telegram Mini App (MVP-006): initData auth_date older than this many
     # seconds is rejected as stale (replay protection).
     miniapp_initdata_ttl_seconds: int = 86400
+    # Scheduled ingestion (MVP-011): seconds between automatic RSS ingestion
+    # cycles in the bot process; 0 disables the scheduler (manual ingest only).
+    ingest_interval_seconds: int = 0
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
