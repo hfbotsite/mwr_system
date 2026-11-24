@@ -1,8 +1,8 @@
 # INTENT_DETECTION.md
 
-> **Статус:** **Approved** (MVP-005 — реализовано, покрыто тестами)
+> **Статус:** **Approved** (MVP-005 — реализовано, покрыто тестами; MVP-006 — добавлен источник `mini_app`)
 > **Источник:** ТЗ §4.4 (определение намерений), §4.12 (AI-запреты и журналирование), §4.2 (схема намерений) · BUSINESS_REQUIREMENTS §1
-> **Реализация:** `backend/app/models/audience.py` (`intents`, `user_intents`, `ai_results`), `backend/app/services/intent_engine.py`, `backend/app/services/intents.py`, `backend/app/bot/{services,handlers,texts}.py`, API `GET /api/v1/intents`, `GET /api/v1/users/{id}/intents`, миграция `0009_intents`
+> **Реализация:** `backend/app/models/audience.py` (`intents`, `user_intents`, `ai_results`), `backend/app/services/intent_engine.py`, `backend/app/services/intents.py`, `backend/app/bot/{services,handlers,texts}.py`, `backend/app/api/v1/miniapp.py` (self-service `POST /me/intents`), API `GET /api/v1/intents`, `GET /api/v1/users/{id}/intents`, миграция `0009_intents`
 > **Связанные:** AI_ARCHITECTURE.md, INTENT_ENGINE.md, AI_GUARDRAILS.md, ROUTER_BOT_SPEC.md (секция free-text), BUSINESS_REQUIREMENTS §1, DECISION_LOG (D-010, D-008)
 
 ## 1. Пять намерений (справочник `intents`)
@@ -22,7 +22,8 @@
 | Источник | Как работает | user_intents.source |
 |---|---|---|
 | **Self-declaration** (наблюдаемое событие бота) | Пользователь сам нажимает кнопку меню («Путешествия» / «Членство» / «Доход» / «Консультация») или подтверждает предложение: «Похоже, вас интересует X. Верно?» → «Да» / выбор из списка. Запись происходит **только по явному выбору/подтверждению пользователя** | `bot` |
-| **Ручная отметка менеджера** | Через Web Admin (появится в MVP-007; в MVP-005 записи через API людьми не предусмотрены) | `admin` |
+| **Self-declaration в Mini App** (MVP-006) | Пользователь выбирает намерение (снятие отложено) в разделе «My Interests» (`POST /me/intents`, principal-based self-service — только от своего имени). Тот же принцип явного выбора, отдельный источник для аналитики канала | `mini_app` |
+| **Ручная отметка менеджера** | Через Web Admin (появится в MVP-007; записи через API людьми не предусмотрены) | `admin` |
 | **AI-предложение** | Keyword-базлайн IntentEngine по свободному тексту (INTENT_ENGINE.md). Предложение **никогда не фиксируется само** — только после подтверждения или исправления пользователем; фиксация после подтверждения маркируется `source='bot'`, т.к. решение принял человек | (фиксация через `bot`) |
 
 ## 3. Хранение: текущее состояние, не история

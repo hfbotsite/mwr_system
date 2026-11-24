@@ -31,6 +31,15 @@ requirement explicitly —
 * ``GET /users/{id}/notifications``      require_permission("notifications:send") + scope
 * ``GET /intents``                       any authorized principal (reference)
 * ``GET /users/{id}/intents``            require_permission("funnel:read") + scope
+* ``POST /miniapp/auth``                 public (Telegram initData, verified server-side)
+* ``/me/*`` (MVP-006)                    principal-based self-service, NO permissions:
+                                         GET /me/profile|/me/intents|/me/registration|
+                                         /me/consents|/me/countries,
+                                         PATCH /me, POST /me/intents|/me/consultations|
+                                         /me/consents — user principal acts on THEMSELVES
+                                         (foreign user_id → 403); service principal MUST
+                                         pass explicit user_id (else 422)
+* ``GET /users/{id}/consents``           require_permission("funnel:read") + scope
 
 Row-level scoping lives in app.services.access (MVP-002); share-link
 scoping is implemented in app.api.v1.links (MVP-004).
@@ -45,6 +54,7 @@ from app.api.v1 import (
     intents,
     leads,
     links,
+    miniapp,
     notifications,
     registrations,
     roles,
@@ -64,3 +74,4 @@ router.include_router(countries.router)
 router.include_router(links.router)
 router.include_router(notifications.router)
 router.include_router(intents.router)
+router.include_router(miniapp.router)
