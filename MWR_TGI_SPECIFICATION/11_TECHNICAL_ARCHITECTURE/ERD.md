@@ -39,7 +39,7 @@ erDiagram
 
 ## 2. Таблицы по областям (ТЗ §5.3)
 
-Все PK — `id Integer` (BigInteger на PostgreSQL), таймстампы `DateTime(timezone=True)` c `CURRENT_TIMESTAMP`. Миграции: 0001 identity → 0002 seed → 0003 auth → 0004 crm → 0005 registration → 0006 mentor unique → 0007 geo/marketing/operations → 0008 touch index → 0009 intents → 0010 consents → 0011 roles:assign → 0012 content.
+Все PK — `id Integer` (BigInteger на PostgreSQL), таймстампы `DateTime(timezone=True)` c `CURRENT_TIMESTAMP`. Миграции: 0001 identity → 0002 seed → 0003 auth → 0004 crm → 0005 registration → 0006 mentor unique → 0007 geo/marketing/operations → 0008 touch index → 0009 intents → 0010 consents → 0011 roles:assign → 0012 content → 0013 analytics → 0014 campaign_expenses.
 
 | Область | Таблица | Ключевые поля | Уникальность / индексы |
 |---|---|---|---|
@@ -92,6 +92,7 @@ erDiagram
 | `media_assets` | content_item_id, file_key, rights_status(unknown/confirmed/denied), rights_note | `ix_media_assets_item` |
 | `content_translations` | content_item_id RESTRICT, language, title, body_text, status(draft/ready) | `uq_content_translations_item_lang` |
 | `publishing_channels` | code, kind(telegram), chat_id, language, is_active | `uq_publishing_channels_code` |
+| `campaign_expenses` (MVP-010) | share_link_id RESTRICT, amount Numeric(12,2), currency ISO-3, expense_date, note; append-only (без PATCH/DELETE) | `ix_campaign_exp_link`, `ix_campaign_exp_date` |
 | `content_publications` | content_item_id RESTRICT, translation_id, channel_id RESTRICT, mode(auto/conditional/manual_review), status(pending/approved/published/blocked/failed/rejected), blocked_reason, published_message_id | ix item/status |
 
 Комплаенс-гейты публикации (PUBLICATION_GATES.md): income-claims → только Manual Review; отсутствие приписки → только Manual Review; медиа без подтверждённых прав → блок Auto. Delivery — bot-поллер (`process_pending_publications`, skip_locked). Регистр источников изначально ПУСТ (D-009).

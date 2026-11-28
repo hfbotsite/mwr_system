@@ -105,3 +105,28 @@
 | POST | `/content/publications/{id}/approve` , `/reject` | content:publish | только pending (иначе 404) |
 
 Delivery: bot-поллер доставляет `approved` публикации в Telegram-каналы (published/failed).
+
+## 10. Analytics + AI журнал (MVP-009/011; permission: analytics:read, кроме /ai/results — owner)
+
+| Метод | Путь | Permission | Примечания |
+|---|---|---|---|
+| GET | `/analytics/overview` | analytics:read | пользователи/лиды/верификации/публикации/ссылки; owner global, TM team |
+| GET | `/analytics/funnel/{customer\|partner}` | analytics:read | cumulative reach + current_stage distribution (TM-скоуп) |
+| GET | `/analytics/campaigns` | analytics:read | Performance Feedback по ссылкам: touches/leads/registered + cost_by_currency/cpc/cpl (D-013 interim — по валютам без пересчёта); TM — только ссылки своих команд |
+| GET | `/analytics/team` | analytics:read | метрики на партнёра (assigned_leads/consultations/registered); Active Partner — null (D-011) |
+| GET | `/analytics/retention` | analytics:read | верификации по статусам + churn_by_reason |
+| GET | `/analytics/audience` | analytics:read | сегментация: страны/языки/намерения/статусы/funnel reach |
+
+## 11. AI журнал (MVP-005/011)
+
+| Метод | Путь | Permission | Примечания |
+|---|---|---|---|
+| GET | `/ai/stats` | analytics:read | агрегат (задачи/модели/review) — БЕЗ input_text (PII) |
+| GET | `/ai/results` | users:read + owner role | детальный журнал С input_text — owner-only (ACCESS_CONTROL §4) |
+
+## 12. Content expenses (MVP-010)
+
+| Метод | Путь | Permission | Примечания |
+|---|---|---|---|
+| GET | `/content/expenses` | content:read | ?share_link_id=; append-only факты |
+| POST | `/content/expenses` | content:manage | share_link обязателен (404), amount > 0 (422) |

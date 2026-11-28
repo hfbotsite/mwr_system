@@ -11,4 +11,4 @@
 
 ## 2. Отложено
 
-- Retries failed (сейчас терминально; повтор — новый запрос), батч-шаблоны, push-кампании, preferences per user.
+- Retry failed — реализовано (MVP-012): `POST /notifications/{id}/retry` (failed → pending, бот доставляет повторно; скоуп ensure_user_access). Батч-шаблоны, push-кампании, preferences per user — отложено.

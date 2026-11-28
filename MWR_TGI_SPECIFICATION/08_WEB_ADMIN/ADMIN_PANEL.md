@@ -24,7 +24,7 @@
 | 15 | Translations | Reserved | переводы RU/EN (MVP-008+) |
 | 16 | Compliance | **Implemented (MVP-011)** | медиа-права, заблокированные публикации с причинами, AI-журнал (агрегат) |
 | 17 | AI Analytics | **Implemented (MVP-011)** | агрегат по задачам/моделям/review (analytics:read); детальный журнал — owner-only (input_text = ПД) |
-| 18 | Reports | Reserved | отчёты: факты/расчёты/AI-гипотезы (MVP-008+) |
+| 18 | Reports | **Implemented (MVP-009)** | Overview/Funnels/Campaigns/Team/Retention — facts-only JSON-отчёты (REPORTING.md); экспорт CSV/PDF — отложено |
 | 19 | Users & Roles | **Implemented (MVP-007)** | список/поиск/пагинация, карточка, назначение/снятие ролей (owner, roles:assign) |
 | 20 | Settings | **Implemented (MVP-007, частично)** | Countries-справочник (статусы D-004); остальные настройки — по мере модулей |
 
