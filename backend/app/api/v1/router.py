@@ -65,6 +65,7 @@ from app.api.v1 import (
     intents,
     leads,
     links,
+    media_upload,
     miniapp,
     notifications,
     registrations,
@@ -88,4 +89,5 @@ router.include_router(intents.router)
 router.include_router(miniapp.router)
 router.include_router(admin.router)
 router.include_router(content.router)
+router.include_router(media_upload.router)
 router.include_router(analytics.router)

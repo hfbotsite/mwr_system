@@ -229,6 +229,10 @@ async def test_delivery_loop_publishes_and_fails(session, session_factory) -> No
             assert chat_id == "@deliver"
             return FakeMessage()
 
+        async def send_photo(self, chat_id, photo, caption=None):
+            assert chat_id == "@deliver"
+            return FakeMessage()
+
     class BadBot:
         async def send_message(self, chat_id, text):
             raise RuntimeError("telegram down")

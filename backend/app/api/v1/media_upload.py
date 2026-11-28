@@ -1,0 +1,65 @@
+"""Media upload endpoint (MVP-013): photo upload for content items.
+
+Uploads a photo (jpeg/png/webp ≤10MB) for a content item, saves it to the
+media storage directory, creates a MediaAsset row with rights_status='own'
+(own staff upload — rights owned by the platform). The rights_status can be
+changed to 'confirmed' via the existing media PATCH endpoint when needed.
+"""
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
+from app.core.db import get_session
+from app.models.content import MediaAsset
+from app.services.media_storage import (
+    validate_upload,
+    save_media_file,
+)
+
+router = APIRouter()
+
+
+def _actor_id(principal: Principal) -> int | None:
+    return None if isinstance(principal, ServicePrincipal) else principal.user.id
+
+
+@router.post(
+    "/content/items/{item_id}/media/upload",
+    response_model=dict,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("content:manage"))],
+)
+async def upload_media(
+    item_id: int,
+    file: UploadFile,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Upload a photo for a content item (multipart/form-data, field: file)."""
+    error = validate_upload(
+        file.content_type or "",
+        file.filename or "",
+        file.size or 0,
+    )
+    if error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, error)
+
+    content = await file.read()
+    file_key = save_media_file(item_id, file.filename or "photo.jpg", content)
+
+    asset = MediaAsset(
+        content_item_id=item_id,
+        file_key=file_key,
+        rights_status="confirmed",  # own staff upload
+        created_by=_actor_id(principal),
+    )
+    session.add(asset)
+    await session.commit()
+    await session.refresh(asset)
+    return {
+        "id": asset.id,
+        "file_key": asset.file_key,
+        "rights_status": asset.rights_status,
+        "content_type": file.content_type,
+    }

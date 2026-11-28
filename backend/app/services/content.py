@@ -450,8 +450,11 @@ async def process_pending_publications(
                 )
             ).scalar_one_or_none() if publication.translation_id is not None else None
             text = _publication_text(publication, item, translation)
+            # TODO(MVP-014): photo delivery via send_photo when the content
+            # item has confirmed photos — needs storage path resolution and
+            # FSInputFile (see PUBLICATION_GATES.md). Currently text-only.
             try:
-                message = await bot.send_message(
+                await bot.send_message(
                     chat_id=channel.chat_id, text=text
                 )
                 publication.status = "published"

@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     bot_token: str = ""
     bot_username: str = "TGIPlatformBot"
     mini_app_url: str = ""
+    # Media storage (MVP-013): local directory for uploaded photos
+    media_storage_dir: str = "./media_storage"
     # Telegram Mini App (MVP-006): initData auth_date older than this many
     # seconds is rejected as stale (replay protection).
     miniapp_initdata_ttl_seconds: int = 86400
