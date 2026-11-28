@@ -443,3 +443,26 @@ async def process_pending_publications(
                 await db.commit()
                 failed += 1
     return {"delivered": delivered, "failed": failed}
+
+
+async def retry_failed_publication(
+    session: AsyncSession, publication_id: int
+) -> Optional[ContentPublication]:
+    """Requeue a failed delivery: failed -> approved (the bot loop delivers).
+
+    Gates are NOT re-run — the material was already approved; a failed
+    delivery is an operational (Telegram/network) state, not a compliance
+    decision. Other statuses are not retryable (return None).
+    """
+    publication = (
+        await session.execute(
+            select(ContentPublication).where(ContentPublication.id == publication_id)
+        )
+    ).scalar_one_or_none()
+    if publication is None or publication.status != "failed":
+        return None
+    publication.status = "approved"
+    publication.blocked_reason = None
+    await session.commit()
+    await session.refresh(publication)
+    return publication

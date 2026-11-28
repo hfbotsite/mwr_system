@@ -82,9 +82,11 @@ PERMISSIONS: list[str] = [
     "content:read",
     "content:manage",
     "content:publish",
+    # MVP-009 (Analytics)
+    "analytics:read",
 ]
 
-# RBAC matrix v6 (MVP-008). Scoping (which rows of a resource a role may
+# RBAC matrix v7 (MVP-009). Scoping (which rows of a resource a role may
 # touch) is enforced in the endpoints via app.services.access — this table
 # only decides whether a role holds a permission at all.
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -109,6 +111,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "content:read",
         "content:manage",
         "content:publish",
+        "analytics:read",
     },
     "team_manager": {
         "roles:read",
@@ -125,6 +128,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "links:manage",
         "countries:read",
         "notifications:send",
+        "analytics:read",
     },
     "partner": {
         "teams:read",
@@ -142,7 +146,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "registrations:verify",
         "links:manage",
     },
-    "analyst": {"funnel:read", "teams:read"},
+    "analyst": {"funnel:read", "teams:read", "analytics:read"},
     "viewer": {"roles:read", "teams:read"},
     "content_manager": {
         "roles:read",

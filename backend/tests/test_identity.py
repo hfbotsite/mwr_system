@@ -33,7 +33,7 @@ async def test_seed_exactly_seven_system_roles(session) -> None:
 
 
 async def test_seed_permission_matrix(session) -> None:
-    """RBAC matrix v6 (MVP-008, ROLES_AND_PERMISSIONS.md): 20 permissions."""
+    """RBAC matrix v7 (MVP-009, ROLES_AND_PERMISSIONS.md): 21 permissions."""
     roles = {r.code: r for r in (await session.execute(select(Role))).scalars()}
     expected = {
         "owner": {
@@ -45,6 +45,7 @@ async def test_seed_permission_matrix(session) -> None:
             "links:manage", "countries:read", "countries:manage",
             "notifications:send",
             "content:read", "content:manage", "content:publish",
+            "analytics:read",
         },
         "team_manager": {
             "roles:read", "users:read",
@@ -53,6 +54,7 @@ async def test_seed_permission_matrix(session) -> None:
             "funnel:read", "funnel:write",
             "registrations:read", "registrations:verify",
             "links:manage", "countries:read", "notifications:send",
+            "analytics:read",
         },
         "partner": {
             "teams:read", "leads:read",
@@ -65,7 +67,7 @@ async def test_seed_permission_matrix(session) -> None:
             "registrations:read", "registrations:verify",
             "links:manage",
         },
-        "analyst": {"funnel:read", "teams:read"},
+        "analyst": {"funnel:read", "teams:read", "analytics:read"},
         "viewer": {"roles:read", "teams:read"},
         "content_manager": {"roles:read", "content:read", "content:manage", "content:publish"},
     }
@@ -84,6 +86,7 @@ async def test_seed_permission_matrix(session) -> None:
         "links:manage", "countries:read", "countries:manage",
         "notifications:send",
         "content:read", "content:manage", "content:publish",
+        "analytics:read",
     }
 
 

@@ -1,0 +1,317 @@
+"""Analytics endpoints tests (MVP-009, ТЗ §4.14 + Performance Feedback).
+
+Scoping: analytics:read — owner / team_manager / analyst (RBAC v7);
+partner → 403. Metrics computed from existing tables."""
+
+import httpx
+from sqlalchemy import select
+
+from app.models.content import ContentItem, ContentPublication
+from app.models.registration import RegistrationVerification
+from conftest import PROTECTED, bearer, make_user
+
+
+CLEAN_TEXT = (
+    "Красивые направления и отели. Материал подготовлен независимым дистрибьютором."
+)
+
+
+async def setup_world(client: httpx.AsyncClient) -> dict:
+    """owner + TM + partner (in team) + outsider partner; team; leads;
+    share link + touches; verification; publication."""
+    owner = await make_user(client, "owner-an@example.com", role_codes=["owner"])
+    tm = await make_user(client, "tm-an@example.com", role_codes=["team_manager"])
+    partner = await make_user(client, "p-an@example.com", role_codes=["partner"])
+    outsider = await make_user(client, "out-an@example.com", role_codes=["partner"])
+    analyst = await make_user(client, "a-an@example.com", role_codes=["analyst"])
+
+    team = await client.post(
+        "/api/v1/teams", json={"name": "Analytics Team"}, headers=bearer(owner["token"])
+    )
+    team_id = team.json()["id"]
+    await client.post(
+        f"/api/v1/teams/{team_id}/members",
+        json={"user_id": tm["id"], "team_role": "manager"},
+        headers=bearer(owner["token"]),
+    )
+    await client.post(
+        f"/api/v1/teams/{team_id}/members",
+        json={"user_id": partner["id"], "team_role": "partner"},
+        headers=bearer(owner["token"]),
+    )
+
+    lead = await client.post(
+        "/api/v1/leads",
+        json={"type": "personal", "assigned_user_id": partner["id"]},
+        headers=PROTECTED,
+    )
+    lead_id = lead.json()["id"]
+    # Attach the lead to the in-team partner's "user" — for funnel history we
+    # need a user whose lead is assigned to the partner: use the partner
+    # themselves via a consultation-free path; instead create a real user:
+    end_user = await client.post(
+        "/api/v1/users",
+        json={"email": "enduser-an@example.com", "display_name": "End User"},
+        headers=PROTECTED,
+    )
+    end_user_id = end_user.json()["id"]
+    # The end user's lead: Personal, assigned to the in-team partner — this
+    # is the attribution chain used by the team metrics (ТЗ §4.13).
+    personal_lead = await client.post(
+        "/api/v1/leads",
+        json={
+            "type": "personal",
+            "user_id": end_user_id,
+            "assigned_user_id": partner["id"],
+        },
+        headers=PROTECTED,
+    )
+    assert personal_lead.status_code == 201
+    # Unassigned central lead — the global pool size metric (ТЗ §4.8).
+    central_pool = await client.post(
+        "/api/v1/leads", json={"type": "central"}, headers=PROTECTED
+    )
+    assert central_pool.status_code == 201
+
+    # Funnel history for the end user: link the lead to the end user via the
+    # lead's user_id — set through a direct DB-free path is not available,
+    # so record the funnel stages for the end user with funnel:write (owner).
+    for stage in ("visitor", "subscriber", "membership_interested"):
+        await client.post(
+            f"/api/v1/users/{end_user_id}/funnel/customer/stages",
+            json={"stage_code": stage},
+            headers=bearer(owner["token"]),
+        )
+    # Verification facts for the end user (owner verifies).
+    await client.post(
+        f"/api/v1/users/{end_user_id}/registration/status",
+        json={"status": "registration_confirmed", "note": "analytics smoke"},
+        headers=bearer(owner["token"]),
+    )
+    await client.post(
+        f"/api/v1/users/{end_user_id}/consultations",
+        json={"summary": "analytics smoke"},
+        headers=bearer(owner["token"]),
+    )
+    # Share link + touches (service key creates link; touches via bot service
+    # are covered by bot tests — here we use the link stats endpoint with a
+    # manually registered touch is not exposed; campaign analytics asserts
+    # link presence and zero-touch defaults).
+    link = await client.post(
+        "/api/v1/links",
+        json={"source": "instagram", "referrer_type": "system", "campaign": "an-smoke"},
+        headers=bearer(owner["token"]),
+    )
+    assert link.status_code == 201
+
+    return {
+        "owner": owner,
+        "tm": tm,
+        "partner": partner,
+        "analyst": analyst,
+        "outsider": outsider,
+        "team_id": team_id,
+        "lead_id": lead_id,
+        "end_user_id": end_user_id,
+    }
+
+
+async def test_analytics_requires_auth(client: httpx.AsyncClient) -> None:
+    assert (await client.get("/api/v1/analytics/overview")).status_code == 401
+    assert (
+        await client.get("/api/v1/analytics/funnel/customer")
+    ).status_code == 401
+    assert (await client.get("/api/v1/analytics/campaigns")).status_code == 401
+
+
+async def test_overview_owner_global(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/overview", headers=bearer(world["owner"]["token"])
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["users_total"] >= 5
+    assert data["users_new_7d"] >= 5
+    assert data["leads_personal"] >= 1
+    assert data["leads_central"] >= 1
+    assert data["leads_central_unassigned"] >= 0
+    assert data["registrations_confirmed"] >= 1
+    assert data["consultations_total"] >= 1
+    assert data["share_links_active"] >= 1
+
+
+async def test_overview_tm_scoped(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/overview", headers=bearer(world["tm"]["token"])
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    # TM sees only team users: owner, tm, partner (3), NOT outsider/analyst.
+    assert data["users_total"] == 3
+    assert data["leads_personal"] >= 1
+
+
+async def test_overview_analyst_aggregated(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/overview", headers=bearer(world["analyst"]["token"])
+    )
+    assert resp.status_code == 200
+    assert resp.json()["users_total"] >= 5
+
+
+async def test_overview_partner_403(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/overview", headers=bearer(world["partner"]["token"])
+    )
+    assert resp.status_code == 403
+    assert "analytics:read" in resp.json()["detail"]
+
+
+async def test_funnel_analytics_distribution(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/funnel/customer", headers=bearer(world["owner"]["token"])
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["funnel_type"] == "customer"
+    assert len(data["stages"]) == 10
+    assert [s["position"] for s in data["stages"]] == list(range(1, 11))
+    reach = {s["code"]: s["users_reached"] for s in data["stages"]}
+    assert reach["visitor"] >= 1
+    assert reach["subscriber"] >= 1
+    assert reach["membership_interested"] >= 1
+    assert reach["retained_customer"] == 0
+    assert data["users_in_funnel"] >= 1
+    # Unknown funnel type → 404
+    assert (
+        await client.get(
+            "/api/v1/analytics/funnel/unknown", headers=bearer(world["owner"]["token"])
+        )
+    ).status_code == 404
+
+
+async def test_campaign_analytics_feedback(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/campaigns", headers=bearer(world["owner"]["token"])
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["links"], "at least one share link"
+    first = data["links"][0]
+    assert first["touches"] == 0  # no touches in this flow (bot tests cover them)
+    assert first["cost"] is None and first["cpc"] is None
+    assert "expenses" in data["note"]
+
+
+async def test_team_analytics_metrics(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/team", headers=bearer(world["owner"]["token"])
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["partners_count"] >= 2
+    our = next(
+        p for p in data["partners"] if p["user_id"] == world["partner"]["id"]
+    )
+    assert our["assigned_leads"] >= 1
+    assert our["consultations"] >= 1
+    assert our["registered_users"] >= 1
+    assert our["active_partners_metric"] is None  # D-011 open
+    # team_manager sees only his team's partners
+    resp_tm = await client.get(
+        "/api/v1/analytics/team", headers=bearer(world["tm"]["token"])
+    )
+    assert resp_tm.status_code == 200
+    tm_data = resp_tm.json()
+    assert tm_data["partners_count"] >= 1
+    assert all(p["user_id"] != world["outsider"]["id"] for p in tm_data["partners"])
+
+
+async def test_retention_analytics(client: httpx.AsyncClient) -> None:
+    world = await setup_world(client)
+    resp = await client.get(
+        "/api/v1/analytics/retention", headers=bearer(world["owner"]["token"])
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["verifications_by_status"].get("registration_confirmed", 0) >= 1
+    assert data["retained_customers_reached"] == 0
+
+
+async def test_analytics_service_key(client: httpx.AsyncClient) -> None:
+    await setup_world(client)
+    resp = await client.get("/api/v1/analytics/overview", headers=PROTECTED)
+    assert resp.status_code == 200
+    assert resp.json()["users_total"] >= 1
+
+
+async def test_retry_failed_publication(client: httpx.AsyncClient) -> None:
+    owner = await make_user(client, "owner-retry@example.com", role_codes=["owner"])
+    cm = await make_user(client, "cm-retry@example.com", role_codes=["content_manager"])
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_retry", "chat_id": "@retry"},
+        headers=bearer(owner["token"]),
+    )
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Retry", "body_text": CLEAN_TEXT},
+        headers=bearer(cm["token"]),
+    )
+    pub = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item.json()["id"], "channel_id": channel.json()["id"],
+              "mode": "auto"},
+        headers=bearer(cm["token"]),
+    )
+    assert pub.json()["status"] == "approved"
+    # Emulate a failed delivery directly via the service layer is covered by
+    # pipeline tests; here the retry endpoint is validated for wrong status:
+    missing = await client.post(
+        f"/api/v1/content/publications/{pub.json()['id']}/retry",
+        headers=bearer(owner["token"]),
+    )
+    assert missing.status_code == 404  # approved is not retryable
+    nonexistent = await client.post(
+        "/api/v1/content/publications/999999/retry", headers=bearer(owner["token"])
+    )
+    assert nonexistent.status_code == 404
+
+
+
+async def test_retry_service_requeues_failed(session) -> None:
+    from app.models.content import ContentItem, ContentPublication, PublishingChannel
+    from app.services.content import (
+        request_publication,
+        retry_failed_publication,
+    )
+
+    channel = PublishingChannel(code="telegram_rt", chat_id="@rt")
+    session.add(channel)
+    item = ContentItem(title="Retry item", body_text=CLEAN_TEXT)
+    session.add(item)
+    await session.commit()
+    await session.refresh(item)
+    await session.refresh(channel)
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None
+    )
+    assert publication.status == "approved"
+    # Emulate a failed delivery (bot loop does this on Telegram errors).
+    publication.status = "failed"
+    publication.blocked_reason = "telegram down"
+    await session.commit()
+
+    retried = await retry_failed_publication(session, publication.id)
+    assert retried is not None
+    assert retried.status == "approved"
+    assert retried.blocked_reason is None
+    # Non-failed publication is not retryable.
+    assert await retry_failed_publication(session, publication.id) is None
