@@ -41,6 +41,11 @@ services:
       # not as localhost (values from .env are host-oriented overrides).
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tgi}:${POSTGRES_PASSWORD:-tgi}@db:5432/${POSTGRES_DB:-tgi}
       REDIS_URL: redis://redis:6379/0
+      # Photo uploads (MVP-013): the API writes uploaded files, the bot
+      # reads them for send_photo delivery — same named volume, same path.
+      MEDIA_STORAGE_DIR: /app/media_storage
+    volumes:
+      - tgi_media:/app/media_storage
     ports:
       # Host port 8000 is occupied by another local project; TGI API is
       # exposed on 8001 (container still listens on 8000).
@@ -68,6 +73,9 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tgi}:${POSTGRES_PASSWORD:-tgi}@db:5432/${POSTGRES_DB:-tgi}
+      MEDIA_STORAGE_DIR: /app/media_storage
+    volumes:
+      - tgi_media:/app/media_storage
     command: python -m app.bot
 
   # pytest against PostgreSQL, out of the box: docker compose run --rm api-test
@@ -88,3 +96,4 @@ services:
 
 volumes:
   tgi_pgdata:
+  tgi_media:

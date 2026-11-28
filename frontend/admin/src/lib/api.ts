@@ -44,7 +44,9 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (options.body) headers.set("Content-Type", "application/json");
+  if (options.body && !(options.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
   const resp = await fetch(`${API_BASE}${path}`, { ...options, headers });
   if (resp.status === 401 && typeof window !== "undefined" && token) {
     clearAuth();

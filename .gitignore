@@ -33,3 +33,7 @@ build/
 # Python build artifacts
 *.egg-info/
 *.db-journal
+
+# Uploaded post photos (MVP-013 local media storage) and build artifacts
+backend/media_storage/
+*.tsbuildinfo

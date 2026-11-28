@@ -288,3 +288,68 @@ async def test_content_requires_auth(client: httpx.AsyncClient) -> None:
     assert (
         await client.get("/api/v1/content/publications")
     ).status_code == 401
+
+
+async def test_media_upload_validation_happy_path_and_permissions(
+    client: httpx.AsyncClient, monkeypatch, tmp_path
+) -> None:
+    """POST /content/items/{id}/media/upload (MVP-013): content-type /
+    extension / permission checks; happy path stores the file and creates a
+    confirmed-rights MediaAsset."""
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    cm = await make_content_manager(client, "cm-mu@example.com")
+    partner = await make_user(client, "p-mu@example.com", role_codes=["partner"])
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Пост с фото", "body_text": "Материал независимого дистрибьютора",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    assert item.status_code == 201
+    item_id = item.json()["id"]
+
+    # Partner has no content:manage → 403.
+    denied = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("post.jpg", b"x", "image/jpeg")},
+        headers=bearer(partner["token"]),
+    )
+    assert denied.status_code == 403
+
+    # Unsupported content type / extension → 422.
+    bad_type = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("post.gif", b"GIF8", "image/gif")},
+        headers=bearer(cm["token"]),
+    )
+    assert bad_type.status_code == 422
+    bad_ext = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("post.exe", b"MZ", "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert bad_ext.status_code == 422
+
+    # Happy path: stored on disk, MediaAsset created with confirmed rights.
+    ok = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("post.jpg", b"fake-jpeg-bytes", "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert ok.status_code == 201
+    body = ok.json()
+    assert body["rights_status"] == "confirmed"
+    stored = tmp_path / body["file_key"]
+    assert stored.is_file() and stored.read_bytes() == b"fake-jpeg-bytes"
+
+    listed = await client.get("/api/v1/media/assets", headers=bearer(cm["token"]))
+    assert listed.status_code == 200
+    assert any(a["id"] == body["id"] for a in listed.json())
+
+    # Unknown item → 404 (item existence is validated before storage).
+    missing = await client.post(
+        "/api/v1/content/items/999999/media/upload",
+        files={"file": ("post.jpg", b"x", "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert missing.status_code == 404

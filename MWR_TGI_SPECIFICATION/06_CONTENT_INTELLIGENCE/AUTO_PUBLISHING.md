@@ -21,7 +21,8 @@
 ## 3. Delivery
 
 - Bot-поллер доставляет `approved` в активные Telegram-каналы (`publishing_channels.chat_id`) — статус `published` (+message_id) или `failed` (+ошибка ≤255).
-- Append-only попыток: blocked/rejected остаются в аудите; повтор — новая публикация.
+- Фото (MVP-013): при наличии `media_assets` с `rights_status = 'confirmed'` — `send_photo` с текстом в caption (≤ 1024 символов); файл недоступен → `failed` (без тихой текстовой отправки; retry → `approved`).
+- Append-only попыток: blocked/rejected остаются в аудите; повтор — новая публикация (failed-доставка — retry в `approved`, гейты не перезапускаются).
 - `source` доставки: сервисный principal (актор NULL).
 
 ## 4. Отложено

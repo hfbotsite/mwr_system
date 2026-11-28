@@ -1,17 +1,17 @@
 """Media upload endpoint (MVP-013): photo upload for content items.
 
 Uploads a photo (jpeg/png/webp ≤10MB) for a content item, saves it to the
-media storage directory, creates a MediaAsset row with rights_status='own'
-(own staff upload — rights owned by the platform). The rights_status can be
-changed to 'confirmed' via the existing media PATCH endpoint when needed.
+media storage directory, creates a MediaAsset row with rights_status='confirmed'
+(own staff upload — rights owned by the platform).
 """
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
 from app.core.db import get_session
-from app.models.content import MediaAsset
+from app.models.content import ContentItem, MediaAsset
 from app.services.media_storage import (
     validate_upload,
     save_media_file,
@@ -37,6 +37,14 @@ async def upload_media(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Upload a photo for a content item (multipart/form-data, field: file)."""
+    item = (
+        await session.execute(
+            select(ContentItem).where(ContentItem.id == item_id)
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+
     error = validate_upload(
         file.content_type or "",
         file.filename or "",

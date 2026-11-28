@@ -77,6 +77,7 @@ docker compose run --rm api-test
 - в `docker-compose.yml` API публикуется только на loopback `127.0.0.1:8001` (порт 8000 занят другим локальным проектом); db без host-порта, redis — `127.0.0.1:6379`;
 - `backend/requirements.lock` — зафиксированные версии (включая dev-зависимости; на текущем масштабе допустимо); образ собирается из lockfile, dev-стадия (`target: dev`) добавляет `tests/` и запускает pytest — это сервис `api-test` (`profiles: ["test"]`);
 - миграции гоняются из контейнера (`docker compose run … alembic …`), smoke-тест миграций (`tests/test_migrations.py`) ловит дрейф моделей и миграций на SQLite;
+- загруженные фото постов (MVP-013) лежат в named volume `tgi_media` (`MEDIA_STORAGE_DIR=/app/media_storage`), общий для `api` (запись) и `bot` (доставка `send_photo`); при смене пути менять его в обоих сервисах;
 - Windows Docker Desktop: прямой asyncpg-доступ к контейнерной БД через published port на этой машине невозможен (host 5432 занят нативным PostgreSQL) — это задокументированная особенность окружения, не баг продукта.
 
 Health-check: `GET http://127.0.0.1:8001/health` (compose) — без авторизации. Защищённые эндпоинты `/api/v1/*`: `Authorization: Bearer <token>` (человек, полученный через `/auth/login`) ИЛИ `X-Internal-Key` (сервис, значение из `.env`).

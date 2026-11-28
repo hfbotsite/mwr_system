@@ -4,6 +4,7 @@ Ingestion uses an injectable fake fetcher; delivery uses a fake bot.
 Compliance gates: income claims / attribution / media rights."""
 
 import pytest
+from pathlib import Path
 from sqlalchemy import select  # noqa: E402  (moved up for readability)
 
 from app.models.audience import AiResult
@@ -11,6 +12,7 @@ from app.models.content import (
     ContentItem,
     ContentPublication,
     ContentSource,
+    MediaAsset,
     PublishingChannel,
 )
 from app.services.content import (
@@ -18,6 +20,7 @@ from app.services.content import (
     ingest_source,
     process_pending_publications,
     request_publication,
+    retry_failed_publication,
     run_gates,
     set_publication_status,
     upsert_translation,
@@ -52,6 +55,10 @@ async def make_item(session, title="Обзор направления", body=CLE
     await session.commit()
     await session.refresh(item)
     return item
+
+
+class FakeMessage:
+    message_id = 777
 
 
 async def test_ingestion_dedupes_and_creates(session) -> None:
@@ -221,9 +228,6 @@ async def test_delivery_loop_publishes_and_fails(session, session_factory) -> No
     item = await make_item(session, body=CLEAN_TEXT, external_url="https://example.com/dl")
     publication = await request_publication(session, item.id, None, channel.id, "auto", None)
 
-    class FakeMessage:
-        message_id = 777
-
     class GoodBot:
         async def send_message(self, chat_id, text):
             assert chat_id == "@deliver"
@@ -276,4 +280,123 @@ async def test_translation_upsert_same_id(session) -> None:
     second = await upsert_translation(session, item.id, "en", "T2", "B2", None)
     assert first.id == second.id
     assert second.title == "T2"
+
+
+async def test_delivery_sends_photo_with_caption(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Confirmed-rights photo → send_photo with the text as caption.
+
+    No aiogram import here (host test env is aiogram-free): the fake bot
+    asserts on ``photo.path`` — aiogram's FSInputFile exposes the file path
+    under that attribute, which is what reaches Telegram."""
+    from app.services.media_storage import save_media_file
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_ph", chat_id="@photo")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/ph")
+    key = save_media_file(item.id, "post.jpg", b"fake-jpeg-bytes")
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key=key, rights_status="confirmed")
+    )
+    await session.commit()
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+    # Confirmed rights must NOT block auto mode (unlike unknown rights).
+    assert publication.status == "approved"
+    expected_caption = f"{item.title}\n\n{CLEAN_TEXT}"
+
+    class PhotoBot:
+        async def send_photo(self, chat_id, photo, caption=None):
+            assert chat_id == "@photo"
+            assert Path(photo.path) == tmp_path / key
+            assert caption == expected_caption
+            return FakeMessage()
+
+        async def send_message(self, chat_id, text):  # pragma: no cover
+            raise AssertionError("photo item must not use the text-only path")
+
+    outcome = await process_pending_publications(PhotoBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+    row = (
+        await session.execute(
+            select(ContentPublication.status, ContentPublication.published_message_id)
+            .where(ContentPublication.id == publication.id)
+        )
+    ).first()
+    assert row.status == "published"
+    assert row.published_message_id == "777"
+
+
+async def test_delivery_unconfirmed_photo_falls_back_to_text(
+    session, session_factory
+) -> None:
+    """rights_status='unknown' asset → text-only delivery (never the photo)."""
+    channel = await make_channel(session, code="telegram_uu", chat_id="@unknown")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/uu")
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key="whatever.jpg",
+                   rights_status="unknown")
+    )
+    await session.commit()
+    # Unknown rights block auto → go through manual review approval.
+    publication = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None
+    )
+    await set_publication_status(session, publication.id, "approved", None)
+
+    class TextBot:
+        async def send_message(self, chat_id, text):
+            assert chat_id == "@unknown"
+            return FakeMessage()
+
+        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+            raise AssertionError("unconfirmed photo must not be sent")
+
+    outcome = await process_pending_publications(TextBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+
+
+async def test_delivery_missing_photo_file_fails(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Confirmed asset whose stored file is gone → failed (retryable), NOT a
+    silent text-only fallback: approved content must not be altered."""
+    # Own storage root: the container cwd is not writable (non-root), so the
+    # default ./media_storage would fail earlier with a different error.
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_mm", chat_id="@missing")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/missing")
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key="gone/vanished.jpg",
+                   rights_status="confirmed")
+    )
+    await session.commit()
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+
+    class NoBot:
+        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+            raise AssertionError("delivery must fail before the Telegram call")
+
+        async def send_message(self, chat_id, text):  # pragma: no cover
+            raise AssertionError("no text fallback for broken photo delivery")
+
+    outcome = await process_pending_publications(NoBot(), session_factory)
+    assert outcome == {"delivered": 0, "failed": 1}
+    row = (
+        await session.execute(
+            select(ContentPublication.status, ContentPublication.blocked_reason)
+            .where(ContentPublication.id == publication.id)
+        )
+    ).first()
+    assert row.status == "failed"
+    assert "gone/vanished.jpg" in row.blocked_reason
+    # Operational failure → retryable back to approved. Retry runs in a
+    # FRESH session (as in production DI): the delivery loop committed via
+    # another session, so the fixture session's identity map is stale.
+    async with session_factory() as fresh:
+        retried = await retry_failed_publication(fresh, publication.id)
+        assert retried is not None and retried.status == "approved"
 
