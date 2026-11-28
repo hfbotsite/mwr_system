@@ -1,0 +1,290 @@
+"""Content Intelligence API tests (MVP-008): sources/items/media/channels/
+publications + permissions (content:read/manage/publish — RBAC v6)."""
+
+import httpx
+import pytest
+
+from conftest import PROTECTED, bearer, make_user
+
+
+async def make_content_manager(client: httpx.AsyncClient, email: str) -> dict:
+    return await make_user(client, email, role_codes=["content_manager"])
+
+
+async def test_sources_crud_and_permissions(client: httpx.AsyncClient) -> None:
+    owner = await make_user(client, "owner-cs@example.com", role_codes=["owner"])
+    cm = await make_content_manager(client, "cm-cs@example.com")
+    partner = await make_user(client, "p-cs@example.com", role_codes=["partner"])
+
+    create = await client.post(
+        "/api/v1/content/sources",
+        json={"code": "rss-main", "name": "Main feed", "kind": "rss",
+              "url": "https://example.com/feed", "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    assert create.status_code == 201
+    assert create.json()["is_active"] is True
+    dup = await client.post(
+        "/api/v1/content/sources",
+        json={"code": "rss-main", "name": "Dup", "kind": "rss", "url": "x"},
+        headers=bearer(cm["token"]),
+    )
+    assert dup.status_code == 409
+    assert (
+        await client.post(
+            "/api/v1/content/sources",
+            json={"code": "rss-x", "name": "X", "kind": "rss", "url": "x"},
+            headers=bearer(partner["token"]),
+        )
+    ).status_code == 403
+    assert (
+        await client.post(
+            "/api/v1/content/sources",
+            json={"code": "rss-o", "name": "O", "kind": "rss", "url": "x"},
+            headers=bearer(owner["token"]),
+        )
+    ).status_code == 201
+    assert (
+        await client.get("/api/v1/content/sources", headers=bearer(cm["token"]))
+    ).status_code == 200
+    patch = await client.patch(
+        "/api/v1/content/sources/1", json={"is_active": False},
+        headers=bearer(cm["token"]),
+    )
+    assert patch.status_code == 200 and patch.json()["is_active"] is False
+    bad_patch = await client.patch(
+        "/api/v1/content/sources/1", json={"name": None}, headers=bearer(cm["token"])
+    )
+    assert bad_patch.status_code == 422
+
+
+async def test_ingest_endpoint_uses_injected_fetcher(
+    client: httpx.AsyncClient, monkeypatch
+) -> None:
+    cm = await make_content_manager(client, "cm-ing@example.com")
+    await client.post(
+        "/api/v1/content/sources",
+        json={"code": "rss-ing", "name": "Ingest feed", "kind": "rss",
+              "url": "https://example.com/feed"},
+        headers=bearer(cm["token"]),
+    )
+
+    async def fake_fetcher(url: str):
+        return [
+            {"title": "Item A", "url": "https://example.com/a", "body": "a"},
+            {"title": "Item B", "url": "https://example.com/b", "body": "b"},
+        ]
+
+    monkeypatch.setattr("app.api.v1.content.default_rss_fetcher", fake_fetcher)
+    resp = await client.post(
+        "/api/v1/content/pipeline/ingest", json={}, headers=bearer(cm["token"])
+    )
+    assert resp.status_code == 200
+    assert resp.json()["sources"][0]["created"] == 2
+    items = await client.get("/api/v1/content/items", headers=bearer(cm["token"]))
+    assert items.json()["total"] == 2
+    # partner has no content:manage → 403
+    partner = await make_user(client, "p-ing@example.com", role_codes=["partner"])
+    assert (
+        await client.post("/api/v1/content/pipeline/ingest", json={}, headers=bearer(partner["token"]))
+    ).status_code == 403
+
+
+async def test_items_manual_create_classify(client: httpx.AsyncClient) -> None:
+    cm = await make_content_manager(client, "cm-it@example.com")
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Лучшие отели сезона", "body_text": "Отели и курорты для отпуска",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    assert item.status_code == 201
+    item_id = item.json()["id"]
+    classify = await client.post(
+        f"/api/v1/content/items/{item_id}/classify", json={},
+        headers=bearer(cm["token"]),
+    )
+    assert classify.status_code == 200
+    assert classify.json()["topic"] == "travel"
+    assert classify.json()["status"] == "classified"
+    assert (
+        await client.get(f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"]))
+    ).status_code == 200
+    assert (
+        await client.get("/api/v1/content/items/999999", headers=bearer(cm["token"]))
+    ).status_code == 404
+    analyst = await make_user(client, "a-it@example.com", role_codes=["analyst"])
+    assert (
+        await client.get("/api/v1/content/items", headers=bearer(analyst["token"]))
+    ).status_code == 403
+
+
+async def test_translations_upsert_and_list(client: httpx.AsyncClient) -> None:
+    cm = await make_content_manager(client, "cm-tr@example.com")
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "T", "body_text": "B"}, headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    first = await client.post(
+        f"/api/v1/content/items/{item_id}/translations",
+        json={"language": "en", "title": "EN title", "body_text": "EN body"},
+        headers=bearer(cm["token"]),
+    )
+    assert first.status_code == 201
+    second = await client.post(
+        f"/api/v1/content/items/{item_id}/translations",
+        json={"language": "en", "title": "EN title v2", "body_text": "EN body v2"},
+        headers=bearer(cm["token"]),
+    )
+    assert second.status_code == 201
+    listed = await client.get(
+        f"/api/v1/content/items/{item_id}/translations", headers=bearer(cm["token"])
+    )
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+    assert listed.json()[0]["title"] == "EN title v2"
+
+
+async def test_media_rights_registry(client: httpx.AsyncClient) -> None:
+    cm = await make_content_manager(client, "cm-md@example.com")
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "M", "body_text": "B"}, headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    asset = await client.post(
+        f"/api/v1/content/items/{item_id}/media",
+        json={"file_key": "s3://media/1.jpg"},
+        headers=bearer(cm["token"]),
+    )
+    assert asset.status_code == 201 and asset.json()["rights_status"] == "unknown"
+    confirm = await client.patch(
+        f"/api/v1/media/{asset.json()['id']}",
+        json={"rights_status": "confirmed", "rights_note": "licensed"},
+        headers=bearer(cm["token"]),
+    )
+    assert confirm.status_code == 200 and confirm.json()["rights_status"] == "confirmed"
+    listed = await client.get(
+        "/api/v1/media/assets", params={"content_item_id": item_id},
+        headers=bearer(cm["token"]),
+    )
+    assert listed.status_code == 200 and len(listed.json()) == 1
+    bad = await client.patch(
+        f"/api/v1/media/{asset.json()['id']}", json={"rights_status": "maybe"},
+        headers=bearer(cm["token"]),
+    )
+    assert bad.status_code == 422
+
+
+async def test_channels_and_publications_flow(client: httpx.AsyncClient) -> None:
+    owner = await make_user(client, "owner-pub@example.com", role_codes=["owner"])
+    cm = await make_content_manager(client, "cm-pub@example.com")
+    partner = await make_user(client, "p-pub@example.com", role_codes=["partner"])
+
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_ru", "chat_id": "@tgi_ru", "language": "ru"},
+        headers=bearer(owner["token"]),
+    )
+    assert channel.status_code == 201
+    dup = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_ru", "chat_id": "@x"},
+        headers=bearer(owner["token"]),
+    )
+    assert dup.status_code == 409
+
+    item = await client.post(
+        "/api/v1/content/items",
+        json={
+            "title": "Направления месяца",
+            "body_text": "Обзор направлений. Материал подготовлен независимым дистрибьютором.",
+            "language": "ru",
+        },
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    channel_id = channel.json()["id"]
+
+    auto = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel_id, "mode": "auto"},
+        headers=bearer(cm["token"]),
+    )
+    assert auto.status_code == 201 and auto.json()["status"] == "approved"
+
+    claims_item = await client.post(
+        "/api/v1/content/items",
+        json={
+            "title": "Гарантированный доход",
+            "body_text": "Гарантированный доход на отпуске. независимый дистрибьютор",
+        },
+        headers=bearer(cm["token"]),
+    )
+    blocked = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": claims_item.json()["id"], "channel_id": channel_id,
+              "mode": "auto"},
+        headers=bearer(cm["token"]),
+    )
+    assert blocked.status_code == 201 and blocked.json()["status"] == "blocked"
+    assert "income claims" in blocked.json()["blocked_reason"]
+
+    manual = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": claims_item.json()["id"], "channel_id": channel_id,
+              "mode": "manual_review"},
+        headers=bearer(cm["token"]),
+    )
+    assert manual.status_code == 201 and manual.json()["status"] == "pending"
+    manual_id = manual.json()["id"]
+
+    approved = await client.post(
+        f"/api/v1/content/publications/{manual_id}/approve",
+        headers=bearer(owner["token"]),
+    )
+    assert approved.status_code == 200 and approved.json()["status"] == "approved"
+    approve_again = await client.post(
+        f"/api/v1/content/publications/{manual_id}/approve",
+        headers=bearer(owner["token"]),
+    )
+    assert approve_again.status_code == 404
+
+    pending = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel_id,
+              "mode": "conditional"},
+        headers=bearer(cm["token"]),
+    )
+    pending_id = pending.json()["id"]
+    rejected = await client.post(
+        f"/api/v1/content/publications/{pending_id}/reject",
+        headers=bearer(owner["token"]),
+    )
+    assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
+
+    listed = await client.get(
+        "/api/v1/content/publications", params={"status": "approved"},
+        headers=bearer(cm["token"]),
+    )
+    assert listed.status_code == 200 and listed.json()["total"] >= 1
+    assert (
+        await client.post(
+            "/api/v1/content/publications",
+            json={"content_item_id": item_id, "channel_id": channel_id, "mode": "auto"},
+            headers=bearer(partner["token"]),
+        )
+    ).status_code == 403
+
+
+async def test_content_requires_auth(client: httpx.AsyncClient) -> None:
+    assert (
+        await client.get("/api/v1/content/sources")
+    ).status_code == 401
+    assert (
+        await client.get("/api/v1/content/items")
+    ).status_code == 401
+    assert (
+        await client.get("/api/v1/content/publications")
+    ).status_code == 401

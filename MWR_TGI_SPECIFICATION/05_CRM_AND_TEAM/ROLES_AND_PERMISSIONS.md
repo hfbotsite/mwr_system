@@ -1,6 +1,6 @@
 # ROLES_AND_PERMISSIONS.md
 
-> **Статус:** **Approved** (MVP-007, реализовано и покрыто тестами; матрица — RBAC v5; история v1→v2 — MVP-002, v2→v3 — MVP-003, v3→v4 — MVP-004, v4→v5 — MVP-007)
+> **Статус:** **Approved** (MVP-007, реализовано и покрыто тестами; матрица — RBAC v6; история v1→v2 — MVP-002, v2→v3 — MVP-003, v3→v4 — MVP-004, v4→v5 — MVP-007, v5→v6 — MVP-008)
 > **Источник:** ТЗ §4.8, §5 · BUSINESS_REQUIREMENTS §5 · решения владельца D-015/D-015a/D-016/D-017/D-004
 > **Реализация:** `backend/app/core/auth.py` (Principal + require_permission), `backend/app/services/access.py` (скоупы), `backend/app/models/seed.py` (сид матрицы), `backend/app/api/v1/links.py` (скоуп share links)
 > **Связанные:** TEAM_HIERARCHY.md, LEAD_MANAGEMENT.md, REGISTRATION_VERIFICATION.md, ROUTER_BOT_SPEC.md, DEEP_LINKS.md, `../11_TECHNICAL_ARCHITECTURE/DATABASE_DESIGN.md`
@@ -14,7 +14,7 @@
    - **Сервис** (`X-Internal-Key`: бот, фоновые workers) — доверенный principal с полным доступом; сознательное задокументированное решение MVP-001b. Записи, созданные сервисом, маркируются `NULL` в полях актора (`leads.created_by`, `user_funnel_stage_history.changed_by`, `registration_verifications.changed_by`, `consultations.created_by`, `mentor_assignments.assigned_by`), а `teams.owner_user_id` для сервисных созданий берётся из тела запроса или остаётся `NULL`.
 4. Permission решает, доступен ли эндпоинт вообще (иначе **403**). Скоуп решает, к каким строкам данных применим вызов: чужие данные — **403** («Access to this user's CRM data is denied»), несуществующие объекты — **404**.
 
-## 2. Permissions (17)
+## 2. Permissions (20)
 
 | Permission | Значение |
 |---|---|
@@ -35,10 +35,13 @@
 | `countries:read` | просмотр справочника стран (география D-004; MVP-004) |
 | `countries:manage` | управление справочником стран: создание и ручные статусы владельца (MVP-004) |
 | `notifications:send` | постановка уведомлений в outbox и просмотр истории отправок (по скоупу; MVP-004) |
+| `content:read` | просмотр источников/материалов/публикаций Content Intelligence (MVP-008) |
+| `content:manage` | управление конвейером: источники, ingestion, классификация, переводы, медиа-права (MVP-008) |
+| `content:publish` | публикация материалов: 3 режима, approve/reject (MVP-008) |
 
 Расширение матрицы новыми разделами (контент, аналитика и т.д.) — через новые permissions и запись в DECISION_LOG.
 
-## 3. Матрица «роль × permission» (RBAC v5)
+## 3. Матрица «роль × permission» (RBAC v6)
 
 | | owner | team_manager | partner | sales_manager | content_manager | analyst | viewer |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -59,11 +62,14 @@
 | `countries:read` | ✔ | ✔ | | | | | |
 | `countries:manage` | ✔ | | | | | | |
 | `notifications:send` | ✔ | ✔ | | | | | |
+| `content:read` | ✔ | | | | | | |
+| `content:manage` | ✔ | | | | ✔ | | |
+| `content:publish` | ✔ | | | | ✔ | | |
 
-Число грантов по ролям (проверяется тестом): owner = 17, team_manager = 14, partner = 6, sales_manager = 6, analyst = 2, viewer = 2, content_manager = 1 (всего 48 пар, 17 permissions).
+Число грантов по ролям (проверяется тестом): owner = 20, team_manager = 14, partner = 6, sales_manager = 6, analyst = 2, viewer = 2, content_manager = 4 (всего 54 пары, 20 permissions).
 
 Примечания:
-- `content_manager` получает `roles:read` как базовый навигационный доступ; `content:*` появятся вместе с контент-модулем (MVP-004/005).
+- `content_manager` (MVP-008): `content:read/manage/publish` — Content Intelligence и публикации; публикации в каналы — режимы Auto/Conditional/Manual Review (ТЗ §4.11); `content_manager` НЕ верифицирует регистрации и не управляет командами.
 - `viewer` — только «разрешённые данные» (ТЗ §4.8): справочники ролей и команд.
 - У partner нет `leads:create`: в MVP-002 лиды создают владелец проекта / руководители команд / сервисные интеграции (бот, будущие задачи). Партнёрский «личный шеринг» обычных пользователей попадает в Central-пул (D-015a) — источник лидов, не ручная операция партнёра.
 - **MVP-003:** у partner `registrations:read` без `registrations:verify` — партнёр видит статус верификации своих пользователей, но не подтверждает регистрацию/членство (инвариант 8 AGENTS.md: подтверждение — только вручную ответственным сотрудником). `sales_manager` получает verify по скоупу «назначенные ему лиды» (ТЗ §4.8 «Sales Manager — назначенные лиды»).
@@ -110,7 +116,7 @@
 
 - Инвариант 8 (AGENTS.md): подтверждение регистрации/членства — только вручную в CRM; реализовано в MVP-003 как append-only записи верификации со статусами `registration_confirmed` / `active_membership_confirmed` (REGISTRATION_VERIFICATION.md).
 - Инвариант 9: RBAC на сервере (см. §1).
-- Матрица и скоупы покрыты тестами: `backend/tests/test_seed_reconcile.py` (reconcile, счётчики грантов v5 — 48 пар / 17 permissions), `test_admin_api.py` (MVP-007: скоуп списка/карточки пользователей, роли, stats), `test_crm_teams.py`, `test_crm_leads.py`, `test_crm_funnels.py`, `test_registrations.py`, `test_consultations.py`, `test_mentors.py`, `test_countries_api.py`, `test_links_api.py`, `test_notifications_api.py`, `test_bot_services.py` (401/403/404/409/422-сценарии по каждой роли).
+- Матрица и скоупы покрыты тестами: `backend/tests/test_seed_reconcile.py` (reconcile, счётчики грантов v6 — 54 пары / 20 permissions), `test_admin_api.py` (MVP-007), `test_content_pipeline.py`, `test_content_api.py` (MVP-008), `test_crm_teams.py`, `test_crm_leads.py`, `test_crm_funnels.py`, `test_registrations.py`, `test_consultations.py`, `test_mentors.py`, `test_countries_api.py`, `test_links_api.py`, `test_notifications_api.py`, `test_bot_services.py` (401/403/404/409/422-сценарии по каждой роли).
 
 ## 8. Открытые вопросы (не реализовано намеренно)
 

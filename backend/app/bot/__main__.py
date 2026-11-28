@@ -20,11 +20,28 @@ from app.bot.handlers import router as bot_router
 from app.bot.services import process_pending_notifications
 from app.core.config import get_settings
 from app.core.db import get_session_factory
+from app.services.content import process_pending_publications
 
 logger = logging.getLogger("tgi.bot")
 
 OUTBOX_POLL_INTERVAL_SECONDS = 5.0
 OUTBOX_BATCH_SIZE = 20
+PUBLICATION_POLL_INTERVAL_SECONDS = 15.0
+
+
+async def run_publication_poller(bot: Bot, interval: float = PUBLICATION_POLL_INTERVAL_SECONDS) -> None:
+    """Loop: approved content publications → send to Telegram channels →
+    mark published/failed (MVP-008, AUTO_PUBLISHING.md)."""
+    session_factory = get_session_factory()
+    logger.info(
+        "Publication poller started (interval=%.1fs)", interval
+    )
+    while True:
+        try:
+            await process_pending_publications(bot, session_factory)
+        except Exception:  # noqa: BLE001 — the poller must survive DB hiccups
+            logger.exception("Publication poll cycle failed")
+        await asyncio.sleep(interval)
 
 
 async def _send_telegram_message(bot: Bot, telegram_user_id: int, message: str) -> None:
@@ -71,6 +88,7 @@ async def main() -> int:
     dispatcher = build_dispatcher()
 
     outbox_task = asyncio.create_task(run_outbox_poller(bot))
+    publication_task = asyncio.create_task(run_publication_poller(bot))
     logger.info("Router bot started (long polling)")
     try:
         await dispatcher.start_polling(bot)
@@ -78,6 +96,11 @@ async def main() -> int:
         outbox_task.cancel()
         try:
             await outbox_task
+        except asyncio.CancelledError:
+            pass
+        publication_task.cancel()
+        try:
+            await publication_task
         except asyncio.CancelledError:
             pass
         await bot.session.close()

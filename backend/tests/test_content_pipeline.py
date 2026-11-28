@@ -1,0 +1,275 @@
+"""Content Intelligence pipeline tests (MVP-008, service level).
+
+Ingestion uses an injectable fake fetcher; delivery uses a fake bot.
+Compliance gates: income claims / attribution / media rights."""
+
+import pytest
+from sqlalchemy import select  # noqa: E402  (moved up for readability)
+
+from app.models.audience import AiResult
+from app.models.content import (
+    ContentItem,
+    ContentPublication,
+    ContentSource,
+    PublishingChannel,
+)
+from app.services.content import (
+    classify_content,
+    ingest_source,
+    process_pending_publications,
+    request_publication,
+    run_gates,
+    set_publication_status,
+    upsert_translation,
+)
+
+CLEAN_TEXT = (
+    "Красивые направления и отели к отпуску. "
+    "Материал подготовлен независимым дистрибьютором."
+)
+ATTRIBUTION_NOTE = "независимый дистрибьютор"
+
+
+async def make_source(session, code="rss-main", url="https://example.com/feed"):
+    source = ContentSource(code=code, name="Main feed", kind="rss", url=url, language="ru")
+    session.add(source)
+    await session.commit()
+    await session.refresh(source)
+    return source
+
+
+async def make_channel(session, code="telegram_ru", chat_id="@tgi_ru", active=True):
+    channel = PublishingChannel(code=code, chat_id=chat_id, is_active=active)
+    session.add(channel)
+    await session.commit()
+    await session.refresh(channel)
+    return channel
+
+
+async def make_item(session, title="Обзор направления", body=CLEAN_TEXT, **kwargs):
+    item = ContentItem(title=title, body_text=body, language="ru", **kwargs)
+    session.add(item)
+    await session.commit()
+    await session.refresh(item)
+    return item
+
+
+async def test_ingestion_dedupes_and_creates(session) -> None:
+    source = await make_source(session)
+    existing = ContentItem(
+        source_id=source.id, external_url="https://example.com/old",
+        title="Old", body_text="x", language="ru",
+    )
+    session.add(existing)
+    await session.commit()
+
+    async def fake_fetcher(url: str):
+        return [
+            {"title": "Новый пост", "url": "https://example.com/new-1", "body": "текст"},
+            {"title": "Ещё пост", "url": "https://example.com/new-2", "body": "текст"},
+            {"title": "Дубль", "url": "https://example.com/old", "body": "текст"},
+        ]
+
+    outcome = await ingest_source(session, source, fake_fetcher)
+    assert outcome == {"created": 2, "skipped": 1}
+    items = (await session.execute(select(ContentItem))).scalars().all()
+    assert len(items) == 3  # pre-existing + 2 new
+    assert all(i.status == "discovered" for i in items)
+
+
+async def test_classification_logs_and_maps_audience(session) -> None:
+    item = await make_item(session, title="Лучшие отели и курорты сезона")
+    topic, audience = classify_content(session, item)
+    assert topic == "travel" and audience == "customer"
+    log = (
+        await session.execute(select(AiResult).where(AiResult.task_type == "content_classification"))
+    ).scalar_one()
+    assert log.model == "content-classifier-v1"
+    assert '"topic": "travel"' in log.output_json
+
+
+async def test_classification_neutral_text_gives_none(session) -> None:
+    item = await make_item(session, title="Проверка", body="Спокойный текст без темы")
+    topic, audience = classify_content(session, item)
+    assert topic is None and audience is None
+
+
+async def test_gates_income_claims_block(session) -> None:
+    item = await make_item(
+        session,
+        title="Гарантированный доход с отдыха",
+        body=f"Отдыхай и зарабатывай. {ATTRIBUTION_NOTE}",
+    )
+    reasons = await run_gates(session, item, item.body_text)
+    assert any("income claims" in r for r in reasons)
+
+
+async def test_gates_attribution_required(session) -> None:
+    item = await make_item(session, title="Чистый текст", body="Про направления, без приписки.")
+    reasons = await run_gates(session, item, item.body_text)
+    assert any("attribution missing" in r for r in reasons)
+
+
+async def test_gates_media_rights_block_auto(session) -> None:
+    item = await make_item(session, body=f"{CLEAN_TEXT}")
+    from app.models.content import MediaAsset
+
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key="s3://media/1.jpg",
+                   rights_status="unknown")
+    )
+    await session.commit()
+    reasons = await run_gates(session, item, CLEAN_TEXT)
+    assert any("media rights" in r for r in reasons)
+
+
+async def test_gates_clean_text_passes(session) -> None:
+    item = await make_item(session)
+    assert await run_gates(session, item, item.body_text) == []
+
+
+async def test_publication_modes_and_gates(session) -> None:
+    channel = await make_channel(session)
+    clean = await make_item(session)
+    claims = await make_item(
+        session, title="Доход", body=f"Гарантированный доход. {ATTRIBUTION_NOTE}",
+        external_url="https://example.com/claims",
+    )
+    approved = await request_publication(session, clean.id, None, channel.id, "auto", None)
+    assert approved.status == "approved"
+    conditional = await request_publication(
+        session, clean.id, None, channel.id, "conditional", None
+    )
+    assert conditional.status == "pending"
+    manual = await request_publication(
+        session, claims.id, None, channel.id, "manual_review", None
+    )
+    assert manual.status == "pending"
+    blocked = await request_publication(
+        session, claims.id, None, channel.id, "auto", None
+    )
+    assert blocked.status == "blocked"
+    assert "income claims" in blocked.blocked_reason
+
+
+async def test_publication_media_rights_block_auto(session) -> None:
+    from app.models.content import MediaAsset
+
+    channel = await make_channel(session, code="telegram_en", chat_id="@tgi_en")
+    item = await make_item(session, title="С медиа", body=CLEAN_TEXT,
+                           external_url="https://example.com/media")
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key="s3://media/x.jpg",
+                   rights_status="unknown")
+    )
+    await session.commit()
+    blocked = await request_publication(session, item.id, None, channel.id, "auto", None)
+    assert blocked.status == "blocked"
+    conditional = await request_publication(
+        session, item.id, None, channel.id, "conditional", None
+    )
+    assert conditional.status == "pending"
+
+
+async def test_publication_validations(session) -> None:
+    channel = await make_channel(session, code="telegram_rr", chat_id="@x")
+    item = await make_item(session)
+    with pytest.raises(ValueError):
+        await request_publication(session, item.id, None, channel.id, "instant", None)
+    with pytest.raises(ValueError):
+        await request_publication(session, 999999, None, channel.id, "auto", None)
+    translation = await upsert_translation(
+        session, item.id, "en", "EN title", CLEAN_TEXT, None
+    )
+    ok = await request_publication(
+        session, item.id, translation.id, channel.id, "auto", None
+    )
+    assert ok.status == "approved"
+    other = await make_item(session, title="Другой", body="x",
+                            external_url="https://example.com/other")
+    with pytest.raises(ValueError):
+        await request_publication(
+            session, other.id, translation.id, channel.id, "auto", None
+        )
+
+
+async def test_set_publication_status_approve_reject(session) -> None:
+    channel = await make_channel(session, code="telegram_st", chat_id="@st")
+    item = await make_item(session, external_url="https://example.com/st")
+    publication = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None
+    )
+    approved = await set_publication_status(session, publication.id, "approved", None)
+    assert approved.status == "approved"
+    assert await set_publication_status(session, publication.id, "approved", None) is None
+    rejected = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None
+    )
+    assert (await set_publication_status(session, rejected.id, "rejected", None)).status == "rejected"
+    # Invalid transition name on a PENDING publication → ValueError;
+    # a non-pending publication simply returns None (idempotent guard).
+    pending2 = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None
+    )
+    with pytest.raises(ValueError):
+        await set_publication_status(session, pending2.id, "published", None)
+    assert await set_publication_status(session, publication.id, "published", None) is None
+
+
+async def test_delivery_loop_publishes_and_fails(session, session_factory) -> None:
+    channel = await make_channel(session, code="telegram_dl", chat_id="@deliver")
+    item = await make_item(session, body=CLEAN_TEXT, external_url="https://example.com/dl")
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+
+    class FakeMessage:
+        message_id = 777
+
+    class GoodBot:
+        async def send_message(self, chat_id, text):
+            assert chat_id == "@deliver"
+            return FakeMessage()
+
+    class BadBot:
+        async def send_message(self, chat_id, text):
+            raise RuntimeError("telegram down")
+
+    outcome = await process_pending_publications(GoodBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+    # Column-select: the delivery was committed by ANOTHER session, so the
+    # fixture session's identity map is stale — a column projection bypasses
+    # ORM instance refresh (async attribute access outside greenlet fails).
+    row = (
+        await session.execute(
+            select(
+                ContentPublication.status,
+                ContentPublication.published_message_id,
+            ).where(ContentPublication.id == publication.id)
+        )
+    ).first()
+    assert row.status == "published"
+    assert row.published_message_id == "777"
+
+    pending2 = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None
+    )
+    await set_publication_status(session, pending2.id, "approved", None)
+    outcome = await process_pending_publications(BadBot(), session_factory)
+    assert outcome["failed"] == 1
+    failed_row = (
+        await session.execute(
+            select(ContentPublication.blocked_reason).where(
+                ContentPublication.status == "failed"
+            )
+        )
+    ).first()
+    assert failed_row is not None
+    assert "telegram down" in failed_row.blocked_reason
+
+
+async def test_translation_upsert_same_id(session) -> None:
+    item = await make_item(session)
+    first = await upsert_translation(session, item.id, "en", "T1", "B1", None)
+    second = await upsert_translation(session, item.id, "en", "T2", "B2", None)
+    assert first.id == second.id
+    assert second.title == "T2"
+

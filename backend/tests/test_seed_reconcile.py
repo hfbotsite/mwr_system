@@ -1,4 +1,4 @@
-"""Seed reconcile: role_permissions converges to the declared matrix (v5)."""
+"""Seed reconcile: role_permissions converges to the declared matrix (v6)."""
 
 from sqlalchemy import and_, delete, select
 
@@ -15,6 +15,7 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
         "registrations:read", "registrations:verify",
         "links:manage", "countries:read", "countries:manage",
         "notifications:send",
+        "content:read", "content:manage", "content:publish",
     },
     "team_manager": {
         "roles:read", "users:read",
@@ -37,7 +38,7 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
     },
     "analyst": {"funnel:read", "teams:read"},
     "viewer": {"roles:read", "teams:read"},
-    "content_manager": {"roles:read"},
+    "content_manager": {"roles:read", "content:read", "content:manage", "content:publish"},
 }
 
 
@@ -97,24 +98,24 @@ async def test_seed_is_idempotent(session) -> None:
         for (code,) in (await session.execute(select(Permission.code))).all()
     }
     assert permissions == set(PERMISSIONS)
-    assert len(PERMISSIONS) == 17
+    assert len(PERMISSIONS) == 20
 
 
 async def test_matrix_pair_counts_match_documentation(session) -> None:
-    """Per-role grant counts fixed by ROLES_AND_PERMISSIONS.md (matrix v5,
-    MVP-007): 48 grants across 7 roles."""
+    """Per-role grant counts fixed by ROLES_AND_PERMISSIONS.md (matrix v6,
+    MVP-008): 54 grants across 7 roles."""
     matrix = await _load_matrix(session)
     counts = {code: len(perms) for code, perms in sorted(matrix.items())}
     assert counts == {
         "analyst": 2,
-        "content_manager": 1,
-        "owner": 17,
+        "content_manager": 4,
+        "owner": 20,
         "partner": 6,
         "sales_manager": 6,
         "team_manager": 14,
         "viewer": 2,
     }
-    assert sum(counts.values()) == 48
+    assert sum(counts.values()) == 54
 
 
 async def test_funnel_stages_seeded_10_plus_9(session) -> None:

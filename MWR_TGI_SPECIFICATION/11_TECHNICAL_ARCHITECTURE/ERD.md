@@ -39,7 +39,7 @@ erDiagram
 
 ## 2. Таблицы по областям (ТЗ §5.3)
 
-Все PK — `id Integer` (BigInteger на PostgreSQL), таймстампы `DateTime(timezone=True)` c `CURRENT_TIMESTAMP`. Миграции: 0001 identity → 0002 seed → 0003 auth → 0004 crm → 0005 registration → 0006 mentor unique → 0007 geo/marketing/operations → 0008 touch index → 0009 intents → 0010 consents → 0011 roles:assign.
+Все PK — `id Integer` (BigInteger на PostgreSQL), таймстампы `DateTime(timezone=True)` c `CURRENT_TIMESTAMP`. Миграции: 0001 identity → 0002 seed → 0003 auth → 0004 crm → 0005 registration → 0006 mentor unique → 0007 geo/marketing/operations → 0008 touch index → 0009 intents → 0010 consents → 0011 roles:assign → 0012 content.
 
 | Область | Таблица | Ключевые поля | Уникальность / индексы |
 |---|---|---|---|
@@ -70,3 +70,28 @@ erDiagram
 - Атрибуты акторов (`created_by`/`changed_by`/`assigned_by`) — `SET NULL` (решение о soft-delete пользователей — DECISION_LOG тех.п.12); субъекты (`user_id`, `mentor_user_id`) — `RESTRICT`.
 - Единая идентификация: один человек — одна запись `users`; Telegram-аккаунты (UNIQUE `telegram_user_id`) и сессии привязаны к ней; конвертация лида — identity-resolution по `telegram_account_id` (дальнейшая задача, nullable `leads.user_id`).
 - Содержание «Content»/«Publishing» групп (media_assets, publication_records) — модули Content Intelligence (MVP-008+); сущности Share Links/Referrers/Touch Events реализованы (D-015).
+
+## 4. Content Intelligence (MVP-008)
+
+```mermaid
+erDiagram
+    content_sources ||--o{ content_items : "source_id (SET NULL)"
+    users ||--o{ content_sources : "created_by"
+    content_items ||--o{ media_assets : "SET NULL"
+    content_items ||--o{ content_translations : "RESTRICT"
+    content_items ||--o{ content_publications : "RESTRICT"
+    content_translations ||--o{ content_publications : "SET NULL"
+    publishing_channels ||--o{ content_publications : "RESTRICT"
+    users ||--o{ content_publications : "created_by"
+```
+
+| Таблица | Ключевые поля | Уникальность / индексы |
+|---|---|---|
+| `content_sources` | code, name, kind(rss/manual), url, language, is_active, created_by | `uq_content_sources_code` |
+| `content_items` | source_id, external_url, title, body_text, language, topic, audience, status(discovered→classified→draft→approved/published/rejected), original_published_at | `uq_content_items_external_url`; ix source/status |
+| `media_assets` | content_item_id, file_key, rights_status(unknown/confirmed/denied), rights_note | `ix_media_assets_item` |
+| `content_translations` | content_item_id RESTRICT, language, title, body_text, status(draft/ready) | `uq_content_translations_item_lang` |
+| `publishing_channels` | code, kind(telegram), chat_id, language, is_active | `uq_publishing_channels_code` |
+| `content_publications` | content_item_id RESTRICT, translation_id, channel_id RESTRICT, mode(auto/conditional/manual_review), status(pending/approved/published/blocked/failed/rejected), blocked_reason, published_message_id | ix item/status |
+
+Комплаенс-гейты публикации (PUBLICATION_GATES.md): income-claims → только Manual Review; отсутствие приписки → только Manual Review; медиа без подтверждённых прав → блок Auto. Delivery — bot-поллер (`process_pending_publications`, skip_locked). Регистр источников изначально ПУСТ (D-009).

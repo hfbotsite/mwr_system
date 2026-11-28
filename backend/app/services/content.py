@@ -1,0 +1,445 @@
+"""Content Intelligence pipeline core (MVP-008).
+
+Deterministic baseline (no external LLM until D-008 is resolved):
+
+* ingestion — RSS fetch via an injectable fetcher (Playwright adapter for
+  HTML sources comes later; ADAPTER principle, ТЗ §5.1);
+* classification — keyword baseline logged into ``ai_results``
+  (model 'content-classifier-v1'), same pattern as the IntentEngine;
+* compliance gates (PUBLICATION_GATES.md):
+    1. income-claims keyword scan — only Manual Review may carry them;
+    2. Independent Distributor attribution required for auto/conditional;
+    3. media assets without confirmed rights block auto publication.
+* publication modes (ТЗ §4.11): auto / conditional / manual_review.
+
+The caller owns authentication; these functions contain no Telegram I/O
+(delivery lives in the bot outbox loop).
+"""
+
+import json
+import re
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.audience import AiResult
+from app.models.content import (
+    ContentItem,
+    ContentPublication,
+    ContentSource,
+    ContentTranslation,
+    MediaAsset,
+    PublishingChannel,
+)
+
+CLASSIFIER_MODEL = "content-classifier-v1"
+
+# Gate 1: income-claims scan (INCOME_CLAIMS.md). Only Manual Review may
+# carry such material — never auto/conditional.
+INCOME_CLAIM_PATTERNS = [
+    "гарантированный доход",
+    "гарантия дохода",
+    "пассивный доход без усилий",
+    "быстрый заработок",
+    "guaranteed income",
+    "guaranteed returns",
+    "passive income guarantee",
+    "get rich",
+]
+
+# Gate 2: attribution marker (BRAND_USAGE_RULES.md — the textual part of the
+# INDEPENDENT DISTRIBUTOR attribution; the logo itself is a publishing-time
+# asset that must accompany the wording). RU inflections are covered by the
+# 'независим' stem (независимый/независимым дистрибьютором …).
+ATTRIBUTION_MARKERS = ["independent distributor", "независим"]
+
+# Classification keyword baseline (deterministic; topics from ТЗ §4.11
+# 'определение темы, аудитории и типа публикации').
+TOPIC_KEYWORDS: dict[str, list[str]] = {
+    "travel": ["путешеств", "отел", "тур", "перелет", "курорт", "направлен", "travel", "hotel", "flight", "resort", "destination"],
+    "membership": ["членств", "клуб", "подписк", "скидк", "membership", "club", "subscription", "discount"],
+    "business": ["бизнес", "партнер", "команд", "доход", "заработ", "business", "partner", "team", "income"],
+}
+
+AUDIENCE_BY_TOPIC = {
+    "travel": "customer",
+    "membership": "customer",
+    "business": "partner",
+}
+
+CLASSIFICATION_MIN_MATCHES = 1
+
+
+def _normalize(text: str) -> str:
+    return text.lower().replace("ё", "е")
+
+
+def _scan_income_claims(text: str) -> Optional[str]:
+    normalized = _normalize(text)
+    for pattern in INCOME_CLAIM_PATTERNS:
+        if _normalize(pattern) in normalized:
+            return pattern
+    return None
+
+
+def _has_attribution(text: str) -> bool:
+    normalized = _normalize(text)
+    return any(marker in normalized for marker in ATTRIBUTION_MARKERS)
+
+
+def classify_content(
+    session: AsyncSession, item: ContentItem
+) -> tuple[Optional[str], Optional[str]]:
+    """Deterministic topic/audience classification + ai_results journal row.
+
+    Returns (topic, audience); both None when nothing matched.
+    """
+    text = f"{item.title}\n{item.body_text}"
+    normalized = _normalize(text)
+    best_topic: Optional[str] = None
+    best_matches = 0
+    for topic, keywords in TOPIC_KEYWORDS.items():
+        matches = sum(1 for kw in keywords if _normalize(kw) in normalized)
+        if matches > best_matches:
+            best_topic, best_matches = topic, matches
+    topic = best_topic if best_matches >= CLASSIFICATION_MIN_MATCHES else None
+    audience = AUDIENCE_BY_TOPIC.get(topic) if topic else None
+
+    duration_ms = 1  # deterministic scan; kept for the ТЗ §4.12 journal shape
+    session.add(
+        AiResult(
+            task_type="content_classification",
+            user_id=None,
+            input_text=item.title[:1000],
+            output_json=json.dumps(
+                {"topic": topic, "audience": audience, "matches": best_matches}
+            )[:500],
+            model=CLASSIFIER_MODEL,
+            confidence=1.0 if topic else 0.0,
+            duration_ms=duration_ms,
+        )
+    )
+    return topic, audience
+
+
+async def run_gates(
+    session: AsyncSession, item: ContentItem, text: str
+) -> list[str]:
+    """Compliance gate scan; returns the list of blocking reasons (empty =
+    eligible for auto publication)."""
+    reasons: list[str] = []
+    claim = _scan_income_claims(f"{item.title}\n{text}")
+    if claim:
+        reasons.append(f"income claims detected ({claim}) — manual_review only")
+    if not _has_attribution(text):
+        reasons.append("attribution missing — manual_review only")
+    unconfirmed = (
+        (
+            await session.execute(
+                select(MediaAsset.id).where(
+                    MediaAsset.content_item_id == item.id,
+                    MediaAsset.rights_status != "confirmed",
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if unconfirmed is not None:
+        reasons.append("media rights not confirmed")
+    return reasons
+
+
+async def ingest_source(
+    session: AsyncSession,
+    source: ContentSource,
+    fetcher: Callable[[str], Awaitable[list[dict[str, Any]]]],
+) -> dict[str, int]:
+    """Fetch + dedupe items for one RSS source. The fetcher is injectable
+    (tests / future Playwright adapter). Returns {created, skipped}."""
+    entries = await fetcher(source.url or "")
+    created = skipped = 0
+    now = datetime.now(timezone.utc)
+    for entry in entries:
+        url = entry.get("url")
+        if not url:
+            continue
+        exists = (
+            await session.execute(
+                select(ContentItem.id).where(ContentItem.external_url == url)
+            )
+        ).scalar_one_or_none()
+        if exists is not None:
+            skipped += 1
+            continue
+        session.add(
+            ContentItem(
+                source_id=source.id,
+                external_url=url,
+                title=(entry.get("title") or "(no title)")[:500],
+                body_text=entry.get("body") or "",
+                language=source.language,
+                original_published_at=entry.get("published_at"),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        created += 1
+    await session.commit()
+    return {"created": created, "skipped": skipped}
+
+
+async def default_rss_fetcher(url: str) -> list[dict[str, Any]]:
+    """RSS/Atom fetch + parse (stdlib XML; Playwright adapter for HTML
+    sources is a later task)."""
+    import httpx
+
+    resp = await httpx.AsyncClient(timeout=15, follow_redirects=True).get(url)
+    resp.raise_for_status()
+    root = ET.fromstring(resp.text)
+
+    def _local(tag: str) -> str:
+        return tag.split("}")[-1].lower()
+
+    entries: list[dict[str, Any]] = []
+    for element in root.iter():
+        if _local(element.tag) != "item":
+            continue
+        fields: dict[str, str] = {}
+        for child in element:
+            name = _local(child.tag)
+            if name in ("title", "link", "description", "pubdate") and child.text:
+                fields[name] = child.text.strip()
+        published_at: Optional[datetime] = None
+        raw_date = fields.get("pubdate")
+        if raw_date:
+            try:
+                from email.utils import parsedate_to_datetime
+
+                published_at = parsedate_to_datetime(raw_date)
+            except (TypeError, ValueError):
+                published_at = None
+        entries.append(
+            {
+                "title": fields.get("title", ""),
+                "url": fields.get("link", ""),
+                "body": fields.get("description", ""),
+                "published_at": published_at,
+            }
+        )
+    return entries
+
+
+async def upsert_translation(
+    session: AsyncSession,
+    item_id: int,
+    language: str,
+    title: str,
+    body_text: str,
+    created_by: int | None,
+) -> ContentTranslation:
+    """Current-state upsert per (item, language)."""
+    row = (
+        await session.execute(
+            select(ContentTranslation).where(
+                ContentTranslation.content_item_id == item_id,
+                ContentTranslation.language == language,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = ContentTranslation(
+            content_item_id=item_id,
+            language=language,
+            title=title,
+            body_text=body_text,
+            status="draft",
+            created_by=created_by,
+        )
+        session.add(row)
+    else:
+        row.title = title
+        row.body_text = body_text
+        row.status = "draft"
+        row.created_by = created_by
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+async def request_publication(
+    session: AsyncSession,
+    content_item_id: int,
+    translation_id: int | None,
+    channel_id: int,
+    mode: str,
+    created_by: int | None,
+) -> ContentPublication:
+    """Create a publication attempt and apply the compliance gates.
+
+    auto          -> 'approved' when all gates pass, else 'blocked'
+    conditional   -> 'pending' (approval required), blocked on hard gates
+    manual_review -> 'pending' always (the review IS the gate)
+    """
+    item = (
+        await session.execute(
+            select(ContentItem).where(ContentItem.id == content_item_id)
+        )
+    ).scalar_one_or_none()
+    if item is None:
+        raise ValueError(f"content item {content_item_id} does not exist")
+    if mode not in ("auto", "conditional", "manual_review"):
+        raise ValueError(f"unknown publication mode: {mode!r}")
+    channel = (
+        await session.execute(
+            select(PublishingChannel).where(PublishingChannel.id == channel_id)
+        )
+    ).scalar_one_or_none()
+    if channel is None or not channel.is_active:
+        raise ValueError(f"channel {channel_id} does not exist or is inactive")
+    translation: Optional[ContentTranslation] = None
+    if translation_id is not None:
+        translation = (
+            await session.execute(
+                select(ContentTranslation).where(
+                    ContentTranslation.id == translation_id
+                )
+            )
+        ).scalar_one_or_none()
+        if translation is None or translation.content_item_id != content_item_id:
+            raise ValueError("translation does not belong to this content item")
+
+    text = translation.body_text if translation is not None else item.body_text
+    reasons = await run_gates(session, item, text)
+
+    hard_block = any(
+        "income claims" in reason or "attribution missing" in reason
+        for reason in reasons
+    )
+    soft_block = any("media rights" in reason for reason in reasons)
+
+    if mode == "manual_review":
+        # Manual Review IS the gate (ТЗ §4.11): income claims / unknown
+        # rights / disputed material are allowed here pending approval.
+        status = "pending"
+        blocked_reason = "; ".join(reasons) or None
+    elif hard_block or (mode == "auto" and soft_block):
+        status = "blocked"
+        blocked_reason = "; ".join(reasons) or "compliance gate failed"
+    elif mode == "auto":
+        status = "approved"
+        blocked_reason = None
+    else:
+        # conditional: eligible pending approval
+        status = "pending"
+        blocked_reason = "; ".join(reasons) or None
+
+    publication = ContentPublication(
+        content_item_id=content_item_id,
+        translation_id=translation_id,
+        channel_id=channel_id,
+        mode=mode,
+        status=status,
+        blocked_reason=blocked_reason,
+        created_by=created_by,
+    )
+    session.add(publication)
+    await session.commit()
+    await session.refresh(publication)
+    return publication
+
+
+async def set_publication_status(
+    session: AsyncSession,
+    publication_id: int,
+    status: str,
+    actor_id: int | None = None,
+) -> Optional[ContentPublication]:
+    """Approve/reject a pending publication (content:publish)."""
+    publication = (
+        await session.execute(
+            select(ContentPublication).where(
+                ContentPublication.id == publication_id
+            )
+        )
+    ).scalar_one_or_none()
+    if publication is None or publication.status != "pending":
+        return None
+    if status not in ("approved", "rejected"):
+        raise ValueError(f"invalid publication status transition: {status!r}")
+    publication.status = status
+    if actor_id is not None:
+        publication.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(publication)
+    return publication
+
+
+def _publication_text(
+    publication: ContentPublication,
+    item: ContentItem,
+    translation: Optional[ContentTranslation],
+) -> str:
+    source = translation if translation is not None else item
+    return f"{source.title}\n\n{source.body_text}"[:4000]
+
+
+async def process_pending_publications(
+    bot: Any,
+    session_factory: Callable[[], AsyncSession],
+) -> dict[str, int]:
+    """Deliver approved publications to their Telegram channels (bot loop).
+
+    ``with_for_update(skip_locked=True)`` — safe for N bot instances on
+    PostgreSQL; row updates are operational delivery state (the attempt
+    row itself stays in the audit trail).
+    """
+    delivered = failed = 0
+    async with session_factory() as db:
+        rows = (
+            await db.execute(
+                select(ContentPublication, PublishingChannel, ContentItem)
+                .join(
+                    PublishingChannel,
+                    PublishingChannel.id == ContentPublication.channel_id,
+                )
+                .join(ContentItem, ContentItem.id == ContentPublication.content_item_id)
+                .outerjoin(
+                    ContentTranslation,
+                    ContentTranslation.id == ContentPublication.translation_id,
+                )
+                .where(
+                    ContentPublication.status == "approved",
+                    PublishingChannel.is_active.is_(True),
+                    PublishingChannel.kind == "telegram",
+                )
+                .with_for_update(of=ContentPublication, skip_locked=True)
+            )
+        ).all()
+        for publication, channel, item in rows:
+            translation = (
+                await db.execute(
+                    select(ContentTranslation).where(
+                        ContentTranslation.id == publication.translation_id
+                    )
+                )
+            ).scalar_one_or_none() if publication.translation_id is not None else None
+            text = _publication_text(publication, item, translation)
+            try:
+                message = await bot.send_message(
+                    chat_id=channel.chat_id, text=text
+                )
+                publication.status = "published"
+                publication.published_message_id = str(message.message_id)
+                publication.published_at = datetime.now(timezone.utc)
+                await db.commit()
+                delivered += 1
+            except Exception as exc:  # Telegram/network error → failed (retryable via re-approve? no: keep audit)
+                publication.status = "failed"
+                publication.blocked_reason = str(exc)[:255]
+                await db.commit()
+                failed += 1
+    return {"delivered": delivered, "failed": failed}
