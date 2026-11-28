@@ -466,3 +466,39 @@ async def retry_failed_publication(
     await session.commit()
     await session.refresh(publication)
     return publication
+
+
+async def process_scheduled_ingestion(
+    session_factory: Callable[[], AsyncSession],
+    fetcher: Callable[[str], Awaitable[list[dict[str, Any]]]] = default_rss_fetcher,
+) -> dict[str, Any]:
+    """Run ingestion for ALL active rss sources (scheduler/bot loop).
+
+    Per-source errors are tolerated and reported — one broken feed must not
+    stop the others (CONTENT_SOURCES.md §3)."""
+    async with session_factory() as db:
+        sources = (
+            await db.execute(
+                select(ContentSource).where(
+                    ContentSource.is_active.is_(True),
+                    ContentSource.kind == "rss",
+                )
+            )
+        ).scalars().all()
+    results: list[dict[str, Any]] = []
+    created_total = skipped_total = 0
+    for source in sources:
+        async with session_factory() as db:
+            try:
+                outcome = await ingest_source(db, source, fetcher)
+                created_total += outcome["created"]
+                skipped_total += outcome["skipped"]
+                results.append({"source": source.code, **outcome})
+            except Exception as exc:  # noqa: BLE001 — per-source tolerance
+                results.append({"source": source.code, "error": str(exc)[:200]})
+    return {
+        "sources_processed": len(sources),
+        "created": created_total,
+        "skipped": skipped_total,
+        "results": results,
+    }

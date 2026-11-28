@@ -12,7 +12,7 @@ REPORTING.md rule: facts, not cached hypotheses).
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +29,7 @@ from app.models.content import (
 from app.models.crm import FunnelStage, Lead, Team, UserFunnelStageHistory
 from app.models.identity import Role, User, UserRole
 from app.models.marketing import ShareLink, TouchEvent
+from app.models.audience import AiResult, Intent, UserIntent
 from app.models.registration import Consultation, RegistrationVerification
 from app.models.security import Consent
 from app.services.access import managed_team_ids, managed_team_user_ids, user_role_codes
@@ -422,3 +423,154 @@ async def retention_analytics(
         "note": "churn reasons are stored per rejected record (loss_reasons in "
         "the per-user summary); aggregation by reason — MVP-009+",
     }
+
+
+@router.get("/analytics/audience",
+            dependencies=[Depends(require_permission("analytics:read"))])
+async def audience_segments(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Audience segmentation from existing data (ТЗ §4.13 Audience): users
+    by country/locale, intents distribution, registration status facts.
+    Aggregated only — no PII rows (analyst-safe)."""
+    user_ids = await _scope_user_ids(principal, session)
+    uf = _user_filter(user_ids)
+
+    async def _group(model_col, base_condition):
+        rows = await session.execute(
+            select(model_col, func.count()).where(*([base_condition] if base_condition is not None else [])).group_by(model_col)
+        )
+        return {str(key): count for key, count in rows.all()}
+
+    by_country = await _group(User.country_code, uf)
+    by_locale = await _group(User.locale, uf)
+
+    intent_rows = await session.execute(
+        select(Intent.code, func.count(func.distinct(UserIntent.user_id)))
+        .join(UserIntent, UserIntent.intent_id == Intent.id)
+        .where(*([UserIntent.user_id.in_(user_ids)] if user_ids is not None else []))
+        .group_by(Intent.code)
+    )
+    by_intent = {code: count for code, count in intent_rows.all()}
+
+    verif_rows = await session.execute(
+        select(RegistrationVerification.status, func.count(func.distinct(RegistrationVerification.user_id)))
+        .where(*([RegistrationVerification.user_id.in_(user_ids)] if user_ids is not None else []))
+        .group_by(RegistrationVerification.status)
+    )
+    by_registration_status = {status: count for status, count in verif_rows.all()}
+
+    funnel_rows = await session.execute(
+        select(
+            UserFunnelStageHistory.funnel_type,
+            UserFunnelStageHistory.stage_code,
+            func.count(func.distinct(UserFunnelStageHistory.user_id)),
+        )
+        .where(*([UserFunnelStageHistory.user_id.in_(user_ids)] if user_ids is not None else []))
+        .group_by(
+            UserFunnelStageHistory.funnel_type,
+            UserFunnelStageHistory.stage_code,
+        )
+    )
+    by_funnel: dict[str, dict[str, int]] = {}
+    for ftype, code, count in funnel_rows.all():
+        by_funnel.setdefault(ftype, {})[code] = count
+
+    return {
+        "users_total": await _count(session, User, uf),
+        "by_country": by_country,
+        "by_locale": by_locale,
+        "by_intent": by_intent,
+        "by_registration_status": by_registration_status,
+        "funnel_reach": by_funnel,
+    }
+
+
+async def _require_owner(principal: Principal) -> None:
+    """ai_results.detail carries user free text (input_text) — owner-only
+    per the access matrix (owner = все данные проекта, ТЗ §4.8)."""
+    if isinstance(principal, ServicePrincipal):
+        return
+    if "owner" not in user_role_codes(principal):
+        from fastapi import HTTPException, status
+
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Owner role required for AI results detail",
+        )
+
+
+@router.get("/ai/stats",
+            dependencies=[Depends(require_permission("analytics:read"))])
+async def ai_stats(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Aggregated AI journal statistics — NO free-text exposure (PII)."""
+    by_task_rows = await session.execute(
+        select(AiResult.task_type, func.count()).group_by(AiResult.task_type)
+    )
+    by_task = {task: count for task, count in by_task_rows.all()}
+    by_model_rows = await session.execute(
+        select(AiResult.model, func.count()).group_by(AiResult.model)
+    )
+    by_model = {model: count for model, count in by_model_rows.all()}
+    review_rows = await session.execute(
+        select(AiResult.review_status, func.count())
+        .group_by(AiResult.review_status)
+    )
+    by_review = {
+        (status if status is not None else "null"): count
+        for status, count in review_rows.all()
+    }
+    total = await session.scalar(select(func.count()).select_from(AiResult)) or 0
+    return {"total": total, "by_task_type": by_task, "by_model": by_model, "by_review_status": by_review}
+
+
+@router.get("/ai/results",
+            dependencies=[Depends(require_permission("users:read"))])
+async def ai_results(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+    task_type: str | None = None,
+    review_status: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    """AI journal detail — OWNER ONLY (input_text carries user free text).
+
+    Service principal (bot/pipeline monitoring) is allowed."""
+    await _require_owner(principal)
+    filters = []
+    if task_type:
+        filters.append(AiResult.task_type == task_type)
+    if review_status:
+        filters.append(AiResult.review_status == review_status)
+    total = await session.scalar(
+        select(func.count()).select_from(AiResult).where(*filters)
+    )
+    rows = await session.execute(
+        select(AiResult)
+        .where(*filters)
+        .order_by(AiResult.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    items = [
+        {
+            "id": r.id,
+            "task_type": r.task_type,
+            "user_id": r.user_id,
+            "input_text": r.input_text,
+            "output_json": r.output_json,
+            "model": r.model,
+            "confidence": r.confidence,
+            "duration_ms": r.duration_ms,
+            "blocked_reason": r.blocked_reason,
+            "review_status": r.review_status,
+            "created_at": r.created_at,
+        }
+        for r in rows.scalars().all()
+    ]
+    return {"total": total or 0, "items": items}

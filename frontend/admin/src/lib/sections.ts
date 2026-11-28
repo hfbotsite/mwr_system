@@ -1,11 +1,7 @@
 export const RESERVED_SECTIONS = [
-  "Audience",
   "Geo Analytics",
-  "Campaigns",
   "Scheduler",
   "Translations",
-  "Compliance",
-  "AI Analytics",
 ] as const;
 
 export const SECTIONS = [
@@ -20,4 +16,8 @@ export const SECTIONS = [
   { href: "/content", key: "nav_content" },
   { href: "/studio", key: "nav_studio" },
   { href: "/reports", key: "nav_reports" },
+  { href: "/audience", key: "nav_audience" },
+  { href: "/campaigns", key: "nav_campaigns" },
+  { href: "/compliance", key: "nav_compliance" },
+  { href: "/ai-analytics", key: "nav_ai" },
 ] as const;
