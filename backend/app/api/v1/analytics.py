@@ -32,7 +32,12 @@ from app.models.marketing import ShareLink, TouchEvent
 from app.models.audience import AiResult, Intent, UserIntent
 from app.models.registration import Consultation, RegistrationVerification
 from app.models.security import Consent
-from app.services.access import managed_team_ids, managed_team_user_ids, user_role_codes
+from app.services.access import (
+    crm_visible_user_ids,
+    managed_team_ids,
+    managed_team_user_ids,
+    user_role_codes,
+)
 
 router = APIRouter()
 
@@ -189,12 +194,24 @@ async def funnel_analytics(
             .order_by(FunnelStage.position)
         )
     ).all()
+    # TM-scope (review MVP-009/MVP-012): team_manager sees only his team's
+    # users (plus lead-attributed users); owner/analyst/service → global
+    # aggregated reach (no PII rows).
+    user_ids = await crm_visible_user_ids(principal, session)
+    hist_condition = (
+        UserFunnelStageHistory.user_id.in_(user_ids)
+        if user_ids is not None
+        else None
+    )
     reach_rows = await session.execute(
         select(
             UserFunnelStageHistory.stage_code,
             func.count(func.distinct(UserFunnelStageHistory.user_id)),
         )
-        .where(UserFunnelStageHistory.funnel_type == funnel_type)
+        .where(
+            UserFunnelStageHistory.funnel_type == funnel_type,
+            *([hist_condition] if hist_condition is not None else []),
+        )
         .group_by(UserFunnelStageHistory.stage_code)
     )
     reach = {code: count for code, count in reach_rows.all()}
@@ -207,7 +224,6 @@ async def funnel_analytics(
         }
         for code, position, name_ru in stages
     ]
-    # Current-stage distribution: latest entry per user (python-side, MVP-012).
     hist_rows = (
         await session.execute(
             select(
@@ -215,7 +231,10 @@ async def funnel_analytics(
                 UserFunnelStageHistory.stage_code,
                 UserFunnelStageHistory.entered_at,
                 UserFunnelStageHistory.id,
-            ).where(UserFunnelStageHistory.funnel_type == funnel_type)
+            ).where(
+                UserFunnelStageHistory.funnel_type == funnel_type,
+                *([hist_condition] if hist_condition is not None else []),
+            )
         )
     ).all()
     latest: dict[int, str] = {}
@@ -244,8 +263,12 @@ async def campaign_analytics(
     """Performance Feedback per share link (ТЗ §4.11-9): touches → leads →
     registered users. Costs/CPC are not tracked in the MVP (no expenses
     entity yet) — reported as null."""
+    user_ids = await _scope_user_ids(principal, session)
+    links_stmt = select(ShareLink).order_by(ShareLink.id)
+    if user_ids is not None:
+        links_stmt = links_stmt.where(ShareLink.created_by.in_(user_ids))
     links = (
-        await session.execute(select(ShareLink).order_by(ShareLink.id))
+        await session.execute(links_stmt)
     ).scalars().all()
     out = []
     for link in links:
@@ -420,8 +443,10 @@ async def retention_analytics(
 ) -> dict:
     """Retention snapshot: registration status facts + retained reach
     (ТЗ §4.14 Retention/Churn; churn reasons live in rejected notes)."""
+    user_ids = await crm_visible_user_ids(principal, session)
     status_rows = await session.execute(
         select(RegistrationVerification.status, func.count())
+        .where(*([RegistrationVerification.user_id.in_(user_ids)] if user_ids is not None else []))
         .group_by(RegistrationVerification.status)
     )
     by_status = {status: count for status, count in status_rows.all()}

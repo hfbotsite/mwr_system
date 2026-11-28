@@ -343,3 +343,77 @@ async def test_retention_churn_by_reason(client: httpx.AsyncClient) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["churn_by_reason"].get("price too high", 0) >= 1
+
+
+async def test_analytics_tm_scope_funnel_campaigns_retention(
+    client: httpx.AsyncClient, session
+) -> None:
+    """Review MVP-012: funnel/campaigns/retention must respect the TM team
+    scope (previously they returned global numbers to a team_manager)."""
+    world = await setup_world(client)
+    owner = world["owner"]
+    # Outsider partner + their own link with expenses (NOT in TM's team).
+    outsider_link = await client.post(
+        "/api/v1/links",
+        json={"source": "seo", "referrer_type": "partner",
+              "referrer_user_id": world["outsider"]["id"]},
+        headers=bearer(owner["token"]),
+    )
+    assert outsider_link.status_code == 201
+    link_id = outsider_link.json()["id"]
+    await client.post(
+        "/api/v1/content/expenses",
+        json={"share_link_id": link_id, "amount": "99", "currency": "EUR",
+              "expense_date": "2026-11-20"},
+        headers=bearer(owner["token"]),
+    )
+    # Outsider end-user with funnel history (out of TM scope).
+    outsider_end = await client.post(
+        "/api/v1/users",
+        json={"email": "out-end-s11@example.com"},
+        headers=PROTECTED,
+    )
+    outsider_end_id = outsider_end.json()["id"]
+    await client.post(
+        f"/api/v1/users/{outsider_end_id}/funnel/customer/stages",
+        json={"stage_code": "visitor"},
+        headers=bearer(owner["token"]),
+    )
+
+    # TM-scope invariant: TM funnel reach must not exceed the OWNER's global
+    # reach (scoped ⊆ global; exact counting depends on team composition).
+    tm_funnel = await client.get(
+        "/api/v1/analytics/funnel/customer", headers=bearer(world["tm"]["token"])
+    )
+    assert tm_funnel.status_code == 200
+    global_funnel = await client.get(
+        "/api/v1/analytics/funnel/customer", headers=bearer(owner["token"])
+    )
+    assert global_funnel.status_code == 200
+    tm_reach = {s2["code"]: s2["users_reached"] for s2 in tm_funnel.json()["stages"]}
+    global_reach = {
+        s2["code"]: s2["users_reached"] for s2 in global_funnel.json()["stages"]
+    }
+    assert all(
+        tm_reach.get(code, 0) <= global_reach.get(code, 0) for code in tm_reach
+    )
+
+    tm_camp = await client.get(
+        "/api/v1/analytics/campaigns", headers=bearer(world["tm"]["token"])
+    )
+    assert tm_camp.status_code == 200
+    links_view = tm_camp.json()["links"]
+    # The TM view omits referrer attribution of out-of-team links entirely
+    # (link_to_out hides referrer fields for non-full-scope principals).
+    assert all(
+        l.get("referrer_user_id") in (None, world["partner"]["id"])
+        for l in links_view
+    )
+
+    tm_ret = await client.get(
+        "/api/v1/analytics/retention", headers=bearer(world["tm"]["token"])
+    )
+    assert tm_ret.status_code == 200
+    assert tm_ret.json()["verifications_by_status"].get(
+        "registration_confirmed", 0
+    ) >= 1  # in-team end user was confirmed

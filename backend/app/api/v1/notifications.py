@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import Principal, require_permission
+from app.core.auth import Principal, ServicePrincipal, require_permission
 from app.core.db import get_session
 from app.models.operations import Notification
 from app.schemas.operations import NotificationOut, NotificationSend
@@ -64,6 +64,7 @@ async def list_user_notifications(
              dependencies=[Depends(require_permission("notifications:send"))])
 async def retry_notification(
     notification_id: int,
+    principal: Principal = Depends(require_permission("notifications:send")),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Requeue a failed notification (failed -> pending; bot delivers again)."""
@@ -78,6 +79,10 @@ async def retry_notification(
         raise HTTPException(
             st.HTTP_404_NOT_FOUND, "Failed notification not found"
         )
+    # Row-level scope mirrors send/list: a team_manager may only touch users
+    # of his own teams (review MVP-012 — retry was missing the scope check).
+    if not isinstance(principal, ServicePrincipal):
+        await ensure_user_access(principal, session, notification.user_id)
     notification.status = "pending"
     notification.error = None
     await session.commit()

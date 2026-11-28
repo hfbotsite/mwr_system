@@ -7,24 +7,27 @@ export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8001";
 
 let token: string | null = null;
-let roles: string[] = [];
+let permissions: string[] = [];
 
-export function setAuth(newToken: string, newRoles: string[] = []): void {
+export function setAuth(newToken: string, newPermissions: string[] = []): void {
   token = newToken;
-  roles = newRoles;
+  permissions = newPermissions;
 }
 
 export function clearAuth(): void {
   token = null;
-  roles = [];
+  permissions = [];
 }
 
 export function getToken(): string | null {
   return token;
 }
 
+/** RBAC check against the user's PERMISSION codes (owner/TM/analyst …), NOT
+ * role codes — review MVP-012: the old implementation compared role codes
+ * against permission codes, so every UI gate was always false. */
 export function hasPermission(code: string): boolean {
-  return roles.includes(code);
+  return permissions.includes(code);
 }
 
 export class ApiError extends Error {
@@ -83,6 +86,5 @@ export async function login(email: string, password: string): Promise<Me> {
   };
   setAuth(data.access_token);
   const me = await apiFetch<Me>("/api/v1/auth/me");
-  roles = me.roles;
   return me;
 }

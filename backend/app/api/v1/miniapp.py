@@ -421,8 +421,11 @@ async def get_user_consents(
     )
 
 
-@router.delete("/me/intents/{intent_code}",
-               dependencies=[Depends(require_permission("funnel:write"))])
+# Self-service intent removal (ТЗ §4.4 — user correction): the Mini App
+# user acts on THEIR OWN intents only, without staff permissions — symmetric
+# with POST /me/intents (review MVP-012: funnel:write made the route
+# unusable for the target audience).
+@router.delete("/me/intents/{intent_code}")
 async def delete_own_intent(
     intent_code: str,
     principal: Principal = Depends(get_principal),

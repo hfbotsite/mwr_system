@@ -5,6 +5,7 @@
 """
 
 from fastapi import APIRouter
+from sqlalchemy import text
 
 from app.core.db import get_session_factory
 
