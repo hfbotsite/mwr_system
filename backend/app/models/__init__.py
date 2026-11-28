@@ -3,6 +3,7 @@
 from app.models.audience import AiResult, Intent, UserIntent
 from app.models.base import Base, TimestampMixin
 from app.models.content import (
+    CampaignExpense,
     ContentItem,
     ContentPublication,
     ContentSource,
@@ -73,4 +74,5 @@ __all__ = [
     "ContentTranslation",
     "PublishingChannel",
     "ContentPublication",
+    "CampaignExpense",
 ]

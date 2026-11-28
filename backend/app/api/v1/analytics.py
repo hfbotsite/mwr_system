@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
 from app.core.db import get_session
 from app.models.content import (
+    CampaignExpense,
     ContentPublication,
     ContentSource,
     ContentTranslation,
@@ -265,6 +266,23 @@ async def campaign_analytics(
                     )
                 )
             ) or 0
+        # D-013 interim: original currency stored as-is; costs grouped by
+        # currency WITHOUT conversion. CPC/CPL computed per currency only
+        # when the denominator (touches/leads) is positive.
+        expense_rows = await session.execute(
+            select(CampaignExpense.currency, func.sum(CampaignExpense.amount))
+            .where(CampaignExpense.share_link_id == link.id)
+            .group_by(CampaignExpense.currency)
+        )
+        costs = {currency: total for currency, total in expense_rows.all()}
+        cpc = {
+            currency: round(total / touches, 2) if touches > 0 else None
+            for currency, total in costs.items()
+        }
+        cpl = {
+            currency: round(total / leads_count, 2) if leads_count > 0 else None
+            for currency, total in costs.items()
+        }
         out.append(
             {
                 "share_link_id": link.id,
@@ -276,11 +294,24 @@ async def campaign_analytics(
                 "touches": touches,
                 "leads": leads_count,
                 "registered_users": registered,
-                "cost": None,  # expenses entity — future (CAMPAIGN_ANALYTICS)
-                "cpc": None,
+                "cost_by_currency": costs,
+                "cpc_by_currency": cpc,
+                "cpl_by_currency": cpl,
             }
         )
-    return {"links": out, "note": "costs/CPC require the campaign expenses entity (future)"}
+    total_expenses = (
+        await session.execute(
+            select(CampaignExpense.currency, func.sum(CampaignExpense.amount))
+            .group_by(CampaignExpense.currency)
+        )
+    ).all()
+    return {
+        "links": out,
+        "total_cost_by_currency": {
+            currency: total for currency, total in total_expenses
+        },
+        "note": "D-013 interim: costs grouped by original currency, no conversion",
+    }
 
 
 @router.get("/analytics/team",

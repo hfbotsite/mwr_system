@@ -18,7 +18,7 @@ media assets with rights_status != 'confirmed' block auto publication.
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
@@ -148,6 +148,29 @@ class ContentPublication(TimestampMixin, Base):
     blocked_reason: Mapped[str | None] = mapped_column(String(255))
     published_message_id: Mapped[str | None] = mapped_column(String(64))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[int | None] = mapped_column(
+        BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
+class CampaignExpense(TimestampMixin, Base):
+    """Campaign expense fact, append-only (D-013 interim: original currency
+    is stored as-is; aggregation groups by currency without conversion).
+
+    Attached to a share link (the attribution grain). Corrections are new
+    rows with a note — financial facts are never updated or deleted.
+    """
+
+    __tablename__ = "campaign_expenses"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    share_link_id: Mapped[int] = mapped_column(
+        BIGINT_PK, ForeignKey("share_links.id", ondelete="RESTRICT"), index=True
+    )
+    amount: Mapped[object] = mapped_column(Numeric(12, 2))
+    currency: Mapped[str] = mapped_column(String(3))
+    expense_date: Mapped[object] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(String(255))
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )

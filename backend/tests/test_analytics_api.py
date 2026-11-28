@@ -205,8 +205,8 @@ async def test_campaign_analytics_feedback(client: httpx.AsyncClient) -> None:
     assert data["links"], "at least one share link"
     first = data["links"][0]
     assert first["touches"] == 0  # no touches in this flow (bot tests cover them)
-    assert first["cost"] is None and first["cpc"] is None
-    assert "expenses" in data["note"]
+    assert first["cost_by_currency"] == {} and first["cpc_by_currency"] == {}
+    assert "D-013" in data["note"]
 
 
 async def test_team_analytics_metrics(client: httpx.AsyncClient) -> None:
