@@ -242,6 +242,28 @@ async def upsert_translation(
     created_by: int | None,
 ) -> ContentTranslation:
     """Current-state upsert per (item, language)."""
+    # Compliance gate (review MVP-012 — TOCTOU): a translation referenced by
+    # a pending/approved publication is frozen — editing it after gate
+    # approval would bypass income-claims/attribution checks at delivery
+    # time (AGENTS.md invariants 4–5).
+    active_pub = (
+        await session.execute(
+            select(ContentPublication.id).where(
+                ContentPublication.translation_id == (
+                    select(ContentTranslation.id).where(
+                        ContentTranslation.content_item_id == item_id,
+                        ContentTranslation.language == language,
+                    ).scalar_subquery()
+                ),
+                ContentPublication.status.in_(("pending", "approved")),
+            )
+        )
+    ).scalar_one_or_none()
+    if active_pub is not None:
+        raise ValueError(
+            "translation is referenced by a pending/approved publication — "
+            "reject or deliver it before editing"
+        )
     row = (
         await session.execute(
             select(ContentTranslation).where(

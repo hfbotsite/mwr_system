@@ -112,6 +112,7 @@ async def main() -> int:
 
     bot = Bot(token=settings.bot_token)
     dispatcher = build_dispatcher()
+    session_factory = get_session_factory()
 
     outbox_task = asyncio.create_task(run_outbox_poller(bot))
     publication_task = asyncio.create_task(run_publication_poller(bot))

@@ -286,3 +286,45 @@ async def ensure_user_profile_access(
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN, detail=FORBIDDEN_DETAIL
     )
+
+
+async def crm_visible_user_ids(
+    principal: Principal, session: AsyncSession
+) -> Optional[set[int]]:
+    """User ids whose CRM AGGREGATES (funnel/retention/overview counts) the
+    principal may see; ``None`` = unrestricted (owner/service/analyst —
+    aggregated global numbers without per-user detail).
+
+    team_manager → managed team users ∪ users whose leads are assigned to
+    managed team members (the lead-based CRM visibility from
+    ensure_user_access, lifted to aggregate level)."""
+    if isinstance(principal, ServicePrincipal):
+        return None
+    roles = user_role_codes(principal)
+    if "owner" in roles or "analyst" in roles:
+        return None
+    ids: set[int] = set()
+    if "team_manager" in roles:
+        team_users = await managed_team_user_ids(
+            session, await managed_team_ids(session, principal.user.id)
+        )
+        ids |= team_users
+        # Lead-based CRM visibility (mirrors ensure_user_access): users whose
+        # leads are assigned to managed team members are part of the TM's
+        # aggregates (review MVP-012 — retention was missing this branch).
+        rows = await session.execute(
+            select(Lead.user_id).where(
+                Lead.assigned_user_id.in_(team_users),
+                Lead.user_id.is_not(None),
+            )
+        )
+        ids |= set(rows.scalars().all())
+    if "partner" in roles or "sales_manager" in roles:
+        rows = await session.execute(
+            select(Lead.user_id).where(
+                Lead.assigned_user_id == principal.user.id,
+                Lead.user_id.is_not(None),
+            )
+        )
+        ids |= set(rows.scalars().all())
+    return ids
