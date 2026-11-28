@@ -33,11 +33,11 @@ async def test_seed_exactly_seven_system_roles(session) -> None:
 
 
 async def test_seed_permission_matrix(session) -> None:
-    """RBAC matrix v4 (MVP-004, ROLES_AND_PERMISSIONS.md): 16 permissions."""
+    """RBAC matrix v5 (MVP-007, ROLES_AND_PERMISSIONS.md): 17 permissions."""
     roles = {r.code: r for r in (await session.execute(select(Role))).scalars()}
     expected = {
         "owner": {
-            "roles:read", "users:read", "users:write",
+            "roles:read", "roles:assign", "users:read", "users:write",
             "teams:read", "teams:manage",
             "leads:read", "leads:create", "leads:assign",
             "funnel:read", "funnel:write",
@@ -75,7 +75,7 @@ async def test_seed_permission_matrix(session) -> None:
         for (code,) in (await session.execute(select(Permission.code))).all()
     }
     assert permissions == {
-        "roles:read", "users:read", "users:write",
+        "roles:read", "roles:assign", "users:read", "users:write",
         "teams:read", "teams:manage",
         "leads:read", "leads:create", "leads:assign",
         "funnel:read", "funnel:write",
