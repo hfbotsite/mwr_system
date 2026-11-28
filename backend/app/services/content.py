@@ -454,7 +454,7 @@ async def process_pending_publications(
             # item has confirmed photos — needs storage path resolution and
             # FSInputFile (see PUBLICATION_GATES.md). Currently text-only.
             try:
-                await bot.send_message(
+                message = await bot.send_message(
                     chat_id=channel.chat_id, text=text
                 )
                 publication.status = "published"
