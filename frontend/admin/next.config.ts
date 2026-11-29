@@ -37,6 +37,19 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  async rewrites() {
+    // Same-origin API proxy for local dev (and prod-behind-proxy): the
+    // browser talks to the Next.js origin only, so no CORS setup is needed
+    // in the backend. NEXT_PUBLIC_API_BASE_URL empty → apiFetch uses
+    // relative /api/v1/... URLs (see src/lib/api.ts).
+    const api = process.env.API_PROXY_ORIGIN ?? "http://127.0.0.1:8001";
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: `${api}/api/v1/:path*`,
+      },
+    ];
+  },
   async headers() {
     if (!isProd) {
       return [];
