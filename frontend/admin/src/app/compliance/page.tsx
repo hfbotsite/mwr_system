@@ -55,7 +55,7 @@ export default function CompliancePage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-semibold">Compliance</h1>
+      <h1 className="text-xl font-semibold">Комплаенс</h1>
       <div className="text-sm text-muted-foreground">
         Гейты публикаций, реестр прав на медиа, журнал AI (ТЗ §4.15, PUBLICATION_GATES.md).
       </div>

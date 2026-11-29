@@ -32,7 +32,7 @@ export default function AiAnalyticsPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">AI Analytics</h1>
+      <h1 className="text-xl font-semibold">AI-аналитика</h1>
       {!ownerOnly && (
         <div className="rounded-lg border p-4 text-sm text-muted-foreground">
           Детальный журнал AI (включая свободный текст пользователей) доступен
@@ -48,8 +48,8 @@ export default function AiAnalyticsPage() {
               <th className="py-2">ID</th>
               <th className="py-2">Задача</th>
               <th className="py-2">Модель</th>
-              <th className="py-2">Confidence</th>
-              <th className="py-2">Review</th>
+              <th className="py-2">Уверенность</th>
+              <th className="py-2">Проверка</th>
               <th className="py-2">Вход (усечено)</th>
               <th className="py-2">Создано</th>
             </tr>

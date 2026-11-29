@@ -59,7 +59,7 @@ export default function TeamsPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Team Management</h1>
+      <h1 className="text-xl font-semibold">Команды</h1>
       {error && <div className="text-destructive">{error}</div>}
       {canManage && (
         <div className="flex items-center gap-2 rounded border p-3 text-sm">
@@ -96,7 +96,7 @@ export default function TeamsPage() {
                       <div className="flex items-center gap-1">
                         <input
                           className="w-24 rounded border px-1 py-0.5"
-                          placeholder="user id"
+                          placeholder="ID пользователя"
                           value={memberUser}
                           onChange={(e) => setMemberUser(e.target.value)}
                         />

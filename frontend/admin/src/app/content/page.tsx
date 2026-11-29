@@ -108,7 +108,7 @@ export default function ContentPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-semibold">Content Intelligence</h1>
+      <h1 className="text-xl font-semibold">Контент-интеллект</h1>
       {error && <div className="text-destructive">{error}</div>}
       {message && <div className="text-sm text-green-600">{message}</div>}
 
@@ -226,16 +226,16 @@ export default function ContentPage() {
                         <div className="flex gap-1">
                           <button className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={() => void run(async () => {
                             await apiFetch(`/api/v1/content/publications/${p.id}/approve`, { method: "POST" });
-                          })}>Approve</button>
+                          })}>Одобрить</button>
                           <button className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={() => void run(async () => {
                             await apiFetch(`/api/v1/content/publications/${p.id}/reject`, { method: "POST" });
-                          })}>Reject</button>
+                          })}>Отклонить</button>
                         </div>
                       )}
                       {p.status === "failed" && (
                         <button className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={() => void run(async () => {
                           await apiFetch(`/api/v1/content/publications/${p.id}/retry`, { method: "POST" });
-                        }, "Публикация возвращена в очередь доставки")}>Retry</button>
+                        }, "Публикация возвращена в очередь доставки")}>Повторить</button>
                       )}
                     </td>
                   )}

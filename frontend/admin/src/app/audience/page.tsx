@@ -55,7 +55,7 @@ export default function AudiencePage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-semibold">Audience</h1>
+      <h1 className="text-xl font-semibold">Аудитория</h1>
       <div className="text-sm text-muted-foreground">
         Сегментация аудитории (агрегаты; скоуп: owner/analyst — все, TM — команда).
       </div>

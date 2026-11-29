@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import * as echarts from "echarts";
 
 import { apiFetch } from "@/lib/api";
 
@@ -16,46 +17,150 @@ interface Stats {
   consultations_total: number;
 }
 
+interface GeoCounts {
+  country_code: string;
+  users: number;
+}
+
+const PRIMARY = "#3056d3";
+
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
+  const [geo, setGeo] = useState<GeoCounts[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const leadsChartRef = useRef<HTMLDivElement | null>(null);
+  const geoChartRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    apiFetch<Stats>("/api/v1/admin/stats")
-      .then(setStats)
-      .catch((e) => setError(e instanceof Error ? e.message : "error"));
+    Promise.all([
+      apiFetch<Stats>("/api/v1/admin/stats"),
+      apiFetch<{ countries: GeoCounts[] }>("/api/v1/analytics/geo").catch(() => ({
+        countries: [],
+      })),
+    ])
+      .then(([statsResp, geoResp]) => {
+        setStats(statsResp);
+        setGeo(geoResp.countries);
+        setError(null);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "ошибка"));
   }, []);
 
-  if (error) return <div className="text-destructive">{error}</div>;
-  if (!stats) return <div>Загрузка…</div>;
+  // Charts (Apache ECharts — fixed project stack), PlainAdmin-style cards.
+  useEffect(() => {
+    if (!stats) return;
+    const charts: echarts.ECharts[] = [];
 
-  const cards: [string, string | number][] = [
-    ["Пользователи", stats.users_total],
-    ["Новые за 7 дней", stats.users_new_7d],
-    ["Personal-лиды", stats.leads_personal],
-    ["Central-лиды", stats.leads_central],
-    [
-      "Central-пул (не распределено)",
-      stats.leads_central_unassigned ?? "—",
-    ],
-    ["Команды", stats.teams_total],
-    ["Активные ссылки", stats.share_links_active],
-    ["Консультации", stats.consultations_total],
+    if (leadsChartRef.current) {
+      const leads = echarts.init(leadsChartRef.current);
+      leads.setOption({
+        tooltip: { trigger: "item" },
+        legend: { bottom: 0, textStyle: { color: "#64738b" } },
+        series: [
+          {
+            type: "pie",
+            radius: ["55%", "78%"],
+            center: ["50%", "44%"],
+            itemStyle: { borderRadius: 6, borderColor: "#fff", borderWidth: 2 },
+            label: { show: false },
+            data: [
+              { name: "Personal-лиды", value: stats.leads_personal, itemStyle: { color: PRIMARY } },
+              { name: "Central-лиды", value: stats.leads_central, itemStyle: { color: "#7fb0f5" } },
+            ],
+          },
+        ],
+      });
+      charts.push(leads);
+    }
+
+    if (geoChartRef.current && geo.length > 0) {
+      const sorted = [...geo].sort((a, b) => b.users - a.users).slice(0, 8);
+      const bar = echarts.init(geoChartRef.current);
+      bar.setOption({
+        grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
+        tooltip: {},
+        xAxis: {
+          type: "category",
+          data: sorted.map((c) => c.country_code),
+          axisLine: { lineStyle: { color: "#e5e9f2" } },
+          axisLabel: { color: "#64738b" },
+        },
+        yAxis: {
+          type: "value",
+          minInterval: 1,
+          axisLabel: { color: "#64738b" },
+          splitLine: { lineStyle: { color: "#eef1f9" } },
+        },
+        series: [
+          {
+            type: "bar",
+            barWidth: 26,
+            itemStyle: { color: PRIMARY, borderRadius: [4, 4, 0, 0] },
+            data: sorted.map((c) => c.users),
+          },
+        ],
+      });
+      charts.push(bar);
+    }
+
+    const onResize = () => charts.forEach((c) => c.resize());
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      charts.forEach((c) => c.dispose());
+    };
+  }, [stats, geo]);
+
+  if (error) return <div className="text-destructive">{error}</div>;
+  if (!stats) return <div className="text-muted-foreground">Загрузка…</div>;
+
+  const statCards: { label: string; value: string | number; hint: string }[] = [
+    { label: "Пользователи", value: stats.users_total, hint: "всего в системе" },
+    { label: "Новые пользователи", value: stats.users_new_7d, hint: "за последние 7 дней" },
+    { label: "Personal-лиды", value: stats.leads_personal, hint: "закреплены за партнёрами" },
+    { label: "Central-лиды", value: stats.leads_central, hint: "общий пул" },
+    {
+      label: "Central-пул",
+      value: stats.leads_central_unassigned ?? "—",
+      hint: "не распределено",
+    },
+    { label: "Команды", value: stats.teams_total, hint: "всего" },
+    { label: "Активные ссылки", value: stats.share_links_active, hint: "share links" },
+    { label: "Консультации", value: stats.consultations_total, hint: "всего" },
   ];
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Dashboard</h1>
+    <div className="space-y-5">
       <div className="text-sm text-muted-foreground">
         Скоуп: {stats.scope === "global" ? "все данные проекта" : "ваша команда"}
       </div>
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        {cards.map(([label, value]) => (
-          <div key={label} className="rounded-lg border p-4">
-            <div className="text-2xl font-semibold">{value}</div>
-            <div className="text-sm text-muted-foreground">{label}</div>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {statCards.map((card) => (
+          <div
+            key={card.label}
+            className="rounded-lg border bg-card p-4 shadow-sm"
+          >
+            <div className="text-3xl font-bold text-foreground">{card.value}</div>
+            <div className="mt-1 text-sm font-medium text-foreground">{card.label}</div>
+            <div className="text-xs text-muted-foreground">{card.hint}</div>
           </div>
         ))}
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-lg border bg-card p-4 shadow-sm">
+          <h2 className="mb-2 font-semibold">Лиды по типам</h2>
+          <div ref={leadsChartRef} className="h-72" />
+        </div>
+        <div className="rounded-lg border bg-card p-4 shadow-sm">
+          <h2 className="mb-2 font-semibold">Пользователи по странам (топ-8)</h2>
+          {geo.length > 0 ? (
+            <div ref={geoChartRef} className="h-72" />
+          ) : (
+            <div className="flex h-72 items-center justify-center text-sm text-muted-foreground">
+              Данных по странам пока нет
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

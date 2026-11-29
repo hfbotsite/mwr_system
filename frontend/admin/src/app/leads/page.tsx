@@ -66,7 +66,7 @@ export default function LeadsPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Leads CRM</h1>
+      <h1 className="text-xl font-semibold">Лиды (CRM)</h1>
       {error && <div className="text-destructive">{error}</div>}
       <div className="flex items-center gap-2 text-sm">
         <span>Тип:</span>
@@ -132,7 +132,7 @@ export default function LeadsPage() {
                       <div className="flex items-center gap-1">
                         <input
                           className="w-24 rounded border px-1 py-0.5"
-                          placeholder="user id"
+                          placeholder="ID пользователя"
                           value={assignTarget}
                           onChange={(e) => setAssignTarget(e.target.value)}
                         />

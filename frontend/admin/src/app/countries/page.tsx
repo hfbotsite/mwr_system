@@ -47,7 +47,7 @@ export default function CountriesPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Countries (D-004)</h1>
+      <h1 className="text-xl font-semibold">Страны (справочник D-004)</h1>
       {error && <div className="text-destructive">{error}</div>}
       {rows && (
         <table className="w-full text-sm">

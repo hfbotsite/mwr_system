@@ -115,13 +115,13 @@ function Table({ rows }: { rows: LinkRow[] }) {
         <tr className="border-b text-left text-muted-foreground">
           <th className="py-2">Код</th>
           <th className="py-2">Источник</th>
-          <th className="py-2">Ad Group</th>
-          <th className="py-2">Creative</th>
-          <th className="py-2">Referrer</th>
+          <th className="py-2">Группа объявлений</th>
+          <th className="py-2">Креатив</th>
+          <th className="py-2">Реферер</th>
           <th className="py-2">Касания</th>
           <th className="py-2">Лиды</th>
           <th className="py-2">Зарегистр.</th>
-          <th className="py-2">Cost</th>
+          <th className="py-2">Расход</th>
           <th className="py-2">Активна</th>
         </tr>
       </thead>

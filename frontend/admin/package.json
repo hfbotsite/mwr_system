@@ -11,6 +11,7 @@
   "dependencies": {
     "class-variance-authority": "^0.7.1",
     "cn": "^0.4.0",
+    "echarts": "^6.1.0",
     "lucide-react": "^1.78.0",
     "maplibre-gl": "6.20.0",
     "next": "16.4.6",

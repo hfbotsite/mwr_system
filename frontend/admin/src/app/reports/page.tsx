@@ -130,14 +130,14 @@ export default function ReportsPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-xl font-semibold">Reports</h1>
+      <h1 className="text-xl font-semibold">Отчёты</h1>
       <div className="text-sm text-muted-foreground">
         Только подтверждённые факты из БД (ТЗ §4.14); null = данных нет.
       </div>
 
       {overview && (
         <section className="rounded-lg border p-4">
-          <h2 className="mb-2 font-medium">Overview</h2>
+          <h2 className="mb-2 font-medium">Обзор</h2>
           <Table
             head={["Метрика", "Значение"]}
             rows={Object.entries(overview).map(([k, v]) => [k, v as string | number])}
@@ -213,7 +213,7 @@ export default function ReportsPage() {
 
       {retention && (
         <section className="rounded-lg border p-4">
-          <h2 className="mb-2 font-medium">Retention</h2>
+          <h2 className="mb-2 font-medium">Удержание</h2>
           <Table
             head={["Статус верификации", "Фактов"]}
             rows={Object.entries(retention.verifications_by_status)}

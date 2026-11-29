@@ -74,7 +74,7 @@ export default function LinksPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Traffic Sources — Share Links (D-015)</h1>
+      <h1 className="text-xl font-semibold">Источники трафика — Share Links (D-015)</h1>
       {error && <div className="text-destructive">{error}</div>}
       {createdUrl && (
         <div className="rounded border p-2 text-sm">
@@ -95,7 +95,7 @@ export default function LinksPage() {
             <option value="user">user</option>
           </select>
           {referrerType !== "system" && (
-            <input className="w-28 rounded border px-2 py-1" placeholder="user id" value={referrerId} onChange={(e) => setReferrerId(e.target.value)} />
+            <input className="w-28 rounded border px-2 py-1" placeholder="ID пользователя" value={referrerId} onChange={(e) => setReferrerId(e.target.value)} />
           )}
           <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void create()}>
             Создать ссылку
@@ -110,7 +110,7 @@ export default function LinksPage() {
               <th className="py-2">Код</th>
               <th className="py-2">Источник</th>
               <th className="py-2">Кампания</th>
-              <th className="py-2">Referrer</th>
+              <th className="py-2">Реферер</th>
               <th className="py-2">Активна</th>
               {canManage && <th className="py-2">Действия</th>}
             </tr>

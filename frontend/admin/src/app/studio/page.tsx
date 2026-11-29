@@ -157,7 +157,7 @@ export default function StudioPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Content Studio</h1>
+      <h1 className="text-xl font-semibold">Студия контента</h1>
       {error && <div className="text-destructive">{error}</div>}
       {message && <div className="text-sm text-green-600">{message}</div>}
       {canManage && (

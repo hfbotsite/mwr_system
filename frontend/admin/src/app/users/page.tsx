@@ -57,7 +57,7 @@ export default function UsersPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Users &amp; Roles</h1>
+      <h1 className="text-xl font-semibold">Пользователи и роли</h1>
       <div className="flex gap-2">
         <input
           className="w-72 rounded border px-3 py-1 text-sm"
@@ -84,7 +84,7 @@ export default function UsersPage() {
                 <th className="py-2">ID</th>
                 <th className="py-2">Email</th>
                 <th className="py-2">Имя</th>
-                <th className="py-2">Locale</th>
+                <th className="py-2">Язык</th>
                 <th className="py-2">Страна</th>
                 <th className="py-2">Статус</th>
               </tr>
