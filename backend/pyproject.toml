@@ -16,7 +16,8 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "email-validator>=2.1",
-    "python-multipart>=0.0.9",
+    # CVE-2024-53981 fixed in 0.0.18; CVE-2026-40347 and CVE-2026-42561 fixed in 0.0.27
+    "python-multipart>=0.0.27",
     # Router bot (MVP-004); Telegram-free service tests do not import it.
     "aiogram>=3.13",
 ]

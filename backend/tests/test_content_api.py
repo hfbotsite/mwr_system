@@ -294,8 +294,8 @@ async def test_media_upload_validation_happy_path_and_permissions(
     client: httpx.AsyncClient, monkeypatch, tmp_path
 ) -> None:
     """POST /content/items/{id}/media/upload (MVP-013): content-type /
-    extension / permission checks; happy path stores the file and creates a
-    confirmed-rights MediaAsset."""
+    extension / permission / magic-byte checks; happy path stores the file
+    and creates a confirmed-rights MediaAsset."""
     monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
     cm = await make_content_manager(client, "cm-mu@example.com")
     partner = await make_user(client, "p-mu@example.com", role_codes=["partner"])
@@ -330,17 +330,34 @@ async def test_media_upload_validation_happy_path_and_permissions(
     )
     assert bad_ext.status_code == 422
 
+    # Non-image bytes under a valid declared type/extension → 422
+    # (magic-byte sniffing — content_type/filename are client-declared).
+    bad_magic = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("post.jpg", b"not-an-image", "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert bad_magic.status_code == 422
+
+    # Over the 10 MiB size cap → 422.
+    oversize = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("post.jpg", b"\xff\xd8\xff" + b"\x00" * (10 * 1024 * 1024), "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert oversize.status_code == 422
+
     # Happy path: stored on disk, MediaAsset created with confirmed rights.
     ok = await client.post(
         f"/api/v1/content/items/{item_id}/media/upload",
-        files={"file": ("post.jpg", b"fake-jpeg-bytes", "image/jpeg")},
+        files={"file": ("post.jpg", b"\xff\xd8\xff\xe0" + b"payload", "image/jpeg")},
         headers=bearer(cm["token"]),
     )
     assert ok.status_code == 201
     body = ok.json()
     assert body["rights_status"] == "confirmed"
     stored = tmp_path / body["file_key"]
-    assert stored.is_file() and stored.read_bytes() == b"fake-jpeg-bytes"
+    assert stored.is_file() and stored.read_bytes() == b"\xff\xd8\xff\xe0" + b"payload"
 
     listed = await client.get("/api/v1/media/assets", headers=bearer(cm["token"]))
     assert listed.status_code == 200

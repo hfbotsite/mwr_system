@@ -22,6 +22,11 @@ COPY alembic ./alembic
 RUN python -m pip install --no-cache-dir --no-deps -e .
 
 RUN useradd --create-home --shell /bin/bash appuser
+# Media storage root (MVP-013): pre-create owned by appuser so the first
+# mount of the tgi_media named volume inherits the ownership (Docker copies
+# image content+ownership into an empty named volume; a root-owned volume
+# would make uploads fail with PermissionError under USER appuser).
+RUN mkdir -p /app/media_storage && chown appuser:appuser /app/media_storage
 USER appuser
 
 EXPOSE 8000

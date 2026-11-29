@@ -14,6 +14,7 @@ from app.core.db import get_session
 from app.models.content import ContentItem, MediaAsset
 from app.services.media_storage import (
     validate_upload,
+    sniff_media_magic,
     save_media_file,
 )
 
@@ -54,12 +55,17 @@ async def upload_media(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, error)
 
     content = await file.read()
+    magic_error = sniff_media_magic(content)
+    if magic_error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, magic_error)
+
     file_key = save_media_file(item_id, file.filename or "photo.jpg", content)
 
     asset = MediaAsset(
         content_item_id=item_id,
         file_key=file_key,
         rights_status="confirmed",  # own staff upload
+        rights_note="own staff upload",
         created_by=_actor_id(principal),
     )
     session.add(asset)

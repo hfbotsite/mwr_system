@@ -38,6 +38,11 @@ from app.services.media_storage import resolve_media_path
 
 CLASSIFIER_MODEL = "content-classifier-v1"
 
+# Telegram caption limit for photo posts: only this window is actually
+# published, so compliance gates that scan the full text must also hold
+# inside it (attribution gate below).
+TELEGRAM_CAPTION_LIMIT = 1024
+
 # Gate 1: income-claims scan (INCOME_CLAIMS.md). Only Manual Review may
 # carry such material — never auto/conditional.
 INCOME_CLAIM_PATTERNS = [
@@ -137,6 +142,23 @@ async def run_gates(
         reasons.append(f"income claims detected ({claim}) — manual_review only")
     if not _has_attribution(text):
         reasons.append("attribution missing — manual_review only")
+    elif not _has_attribution(f"{item.title}\n\n{text}"[:TELEGRAM_CAPTION_LIMIT]):
+        # Photo posts publish only the first 1024 chars (caption): if the
+        # attribution marker falls beyond the caption window, the published
+        # post would silently lose it (invariant 2 / D-016) → hard gate.
+        # Only when a confirmed photo exists — text posts are not capped.
+        confirmed = (
+            await session.execute(
+                select(MediaAsset.id).where(
+                    MediaAsset.content_item_id == item.id,
+                    MediaAsset.rights_status == "confirmed",
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if confirmed is not None:
+            reasons.append(
+                "attribution beyond photo caption limit — manual_review only"
+            )
     unconfirmed = (
         (
             await session.execute(
@@ -339,7 +361,7 @@ async def request_publication(
     reasons = await run_gates(session, item, text)
 
     hard_block = any(
-        "income claims" in reason or "attribution missing" in reason
+        "income claims" in reason or "attribution" in reason
         for reason in reasons
     )
     soft_block = any("media rights" in reason for reason in reasons)
@@ -451,10 +473,12 @@ async def process_pending_publications(
                 )
             ).scalar_one_or_none() if publication.translation_id is not None else None
             text = _publication_text(publication, item, translation)
-            # Photo delivery: the FIRST confirmed-rights asset is sent as the
-            # post photo with the text as caption (1024-char Telegram limit).
-            # The Studio form uploads one photo per post; media groups for
-            # multi-photo posts are a later increment (TODO MVP-014).
+            # Photo delivery: the LATEST confirmed-rights asset (highest id =
+            # most recent upload — re-uploading a fixed photo heals a failed
+            # delivery via retry). Sent as the post photo with the text as
+            # caption (1024-char Telegram limit). The Studio form uploads one
+            # photo per post; media groups for multi-photo posts are a later
+            # increment (TODO MVP-014).
             photo = (
                 await db.execute(
                     select(MediaAsset)
@@ -462,7 +486,7 @@ async def process_pending_publications(
                         MediaAsset.content_item_id == item.id,
                         MediaAsset.rights_status == "confirmed",
                     )
-                    .order_by(MediaAsset.id)
+                    .order_by(MediaAsset.id.desc())
                     .limit(1)
                 )
             ).scalar_one_or_none()
@@ -479,7 +503,7 @@ async def process_pending_publications(
                     message = await bot.send_photo(
                         chat_id=channel.chat_id,
                         photo=FSInputFile(file_path),
-                        caption=text[:1024],
+                        caption=text[:TELEGRAM_CAPTION_LIMIT],
                     )
                 else:
                     message = await bot.send_message(
@@ -490,7 +514,7 @@ async def process_pending_publications(
                 publication.published_at = datetime.now(timezone.utc)
                 await db.commit()
                 delivered += 1
-            except Exception as exc:  # Telegram/network error → failed (retryable via re-approve? no: keep audit)
+            except Exception as exc:  # Telegram/network/storage error → failed; retry_failed_publication requeues it
                 publication.status = "failed"
                 publication.blocked_reason = str(exc)[:255]
                 await db.commit()

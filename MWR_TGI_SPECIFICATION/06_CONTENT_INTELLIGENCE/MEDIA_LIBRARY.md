@@ -11,10 +11,13 @@
 
 ## 2. Загрузка фото (MVP-013)
 
-- `POST /api/v1/content/items/{item_id}/media/upload` — multipart/form-data (`content:manage`); jpeg/png/webp ≤ 10 МБ; item проверяется на существование (404).
-- Хранение — локальная директория (`MEDIA_STORAGE_DIR`, по умолчанию `./media_storage`), ключ `media_assets.file_key` относительный; защита от path traversal (`resolve_media_path`). S3-адаптер заменяет хранение при выделении бакета (ключ уже смоделирован).
-- Собственная загрузка персоналом → `rights_status = 'confirmed'` сразу (права у платформы).
-- Delivery: при наличии подтверждённого фото бот отправляет пост через `send_photo` (текст — caption, ≤ 1024 символов); если файл отсутствует в хранилище — публикация `failed` (без тихой отправки текстом; retry возвращает в `approved`).
+- `POST /api/v1/content/items/{item_id}/media/upload` — multipart/form-data (`content:manage`); jpeg/png/webp ≤ 10 МБ; item проверяется на существование (404). Валидация: объявленный content-type + расширение **и** magic-байты содержимого (клиентские заголовки — не доверенный источник). Основание прав — `rights_note='own staff upload'` (D-027).
+- Хранение — локальная директория (`MEDIA_STORAGE_DIR`, реальная env-переменная, не поле Settings — см. D-028-комментарий в коде), ключ `media_assets.file_key` относительный с POSIX-разделителями; защита от path traversal (`resolve_media_path`). S3-адаптер заменяет хранение при выделении бакета (ключ уже смоделирован).
+- Собственная загрузка персоналом → `rights_status = 'confirmed'` сразу (права у платформы, D-027).
+- Delivery (D-028): бот отправляет **новейший** confirmed-ассет (max id — «последняя загрузка = актуальное фото»; перезагрузка фото + retry разрывает failed-цикл) через `send_photo` (текст — caption, ≤ 1024 символов). Файл отсутствует/недоступен → публикация `failed` (без тихой отправки текстом; retry → `approved`).
+- **Caption-гейт**: у фото-поста приписка Independent Distributor обязана попадать в первые 1024 символа caption (title + body); иначе hard-блок auto/conditional («attribution beyond photo caption limit»), Manual Review доступен. Текстовые посты (4000) не ограничены этим гейтом.
+- Отзыв прав после approve (`rights_status` → denied): фото не выбирается — уходит текст (консервативно); восстановление фото — вернуть confirmed + retry.
+- Известные ограничения (принятые, security-гейт): квота на число загрузок per item отсутствует (staff-only пермишен); orphan-файл при сбое commit после записи — cleanup не реализован.
 
 ## 3. Отложено
 

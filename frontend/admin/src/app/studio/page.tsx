@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect -- data-fetch-on-mount (auth-gated admin page) */
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { apiFetch, hasPermission } from "@/lib/api";
 
@@ -52,6 +52,7 @@ export default function StudioPage() {
   const [postMode, setPostMode] = useState<"auto" | "conditional" | "manual_review">("manual_review");
   const [photo, setPhoto] = useState<File | null>(null);
   const [posting, setPosting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -81,6 +82,14 @@ export default function StudioPage() {
   async function createPhotoPost() {
     if (!postChannel) {
       setError("Выберите канал публикации");
+      return;
+    }
+    if (photo && photo.size > 10 * 1024 * 1024) {
+      setError("Фото больше 10 МБ — сервер отклонит файл");
+      return;
+    }
+    if (photo && !["image/jpeg", "image/png", "image/webp"].includes(photo.type)) {
+      setError("Поддерживаются только JPEG/PNG/WebP");
       return;
     }
     setPosting(true);
@@ -115,6 +124,7 @@ export default function StudioPage() {
       setPostTitle("");
       setPostBody("");
       setPhoto(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "error");
@@ -190,6 +200,7 @@ export default function StudioPage() {
               <option value="auto">auto</option>
             </select>
             <input
+              ref={fileInputRef}
               className="text-sm"
               type="file"
               accept="image/jpeg,image/png,image/webp"

@@ -400,3 +400,85 @@ async def test_delivery_missing_photo_file_fails(
         retried = await retry_failed_publication(fresh, publication.id)
         assert retried is not None and retried.status == "approved"
 
+
+async def test_gates_caption_truncation_blocks_auto(session) -> None:
+    """Attribution beyond the 1024-char caption window on a PHOTO post →
+    hard gate: auto/conditional blocked, manual_review allowed. Without a
+    confirmed photo the same long text stays eligible for auto (text posts
+    are capped at 4000, not 1024)."""
+    from app.services.media_storage import save_media_file
+
+    body = (
+        "Красивые направления и отели к отпуску. "
+        + "Планируйте отпуск заранее. " * 45
+        + ATTRIBUTION_NOTE
+    )
+    item = await make_item(session, title="Длинный пост с фото", body=body)
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key="x/ok.jpg",
+                   rights_status="confirmed")
+    )
+    await session.commit()
+    channel = await make_channel(session, code="telegram_cap", chat_id="@cap")
+    blocked = await request_publication(session, item.id, None, channel.id, "auto", None)
+    assert blocked.status == "blocked"
+    assert "attribution beyond photo caption limit" in blocked.blocked_reason
+    conditional = await request_publication(
+        session, item.id, None, channel.id, "conditional", None
+    )
+    assert conditional.status == "blocked"
+    manual = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None
+    )
+    assert manual.status == "pending"
+
+    # Same long text, NO confirmed photo → the caption gate does not apply.
+    no_photo = await make_item(session, title="Длинный текст без фото", body=body)
+    channel2 = await make_channel(session, code="telegram_cap2", chat_id="@cap2")
+    approved = await request_publication(session, no_photo.id, None, channel2.id, "auto", None)
+    assert approved.status == "approved"
+
+
+async def test_delivery_uses_latest_confirmed_asset(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Delivery picks the NEWEST confirmed asset: re-uploading a working
+    photo heals a failed delivery (retry picks the fresh file, not the
+    stale one with the lower id)."""
+    from app.services.media_storage import save_media_file
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_na", chat_id="@latest")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/latest")
+    stale = save_media_file(item.id, "stale.jpg", b"old")
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key=stale, rights_status="confirmed")
+    )
+    await session.commit()
+    (tmp_path / stale).unlink()  # the stale file is gone → old behavior failed here forever
+
+    fresh = save_media_file(item.id, "fresh.jpg", b"new")
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key=fresh, rights_status="confirmed")
+    )
+    await session.commit()
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+    assert publication.status == "approved"
+
+    class LatestBot:
+        async def send_photo(self, chat_id, photo, caption=None):
+            assert Path(photo.path) == tmp_path / fresh
+            return FakeMessage()
+
+    outcome = await process_pending_publications(LatestBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+    row = (
+        await session.execute(
+            select(ContentPublication.status).where(
+                ContentPublication.id == publication.id
+            )
+        )
+    ).first()
+    assert row.status == "published"
+

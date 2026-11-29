@@ -21,7 +21,8 @@
 ## 3. Delivery
 
 - Bot-поллер доставляет `approved` в активные Telegram-каналы (`publishing_channels.chat_id`) — статус `published` (+message_id) или `failed` (+ошибка ≤255).
-- Фото (MVP-013): при наличии `media_assets` с `rights_status = 'confirmed'` — `send_photo` с текстом в caption (≤ 1024 символов); файл недоступен → `failed` (без тихой текстовой отправки; retry → `approved`).
+- Фото (MVP-013): при наличии `media_assets` с `rights_status = 'confirmed'` — `send_photo` с текстом в caption (≤ 1024 символов; **новейший** ассет по id — D-028); файл недоступен → `failed` (без тихой текстовой отправки; retry → `approved`). Отзыв прав после approve → уходит текст (консервативно, D-028).
+- **Caption-гейт** (гейт-волна MVP-013, инвариант 2/D-016): у фото-поста приписка обязана попадать в первые 1024 символа caption — иначе auto/conditional → `blocked` («attribution beyond photo caption limit»), Manual Review доступен.
 - Append-only попыток: blocked/rejected остаются в аудите; повтор — новая публикация (failed-доставка — retry в `approved`, гейты не перезапускаются).
 - `source` доставки: сервисный principal (актор NULL).
 
