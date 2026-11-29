@@ -32,7 +32,7 @@ interface Selection {
   count: number;
 }
 
-const DATA_URL = "/geo/eurasia.json";
+const DATA_URL = "/geo/world.json";
 
 function buildSources(geo: EurasiaCollection, counts: Record<string, number>) {
   const features = geo.features.map(
@@ -142,14 +142,22 @@ export default function GeoPage() {
             sources: {},
             layers: [{ id: "bg", type: "background", paint: { "background-color": "#0b1220" } }],
           },
-          center: [60, 47],
-          zoom: 1.9,
+          center: [20, 25],
+          zoom: 1.1,
           attributionControl: false,
         });
         mapRef.current = map;
         map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
 
         map.on("load", () => {
+          // World view: all continents fit the viewport.
+          map.fitBounds(
+            [
+              [-170, -58],
+              [185, 84],
+            ],
+            { padding: 16, duration: 0 },
+          );
           if (cancelled) return;
           map.addSource("eurasia", {
             type: "geojson",
