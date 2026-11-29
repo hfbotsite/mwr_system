@@ -417,3 +417,123 @@ async def test_analytics_tm_scope_funnel_campaigns_retention(
     assert tm_ret.json()["verifications_by_status"].get(
         "registration_confirmed", 0
     ) >= 1  # in-team end user was confirmed
+
+
+async def test_geo_distribution_and_country_users(client) -> None:
+    """Geo Analytics (MVP-015): /analytics/geo — per-country aggregates
+    (analytics:read, analyst-safe); /analytics/geo/{code}/users — PII rows
+    behind users:read; TM sees only his scoped subset."""
+    world = await setup_world(client)
+    for email, cc in [
+        ("geo-ru@example.com", "RU"),
+        ("geo-de1@example.com", "DE"),
+        ("geo-de2@example.com", "DE"),
+    ]:
+        created = await client.post(
+            "/api/v1/users",
+            json={"email": email, "display_name": email.split("@")[0],
+                  "country_code": cc},
+            headers=PROTECTED,
+        )
+        assert created.status_code == 201, created.text
+
+    assert (
+        await client.get("/api/v1/analytics/geo")
+    ).status_code == 401
+
+    owner_geo = await client.get(
+        "/api/v1/analytics/geo", headers=bearer(world["owner"]["token"])
+    )
+    assert owner_geo.status_code == 200
+    counts = {c["country_code"]: c["users"] for c in owner_geo.json()["countries"]}
+    assert counts.get("DE") == 2 and counts.get("RU") == 1
+
+    analyst_geo = await client.get(
+        "/api/v1/analytics/geo", headers=bearer(world["analyst"]["token"])
+    )
+    assert analyst_geo.status_code == 200
+    assert {
+        c["country_code"]: c["users"] for c in analyst_geo.json()["countries"]
+    } == counts
+
+    partner_geo = await client.get(
+        "/api/v1/analytics/geo", headers=bearer(world["partner"]["token"])
+    )
+    assert partner_geo.status_code == 403
+    assert "analytics:read" in partner_geo.json()["detail"]
+
+    # TM: team users have no country set → DE/RU must NOT leak into the
+    # scoped aggregates.
+    tm_geo = await client.get(
+        "/api/v1/analytics/geo", headers=bearer(world["tm"]["token"])
+    )
+    assert tm_geo.status_code == 200
+    tm_counts = {c["country_code"]: c["users"] for c in tm_geo.json()["countries"]}
+    assert "DE" not in tm_counts and "RU" not in tm_counts
+
+    # Country users (popup): case-insensitive code, PII behind users:read.
+    owner_users = await client.get(
+        "/api/v1/analytics/geo/de/users",
+        headers=bearer(world["owner"]["token"]),
+    )
+    assert owner_users.status_code == 200
+    data = owner_users.json()
+    assert data["country_code"] == "DE" and data["total"] == 2
+    assert {u["email"] for u in data["items"]} == {
+        "geo-de1@example.com", "geo-de2@example.com"
+    }
+    assert {"id", "email", "display_name", "status", "locale"} <= set(
+        data["items"][0]
+    )
+
+    analyst_users = await client.get(
+        "/api/v1/analytics/geo/DE/users",
+        headers=bearer(world["analyst"]["token"]),
+    )
+    assert analyst_users.status_code == 403
+    assert "users:read" in analyst_users.json()["detail"]
+
+    partner_users = await client.get(
+        "/api/v1/analytics/geo/DE/users",
+        headers=bearer(world["partner"]["token"]),
+    )
+    assert partner_users.status_code == 403
+
+
+async def test_geo_country_users_tm_scoped(client) -> None:
+    """TM sees only his teams' users in the country popup (D-018 interim
+    scope, same as GET /users); owner sees everyone."""
+    world = await setup_world(client)
+    in_team = await client.post(
+        "/api/v1/users",
+        json={"email": "geo-team-de@example.com", "display_name": "Team DE",
+              "country_code": "DE"},
+        headers=PROTECTED,
+    )
+    outsider = await client.post(
+        "/api/v1/users",
+        json={"email": "geo-out-de@example.com", "display_name": "Out DE",
+              "country_code": "DE"},
+        headers=PROTECTED,
+    )
+    team_id = world["team_id"]
+    added = await client.post(
+        f"/api/v1/teams/{team_id}/members",
+        json={"user_id": in_team.json()["id"], "team_role": "partner"},
+        headers=bearer(world["owner"]["token"]),
+    )
+    assert added.status_code in (200, 201), added.text
+
+    owner_view = await client.get(
+        "/api/v1/analytics/geo/DE/users",
+        headers=bearer(world["owner"]["token"]),
+    )
+    assert owner_view.json()["total"] == 2
+
+    tm_view = await client.get(
+        "/api/v1/analytics/geo/DE/users",
+        headers=bearer(world["tm"]["token"]),
+    )
+    assert tm_view.status_code == 200
+    items = tm_view.json()["items"]
+    assert {u["email"] for u in items} == {"geo-team-de@example.com"}

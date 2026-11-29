@@ -35,6 +35,7 @@ from app.models.security import Consent
 from app.services.access import (
     crm_visible_user_ids,
     managed_team_ids,
+    visible_user_ids,
     managed_team_user_ids,
     user_role_codes,
 )
@@ -625,3 +626,58 @@ async def ai_results(
         for r in rows.scalars().all()
     ]
     return {"total": total or 0, "items": items}
+
+
+@router.get("/analytics/geo",
+            dependencies=[Depends(require_permission("analytics:read"))])
+async def geo_distribution(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """User counts per country (Geo Analytics map, ТЗ §4.13). Aggregates
+    only — no PII rows (analyst-safe); team_manager sees his scoped
+    subset, same scoping as the rest of /analytics."""
+    user_ids = await _scope_user_ids(principal, session)
+    conditions = [User.country_code.is_not(None)]
+    if user_ids is not None:
+        conditions.append(_user_filter(user_ids))
+    rows = await session.execute(
+        select(User.country_code, func.count())
+        .where(*conditions)
+        .group_by(User.country_code)
+    )
+    return {
+        "countries": [
+            {"country_code": code, "users": count} for code, count in rows.all()
+        ]
+    }
+
+
+@router.get("/analytics/geo/{country_code}/users",
+            dependencies=[Depends(require_permission("users:read"))])
+async def geo_country_users(
+    country_code: str,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Users of one country for the map popup. PII rows → ``users:read``
+    with the D-018 interim scope (owner → all, team_manager → his teams),
+    the same rule as GET /users."""
+    visible = await visible_user_ids(principal, session)
+    filters = [func.upper(User.country_code) == country_code.upper()]
+    if visible is not None:
+        if not visible:
+            return {"country_code": country_code.upper(), "total": 0, "items": []}
+        filters.append(User.id.in_(visible))
+    rows = await session.execute(select(User).where(*filters).order_by(User.id))
+    items = [
+        {
+            "id": u.id,
+            "email": u.email,
+            "display_name": u.display_name,
+            "status": u.status,
+            "locale": u.locale,
+        }
+        for u in rows.scalars().all()
+    ]
+    return {"country_code": country_code.upper(), "total": len(items), "items": items}

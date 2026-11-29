@@ -1,22 +1,44 @@
 "use client";
 
-/** Web Admin API client (MVP-007). Token is memory-only (XSS minimization,
- * same decision as the Mini App); on 401 the app redirects to /login. */
+/** Web Admin API client (MVP-007). The session token lives in
+ * sessionStorage (survives a page reload — a memory-only token logged the
+ * user out on every F5; it dies with the browser session, unlike
+ * localStorage). The Mini App keeps its stricter memory-only rule. On 401
+ * the app redirects to /login. */
 
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8001";
 
+const TOKEN_KEY = "tgi_admin_token";
+const PERMISSIONS_KEY = "tgi_admin_permissions";
+
 let token: string | null = null;
 let permissions: string[] = [];
+
+if (typeof window !== "undefined") {
+  token = sessionStorage.getItem(TOKEN_KEY);
+  const stored = sessionStorage.getItem(PERMISSIONS_KEY);
+  if (stored) {
+    try {
+      permissions = JSON.parse(stored) as string[];
+    } catch {
+      permissions = [];
+    }
+  }
+}
 
 export function setAuth(newToken: string, newPermissions: string[] = []): void {
   token = newToken;
   permissions = newPermissions;
+  sessionStorage.setItem(TOKEN_KEY, newToken);
+  sessionStorage.setItem(PERMISSIONS_KEY, JSON.stringify(newPermissions));
 }
 
 export function clearAuth(): void {
   token = null;
   permissions = [];
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(PERMISSIONS_KEY);
 }
 
 export function getToken(): string | null {
@@ -86,7 +108,9 @@ export async function login(email: string, password: string): Promise<Me> {
     access_token: string;
     user: { id: number; email: string | null; display_name: string | null };
   };
-  setAuth(data.access_token);
   const me = await apiFetch<Me>("/api/v1/auth/me");
+  // Store permissions WITH the token: without them every hasPermission()
+  // gate in the UI (users:read, content:manage, roles:assign) stayed false.
+  setAuth(data.access_token, me.permissions);
   return me;
 }

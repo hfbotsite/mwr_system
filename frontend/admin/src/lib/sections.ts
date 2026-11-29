@@ -1,5 +1,4 @@
 export const RESERVED_SECTIONS = [
-  "Geo Analytics",
   "Scheduler",
   "Translations",
 ] as const;
@@ -12,6 +11,7 @@ export const SECTIONS = [
   { href: "/funnels?type=customer", key: "nav_customer_funnel" },
   { href: "/funnels?type=partner", key: "nav_partner_funnel" },
   { href: "/countries", key: "nav_countries" },
+  { href: "/geo", key: "nav_geo" },
   { href: "/links", key: "nav_links" },
   { href: "/content", key: "nav_content" },
   { href: "/studio", key: "nav_studio" },

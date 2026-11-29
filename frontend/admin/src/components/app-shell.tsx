@@ -2,14 +2,24 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { clearAuth, getToken, hasPermission } from "@/lib/api";
+import { dictionaries, type Locale } from "@/lib/i18n/dictionaries";
 import { RESERVED_SECTIONS, SECTIONS } from "@/lib/sections";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const locale: Locale = "ru";
+  const t = (key: keyof typeof dictionaries.ru) => dictionaries[locale][key] ?? key;
+  // Permission gates read sessionStorage (client-only) — render them after
+  // mount so server HTML and the first client render match (hydration).
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false,
+  );
 
   useEffect(() => {
     if (pathname !== "/login" && !getToken()) {
@@ -32,7 +42,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 pathname === s.href ? "bg-accent font-medium" : ""
               }`}
             >
-              {s.key}
+              {t(s.key)}
             </Link>
           ))}
           <div className="mt-3 mb-1 text-xs uppercase tracking-wide text-muted-foreground">
@@ -48,7 +58,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </nav>
-        {hasPermission("roles:assign") && (
+        {mounted && hasPermission("roles:assign") && (
           <div className="mt-4 text-xs text-muted-foreground">owner: roles:assign</div>
         )}
         <button

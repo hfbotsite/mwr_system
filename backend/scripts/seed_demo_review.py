@@ -26,6 +26,14 @@ USERS = [
 ]
 TEAM_NAME = "Demo Team WTI"
 CHANNEL_CODE = "telegram_ru_demo"
+GEO_USERS = [
+    ("anna-de@example.com", "Anna Schmidt", "DE", ["partner"]),
+    ("karl-de@example.com", "Karl Müller", "DE", ["partner"]),
+    ("ivan-ru@example.com", "Иван Соколов", "RU", ["partner"]),
+    ("olga-kz@example.com", "Ольга Жанова", "KZ", ["partner"]),
+    ("li-cn@example.com", "Li Wei", "CN", ["partner"]),
+    ("ays-tr@example.com", "Ayşe Yılmaz", "TR", ["partner"]),
+]
 ITEMS = [
     ("Обзор направлений сезона",
      "RU-тексты постов: путешествия, направления, отели — материал "
@@ -72,6 +80,16 @@ def main() -> int:
             users[email] = created["id"]
         else:
             users[email] = by_email[email]
+
+    for email, name, cc, roles in GEO_USERS:
+        resp = c.post(
+            "/users",
+            json={"email": email, "password": "demo-password-1",
+                  "display_name": name, "country_code": cc,
+                  "role_codes": roles},
+            headers=INTERNAL,
+        )
+        ok(resp, "geo user " + email)
 
     teams = c.get("/teams", headers=auth).json()
     team = next((t for t in teams if t["name"] == TEAM_NAME), None)
