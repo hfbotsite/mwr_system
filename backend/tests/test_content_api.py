@@ -401,3 +401,53 @@ async def test_media_upload_caps_at_ten_photos(
     )
     assert overflow.status_code == 422
     assert "max 10" in overflow.json()["detail"]
+
+
+async def test_media_upload_cap_ignores_denied_assets(
+    client: httpx.AsyncClient, monkeypatch, tmp_path
+) -> None:
+    """The cap counts ACTIVE (non-denied) assets: deny a broken photo →
+    its quota slot is freed for the replacement upload (documented
+    recovery path, D-028)."""
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    cm = await make_content_manager(client, "cm-deny@example.com")
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Замена битого фото", "body_text": "Материал независимого дистрибьютора",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    assert item.status_code == 201
+    item_id = item.json()["id"]
+    ids = []
+    for i in range(10):
+        r = await client.post(
+            f"/api/v1/content/items/{item_id}/media/upload",
+            files={"file": (f"p{i}.jpg", b"\xff\xd8\xff\xe0", "image/jpeg")},
+            headers=bearer(cm["token"]),
+        )
+        assert r.status_code == 201, (i, r.text)
+        ids.append(r.json()["id"])
+
+    # Full quota: the 11th upload is rejected...
+    overflow = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("p10.jpg", b"\xff\xd8\xff\xe0", "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert overflow.status_code == 422
+
+    # ...but denying a broken asset frees its slot → replacement works.
+    for asset_id in ids[:3]:
+        patch = await client.patch(
+            f"/api/v1/media/{asset_id}",
+            json={"rights_status": "denied"},
+            headers=bearer(cm["token"]),
+        )
+        assert patch.status_code == 200, patch.text
+    replacement = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("fixed.jpg", b"\xff\xd8\xff\xe0", "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert replacement.status_code == 201

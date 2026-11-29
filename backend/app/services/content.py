@@ -135,17 +135,27 @@ def classify_content(
 
 
 async def run_gates(
-    session: AsyncSession, item: ContentItem, text: str
+    session: AsyncSession,
+    item: ContentItem,
+    text: str,
+    source_title: Optional[str] = None,
 ) -> list[str]:
     """Compliance gate scan; returns the list of blocking reasons (empty =
-    eligible for auto publication)."""
+    eligible for auto publication).
+
+    ``source_title`` is the title that will actually be published —
+    translation.title for translated posts (the caption is built from the
+    SAME source in ``_publication_text``), item.title otherwise. Scanning
+    the published title keeps both the income-claims scan and the caption
+    window in sync with what Telegram will show."""
+    title = source_title or item.title
     reasons: list[str] = []
-    claim = _scan_income_claims(f"{item.title}\n{text}")
+    claim = _scan_income_claims(f"{title}\n{text}")
     if claim:
         reasons.append(f"income claims detected ({claim}) — manual_review only")
     if not _has_attribution(text):
         reasons.append("attribution missing — manual_review only")
-    elif not _has_attribution(f"{item.title}\n\n{text}"[:TELEGRAM_CAPTION_LIMIT]):
+    elif not _has_attribution(f"{title}\n\n{text}"[:TELEGRAM_CAPTION_LIMIT]):
         # Photo posts publish only the first 1024 chars (caption): if the
         # attribution marker falls beyond the caption window, the published
         # post would silently lose it (invariant 2 / D-016) → hard gate.
@@ -361,7 +371,8 @@ async def request_publication(
             raise ValueError("translation does not belong to this content item")
 
     text = translation.body_text if translation is not None else item.body_text
-    reasons = await run_gates(session, item, text)
+    source_title = translation.title if translation is not None else item.title
+    reasons = await run_gates(session, item, text, source_title)
 
     hard_block = any(
         "income claims" in reason or "attribution" in reason

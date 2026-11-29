@@ -636,3 +636,140 @@ async def test_delivery_media_group_caps_at_ten(
     outcome = await process_pending_publications(CappedBot(), session_factory)
     assert outcome == {"delivered": 1, "failed": 0}
 
+
+
+async def test_gates_caption_window_uses_translation_title(session) -> None:
+    """The caption window is built from the PUBLISHED title (translation.title
+    for translated posts — the same source as _publication_text), not
+    item.title. A longer translation title shifts the window: attribution
+    that fits the item.title window but not the translation one must be
+    blocked (P1 gate-wave MVP-014; previously auto-published without the
+    visible attribution)."""
+    from app.models.content import ContentTranslation
+
+    body = (
+        "Красивые направления и отели к отпуску. "
+        + "Планируйте отпуск заранее. " * 30
+        + ATTRIBUTION_NOTE
+    )
+    item = await make_item(session, title="X", body=body)
+    session.add(
+        MediaAsset(content_item_id=item.id, file_key="x/t.jpg",
+                   rights_status="confirmed")
+    )
+    await session.commit()
+    long_title = "Лучшие направления и отели для вашего отпуска — подборка " * 7
+    translation = ContentTranslation(
+        content_item_id=item.id, language="en", title=long_title,
+        body_text=body, status="approved",
+    )
+    session.add(translation)
+    await session.commit()
+    channel = await make_channel(session, code="telegram_trc", chat_id="@trcap")
+
+    # Long translation title → the real caption window is shorter → blocked.
+    blocked = await request_publication(
+        session, item.id, translation.id, channel.id, "auto", None
+    )
+    assert blocked.status == "blocked"
+    assert "attribution beyond photo caption limit" in blocked.blocked_reason
+
+    # Short translation title → the window fits → eligible for auto.
+    short_translation = ContentTranslation(
+        content_item_id=item.id, language="ru", title="Отели и курорты",
+        body_text=body, status="approved",
+    )
+    session.add(short_translation)
+    await session.commit()
+    ok = await request_publication(
+        session, item.id, short_translation.id, channel.id, "auto", None
+    )
+    assert ok.status == "approved"
+
+
+async def test_gates_income_claims_scan_translation_title(session) -> None:
+    """Income-claims scan covers the PUBLISHED title: an income claim in a
+    translation title is not auto-publishable (same source_title source)."""
+    from app.models.content import ContentTranslation
+
+    item = await make_item(session, body=CLEAN_TEXT)
+    translation = ContentTranslation(
+        content_item_id=item.id, language="ru",
+        title="Гарантированный доход с каждого отпуска",
+        body_text=CLEAN_TEXT, status="approved",
+    )
+    session.add(translation)
+    await session.commit()
+    channel = await make_channel(session, code="telegram_tri", chat_id="@trinc")
+    blocked = await request_publication(
+        session, item.id, translation.id, channel.id, "auto", None
+    )
+    assert blocked.status == "blocked"
+    assert "income claims" in blocked.blocked_reason
+
+
+async def test_delivery_partial_deny_leaves_group_of_remaining(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Denying ONE asset of a three-photo group → delivery sends the group
+    of the two remaining newest; denying another → single send_photo."""
+    from app.services.media_storage import save_media_file
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_pd", chat_id="@partial")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/partial")
+    keys = [save_media_file(item.id, f"d{i}.jpg", b"x") for i in range(3)]
+    assets = []
+    for key in keys:
+        asset = MediaAsset(
+            content_item_id=item.id, file_key=key, rights_status="confirmed"
+        )
+        assets.append(asset)
+        session.add(asset)
+    await session.commit()
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+    assert publication.status == "approved"
+
+    # Deny the OLDEST asset before delivery → the group ships the remaining
+    # two, newest first.
+    assets[0].rights_status = "denied"
+    await session.commit()
+
+    class GroupOfTwoBot:
+        async def send_media_group(self, chat_id, media):
+            assert [Path(m.media.path) for m in media] == [
+                tmp_path / keys[2], tmp_path / keys[1]
+            ]  # newest two (oldest denied)
+            assert media[0].caption == f"{item.title}\n\n{CLEAN_TEXT}"
+            assert media[1].caption is None
+            return [FakeMessage(), FakeMessage()]
+
+        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+            raise AssertionError("two remaining must use send_media_group")
+
+    outcome = await process_pending_publications(GroupOfTwoBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+
+    # Deny one more → only keys[2] remains → single send_photo. Denied
+    # assets soft-block auto (pre-existing MVP-008 gate), so the staff
+    # flow is manual_review + explicit approve (append-only: the first
+    # attempt stays published in the audit).
+    assets[1].rights_status = "denied"
+    await session.commit()
+    second = await request_publication(session, item.id, None, channel.id, "manual_review", None)
+    assert second.status == "pending"
+    approved2 = await set_publication_status(session, second.id, "approved", None)
+    assert approved2.status == "approved"
+
+    class SingleBot:
+        async def send_photo(self, chat_id, photo, caption=None):
+            assert Path(photo.path) == tmp_path / keys[2]
+            assert caption == f"{item.title}\n\n{CLEAN_TEXT}"
+            return FakeMessage()
+
+        async def send_media_group(self, chat_id, media):  # pragma: no cover
+            raise AssertionError("one remaining must use send_photo")
+
+    outcome = await process_pending_publications(SingleBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}

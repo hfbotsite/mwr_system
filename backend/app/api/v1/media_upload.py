@@ -48,12 +48,17 @@ async def upload_media(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
 
     # Telegram media-group cap (MVP-014): no more than MAX_PHOTOS_PER_POST
-    # assets per item — also serves as the per-item upload quota.
+    # ACTIVE (non-denied) assets per item — denied ones are out of delivery
+    # anyway, so denying a broken asset frees a quota slot for its
+    # replacement upload (the documented recovery path, D-028).
     asset_count = (
         await session.execute(
             select(func.count())
             .select_from(MediaAsset)
-            .where(MediaAsset.content_item_id == item_id)
+            .where(
+                MediaAsset.content_item_id == item_id,
+                MediaAsset.rights_status != "denied",
+            )
         )
     ).scalar_one()
     if asset_count >= MAX_PHOTOS_PER_POST:
