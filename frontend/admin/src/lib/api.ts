@@ -108,6 +108,10 @@ export async function login(email: string, password: string): Promise<Me> {
     access_token: string;
     user: { id: number; email: string | null; display_name: string | null };
   };
+  // Store the token BEFORE /auth/me: apiFetch attaches Authorization from
+  // the module token, which is null on a fresh session (gate review
+  // MVP-015 P1 — login broke for every new session).
+  setAuth(data.access_token);
   const me = await apiFetch<Me>("/api/v1/auth/me");
   // Store permissions WITH the token: without them every hasPermission()
   // gate in the UI (users:read, content:manage, roles:assign) stayed false.

@@ -642,9 +642,9 @@ async def geo_distribution(
     if user_ids is not None:
         conditions.append(_user_filter(user_ids))
     rows = await session.execute(
-        select(User.country_code, func.count())
+        select(func.upper(User.country_code), func.count())
         .where(*conditions)
-        .group_by(User.country_code)
+        .group_by(func.upper(User.country_code))
     )
     return {
         "countries": [

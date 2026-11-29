@@ -45,5 +45,5 @@
 ## 4. Аутентификация
 
 - `POST /auth/login` (email+password) → Bearer-сессия (общий механизм sessions, TTL 7 дней).
-- Токен хранится в памяти; при 401 — редирект на login.
+- Токен сессии хранится в **sessionStorage** браузера (MVP-015, D-029: переживает F5 — memory-only разлогинивал на каждом обновлении; умирает с закрытием браузера; Mini App сохраняет строгий memory-only). Permissions хранятся рядом и используются ТОЛЬКО для UI-гейтов — реальные права всегда серверные (require_permission). При 401 — редирект на login.
 - CSP/HSTS — в next.config (по образцу miniapp); перед деплоем — CSP-nonce (DECISION_LOG тех.п.15).

@@ -51,6 +51,15 @@ class UserCreate(BaseModel):
             return value
         return value.strip().lower()
 
+    @field_validator("country_code", mode="before")
+    @classmethod
+    def normalize_country_code(cls, value: object) -> object:
+        """Trim + uppercase, mirroring the bot/Mini App write path — keeps
+        the geo aggregates in one bucket per country (gate review MVP-015)."""
+        if value is None or not isinstance(value, str):
+            return value
+        return value.strip().upper()
+
 
 class LoginIn(BaseModel):
     email: EmailStr

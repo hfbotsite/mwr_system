@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored third-party build artifacts (minified) — not lintable source.
+    "public/**",
   ]),
 ]);
 

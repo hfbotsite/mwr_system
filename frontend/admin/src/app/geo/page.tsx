@@ -70,6 +70,7 @@ export default function GeoPage() {
   const mapRef = useRef<MlMap | null>(null);
   const hoverRef = useRef<string | null>(null);
   const selectedRef = useRef<string | null>(null);
+  const usersRequestIdRef = useRef(0);
 
   const [selection, setSelection] = useState<Selection | null>(null);
   const [users, setUsers] = useState<GeoUser[] | null>(null);
@@ -86,6 +87,9 @@ export default function GeoPage() {
 
   const openCountry = useCallback(
     async (iso: string, name: string, count: number) => {
+      // Guard against stale responses: a slow answer for country A must not
+      // overwrite the popup of a later click on country B (review P2).
+      const requestId = ++usersRequestIdRef.current;
       setSelection({ iso, name, count });
       setUsers(null);
       if (!canUsersRead) return;
@@ -94,11 +98,15 @@ export default function GeoPage() {
         const data = await apiFetch<{ total: number; items: GeoUser[] }>(
           `/api/v1/analytics/geo/${iso}/users`,
         );
+        if (usersRequestIdRef.current !== requestId) return;
         setUsers(data.items);
       } catch (e) {
+        if (usersRequestIdRef.current !== requestId) return;
         setError(e instanceof Error ? e.message : "error");
       } finally {
-        setUsersLoading(false);
+        if (usersRequestIdRef.current === requestId) {
+          setUsersLoading(false);
+        }
       }
     },
     [canUsersRead],
@@ -110,7 +118,10 @@ export default function GeoPage() {
     async function init() {
       try {
         const [geo, countsResp, maplibregl] = await Promise.all([
-          fetch(DATA_URL).then((r) => r.json() as Promise<EurasiaCollection>),
+          fetch(DATA_URL).then((r) => {
+            if (!r.ok) throw new Error(`geo data HTTP ${r.status}`);
+            return r.json() as Promise<EurasiaCollection>;
+          }),
           apiFetch<{ countries: GeoCounts[] }>("/api/v1/analytics/geo"),
           import("maplibre-gl"),
         ]);

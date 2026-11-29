@@ -500,6 +500,48 @@ async def test_geo_distribution_and_country_users(client) -> None:
     assert partner_users.status_code == 403
 
 
+async def test_geo_country_code_normalization(client) -> None:
+    """Gate review MVP-015: admin-created country_code is normalized
+    (strip+upper) at write time, and the aggregates bucket by upper(code) —
+    lowercase data must not split a country into two map buckets."""
+    world = await setup_world(client)
+    for email, cc in [
+        ("norm-lower@example.com", "de"),       # lowercase at write
+        ("norm-upper@example.com", "DE"),
+        ("norm-spaces@example.com", " FR "),
+    ]:
+        created = await client.post(
+            "/api/v1/users",
+            json={"email": email, "display_name": email.split("@")[0],
+                  "country_code": cc},
+            headers=PROTECTED,
+        )
+        assert created.status_code == 201, created.text
+
+    geo = await client.get(
+        "/api/v1/analytics/geo", headers=bearer(world["owner"]["token"])
+    )
+    counts = {c["country_code"]: c["users"] for c in geo.json()["countries"]}
+    assert counts.get("DE") == 2  # de + DE in ONE bucket
+    assert counts.get("FR") == 1
+    assert "de" not in counts and " fr " not in counts
+
+    users_view = await client.get(
+        "/api/v1/analytics/geo/de/users",
+        headers=bearer(world["owner"]["token"]),
+    )
+    assert users_view.status_code == 200
+    assert users_view.json()["total"] == 2
+
+    # Unknown country code → empty 200 (no error).
+    empty = await client.get(
+        "/api/v1/analytics/geo/ZZ/users",
+        headers=bearer(world["owner"]["token"]),
+    )
+    assert empty.status_code == 200
+    assert empty.json() == {"country_code": "ZZ", "total": 0, "items": []}
+
+
 async def test_geo_country_users_tm_scoped(client) -> None:
     """TM sees only his teams' users in the country popup (D-018 interim
     scope, same as GET /users); owner sees everyone."""
