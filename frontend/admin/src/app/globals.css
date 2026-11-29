@@ -76,7 +76,11 @@
   --sidebar-border: #2c3854;
   --sidebar-ring: #3056d3;
   --radius: 0.55rem;
+  /* PlainAdmin-scale typography: larger root rem so body text (text-sm =
+  0.875rem) reads comfortably (owner review: font too small). */
+  font-size: 17px;
 }
+
 
 .dark {
   --background: oklch(0.145 0 0);
