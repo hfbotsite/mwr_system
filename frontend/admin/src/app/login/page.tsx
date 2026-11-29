@@ -29,7 +29,7 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen items-center justify-center">
       <form onSubmit={submit} className="w-80 space-y-4 rounded-lg border p-6">
-        <div className="text-lg font-semibold">TGI Web Admin</div>
+        <div className="text-lg font-semibold">World Travel Insider</div>
         <div>
           <label className="mb-1 block text-sm">Email</label>
           <input

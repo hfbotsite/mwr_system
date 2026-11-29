@@ -7,8 +7,8 @@ import "./globals.css";
 const inter = Inter({ subsets: ["latin", "cyrillic"], variable: "--font-sans" });
 
 export const metadata: Metadata = {
-  title: "TGI Web Admin",
-  description: "Travel Growth Intelligence — административная панель",
+  title: "World Travel Insider",
+  description: "World Travel Insider — административная панель CRM",
 };
 
 export default function RootLayout({

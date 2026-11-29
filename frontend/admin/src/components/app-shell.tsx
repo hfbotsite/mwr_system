@@ -116,10 +116,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <aside className="sticky top-0 flex h-screen w-64 shrink-0 flex-col overflow-y-auto bg-sidebar px-3 py-4">
         <div className="mb-5 px-2">
           <div className="text-lg font-bold tracking-tight text-white">
-            TGI Web Admin
+            World Travel Insider
           </div>
           <div className="text-xs text-sidebar-foreground">
-            Travel Growth Insider — CRM
+            CRM admin panel
           </div>
         </div>
         <nav className="flex flex-1 flex-col gap-1">
