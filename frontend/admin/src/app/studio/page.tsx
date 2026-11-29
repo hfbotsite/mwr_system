@@ -205,15 +205,29 @@ export default function StudioPage() {
               <option value="conditional">conditional</option>
               <option value="auto">auto</option>
             </select>
+            {/* Native file input is hidden: the browser's "Choose Files /
+            No files chosen" text cannot be styled — a primary-styled button
+            opens the picker instead. */}
             <input
               ref={fileInputRef}
-              className="text-sm"
+              className="hidden"
               type="file"
               multiple
               accept="image/jpeg,image/png,image/webp"
               onChange={(e) => setPhotos(Array.from(e.target.files ?? []))}
             />
-            <span className="text-xs text-muted-foreground">до 10 фото</span>
+            <button
+              type="button"
+              className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Выбрать фото
+            </button>
+            <span className="text-xs text-muted-foreground">
+              {photos.length > 0
+                ? `выбрано файлов: ${photos.length} (до 10)`
+                : "до 10 фото"}
+            </span>
           </div>
           <button
             className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
