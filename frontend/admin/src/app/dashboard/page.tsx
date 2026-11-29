@@ -21,12 +21,17 @@ interface GeoCounts {
   country_code: string;
   users: number;
 }
+interface Country {
+  code: string;
+  name_ru: string;
+}
 
 const PRIMARY = "#3056d3";
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [geo, setGeo] = useState<GeoCounts[]>([]);
+  const [countryNames, setCountryNames] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const leadsChartRef = useRef<HTMLDivElement | null>(null);
   const geoChartRef = useRef<HTMLDivElement | null>(null);
@@ -37,10 +42,14 @@ export default function DashboardPage() {
       apiFetch<{ countries: GeoCounts[] }>("/api/v1/analytics/geo").catch(() => ({
         countries: [],
       })),
+      apiFetch<Country[]>("/api/v1/countries").catch(() => []),
     ])
-      .then(([statsResp, geoResp]) => {
+      .then(([statsResp, geoResp, countries]) => {
         setStats(statsResp);
         setGeo(geoResp.countries);
+        setCountryNames(
+          Object.fromEntries(countries.map((c) => [c.code, c.name_ru])),
+        );
         setError(null);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "ошибка"));
@@ -78,7 +87,6 @@ export default function DashboardPage() {
       const bar = echarts.init(geoChartRef.current);
       bar.setOption({
         grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
-        tooltip: {},
         xAxis: {
           type: "category",
           data: sorted.map((c) => c.country_code),
@@ -90,6 +98,11 @@ export default function DashboardPage() {
           minInterval: 1,
           axisLabel: { color: "#64738b" },
           splitLine: { lineStyle: { color: "#eef1f9" } },
+        },
+        tooltip: {
+          // Full Russian country name on hover; the axis keeps ISO codes.
+          formatter: (p: { name: string; value: number }) =>
+            `${countryNames[p.name] ?? p.name}: ${p.value} польз.`,
         },
         series: [
           {
@@ -109,7 +122,7 @@ export default function DashboardPage() {
       window.removeEventListener("resize", onResize);
       charts.forEach((c) => c.dispose());
     };
-  }, [stats, geo]);
+  }, [stats, geo, countryNames]);
 
   if (error) return <div className="text-destructive">{error}</div>;
   if (!stats) return <div className="text-muted-foreground">Загрузка…</div>;
