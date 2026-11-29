@@ -57,7 +57,7 @@ class LLMAdapter:
             "model": settings.llm_model,
         }
 
-    def translate(
+    async def translate(
         self, text: str, source_language: str, target_language: str
     ) -> dict[str, Any]:
         """Translate a publication (title + body) RU↔EN.

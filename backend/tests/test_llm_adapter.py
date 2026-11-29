@@ -49,7 +49,7 @@ async def test_translate_disabled_by_default(monkeypatch) -> None:
     monkeypatch.setattr(settings, "llm_enabled", False)
     adapter = LLMAdapter()
     with pytest.raises(LLMDisabledError):
-        adapter.translate("Текст", "ru", "en")
+        await adapter.translate("Текст", "ru", "en")
 
 
 async def test_translate_enabled_without_key_fails_fast(monkeypatch) -> None:
@@ -58,7 +58,7 @@ async def test_translate_enabled_without_key_fails_fast(monkeypatch) -> None:
     monkeypatch.setattr(settings, "llm_api_key", "")
     monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v4")
     with pytest.raises(LLMConfigError):
-        LLMAdapter().translate("Текст", "ru", "en")
+        await LLMAdapter().translate("Текст", "ru", "en")
 
 
 async def test_translate_happy_path(monkeypatch) -> None:
@@ -67,7 +67,7 @@ async def test_translate_happy_path(monkeypatch) -> None:
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
     monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v4")
     monkeypatch.setattr(settings, "llm_model", "glm-test")
-    result = LLMAdapter(transport=_provider()).translate(
+    result = await LLMAdapter(transport=_provider()).translate(
         "Лучшие отели и курорты", "ru", "en"
     )
     assert result["translation"].startswith("Best hotels")
@@ -85,7 +85,7 @@ async def test_translate_provider_failure(monkeypatch) -> None:
         return httpx.Response(503, json={"error": "unavailable"})
 
     with pytest.raises(LLMError):
-        LLMAdapter(transport=httpx.MockTransport(fail_handler)).translate(
+        await LLMAdapter(transport=httpx.MockTransport(fail_handler)).translate(
             "Текст", "ru", "en"
         )
 
@@ -101,7 +101,7 @@ async def test_translation_journal_contract(session, monkeypatch) -> None:
     monkeypatch.setattr(settings, "llm_model", "glm-test")
 
     text = "Красивые направления и отели к отпуску."
-    result = LLMAdapter(transport=_provider()).translate(text, "ru", "en")
+    result = await LLMAdapter(transport=_provider()).translate(text, "ru", "en")
     session.add(
         AiResult(
             task_type="translation",
