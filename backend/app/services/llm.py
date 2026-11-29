@@ -1,0 +1,119 @@
+"""LLM adapter (MVP-017, Этап 1 — D-008).
+
+Provider-agnostic OpenAI-compatible chat-completions client for the AI
+scenarios of ТЗ §4.12/§4.13 (first: RU↔EN publication translation,
+TRANSLATION_ENGINE.md). The provider is configured ONLY through Settings
+(.env): LLM_ENABLED / LLM_API_KEY / LLM_BASE_URL / LLM_MODEL. Secrets never
+reach the UI or the database; enabling the flag without a key fails fast.
+
+Every call is journalled into ``ai_results`` by the caller
+(ТЗ §4.12): input/output excerpts, model name, duration.
+
+The HTTP transport is injectable for tests (mocked provider, no network).
+"""
+
+import json
+import re
+import time as time_module
+from typing import Any
+
+import httpx
+
+from app.core.config import get_settings
+
+
+class LLMDisabledError(RuntimeError):
+    """LLM_ENABLED is off — the app works in manual mode."""
+
+
+class LLMConfigError(RuntimeError):
+    """LLM_ENABLED is on but the provider configuration is incomplete."""
+
+
+class LLMError(RuntimeError):
+    """Provider call failed (network, non-200, malformed payload)."""
+
+
+class LLMAdapter:
+    """OpenAI-compatible chat-completions client (D-008: Z.ai GLM first)."""
+
+    def __init__(self, transport: httpx.BaseTransport | None = None) -> None:
+        self._transport = transport
+
+    def _config(self) -> dict[str, str]:
+        settings = get_settings()
+        if not settings.llm_enabled:
+            raise LLMDisabledError(
+                "LLM выключен (LLM_ENABLED=false) — ручной режим"
+            )
+        if not settings.llm_api_key or not settings.llm_base_url:
+            raise LLMConfigError(
+                "LLM_ENABLED=true, но LLM_API_KEY/LLM_BASE_URL не заданы "
+                "(секреты хранятся в .env, не в UI/БД)"
+            )
+        return {
+            "api_key": settings.llm_api_key,
+            "base_url": settings.llm_base_url.rstrip("/"),
+            "model": settings.llm_model,
+        }
+
+    def translate(
+        self, text: str, source_language: str, target_language: str
+    ) -> dict[str, Any]:
+        """Translate a publication (title + body) RU↔EN.
+
+        Returns {"translation", "model", "duration_ms"}. The system prompt
+        enforces the ТЗ §7.2-12 invariant: фактические условия (числа,
+        даты, валюты, названия) переносятся 1:1.
+        """
+        cfg = self._config()
+        started = time_module.monotonic()
+        system_prompt = (
+            "Ты — переводчик публикаций турагентства. Переведи текст с "
+            f"{source_language} на {target_language}. Инвариант: НЕ изменяй "
+            "фактические условия — числа, даты, цены, валюты, названия "
+            "отелей и компаний переносятся точно. Не добавляй обещаний "
+            "дохода и не удаляй приписку независимого дистрибьютора. "
+            'Ответь строго JSON: {"translation": "..."}'
+        )
+        try:
+            with httpx.Client(timeout=60, transport=self._transport) as client:
+                resp = client.post(
+                    f"{cfg['base_url']}/chat/completions",
+                    headers={"Authorization": f"Bearer {cfg['api_key']}"},
+                    json={
+                        "model": cfg["model"],
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": text},
+                        ],
+                        "temperature": 0.2,
+                    },
+                )
+        except httpx.HTTPError as exc:
+            raise LLMError(f"LLM provider unreachable: {exc}") from exc
+        if resp.status_code != 200:
+            raise LLMError(f"LLM provider HTTP {resp.status_code}")
+        payload = resp.json()
+        try:
+            content = payload["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError("LLM provider returned an unexpected payload") from exc
+        match = re.search(r"\{.*\}", content, re.S)
+        if not match:
+            raise LLMError("LLM provider returned no JSON translation")
+        try:
+            translation = json.loads(match.group(0))["translation"]
+        except (json.JSONDecodeError, KeyError) as exc:
+            raise LLMError("LLM translation payload malformed") from exc
+        duration_ms = int((time_module.monotonic() - started) * 1000)
+        return {
+            "translation": str(translation),
+            "model": cfg["model"],
+            "duration_ms": duration_ms,
+        }
+
+
+def get_llm_adapter() -> LLMAdapter:
+    """Default adapter for DI; tests construct LLMAdapter(transport=mock)."""
+    return LLMAdapter()

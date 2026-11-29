@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     # Telegram Mini App (MVP-006): initData auth_date older than this many
     # seconds is rejected as stale (replay protection).
     miniapp_initdata_ttl_seconds: int = 86400
+    # LLM adapter (MVP-017, D-008: Z.ai GLM via OpenAI-compatible API).
+    # Secrets live in .env only (never UI/DB); LLM_ENABLED=true without a
+    # key fails fast (validate in the adapter). Default: off (manual mode).
+    llm_enabled: bool = False
+    llm_api_key: str = ""
+    llm_base_url: str = ""
+    llm_model: str = "glm-4.6"
     # Scheduled ingestion (MVP-011): seconds between automatic RSS ingestion
     # cycles in the bot process; 0 disables the scheduler (manual ingest only).
     ingest_interval_seconds: int = 0
