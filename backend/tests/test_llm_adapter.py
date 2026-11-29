@@ -5,8 +5,13 @@ ai_results journalling contract (ТЗ §4.12)."""
 import httpx
 import json
 import pytest
+from sqlalchemy import select
 
 from app.core.config import get_settings
+
+settings = get_settings()
+
+from conftest import bearer, make_user
 
 from app.models.audience import AiResult
 from app.services.llm import (
@@ -89,8 +94,6 @@ async def test_translation_journal_contract(session, monkeypatch) -> None:
     """The caller journals every AI translation into ai_results (ТЗ §4.12):
     task_type, model, input/output excerpts, duration."""
     from datetime import datetime, timezone
-    from sqlalchemy import select
-
     settings = get_settings()
     monkeypatch.setattr(settings, "llm_enabled", True)
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
@@ -121,3 +124,132 @@ async def test_translation_journal_contract(session, monkeypatch) -> None:
     assert row.model == "glm-test"
     assert json.loads(row.output_json)["translation"].startswith("Best hotels")
     assert row.duration_ms is not None
+
+
+class _FakeAdapter:
+    """Deterministic fake adapter for ai_draft_translation tests."""
+
+    def __init__(self, title: str, body: str) -> None:
+        self.title = title
+        self.body = body
+        self.calls: list[tuple[str, str]] = []
+
+    async def translate(self, text: str, source_language: str, target_language: str):
+        self.calls.append((text[:40], target_language))
+        return {
+            "translation": self.title if text == "Обзор направления" else self.body,
+            "model": "glm-test",
+            "duration_ms": 12,
+        }
+
+
+async def test_ai_draft_translation_success(session) -> None:
+    """Stage 2: LLM drafts title+body, the fact check passes, the result is
+    a DRAFT and journalled into ai_results."""
+    from app.models.content import ContentItem
+    from app.services.content import ai_draft_translation
+
+    item = ContentItem(
+        title="Обзор направления",
+        body_text="Турция, отели 4 звезды, цены от 100 и вылет 2026-05-01. Независимый дистрибьютор.",
+        language="ru",
+    )
+    session.add(item)
+    await session.commit()
+
+    adapter = _FakeAdapter(
+        title="Destination overview",
+        body="Turkey, 4-star hotels, prices from 100 and departure 2026-05-01. Independent distributor.",
+    )
+    translation = await ai_draft_translation(session, adapter, item, "en", None)
+    assert translation.status == "draft"
+    assert translation.language == "en"
+    assert "2026-05-01" in translation.body_text and "100" in translation.body_text
+    row = (
+        await session.execute(select(AiResult).where(AiResult.task_type == "translation"))
+    ).scalar_one()
+    assert row.model == "glm-test"
+
+
+async def test_ai_draft_rejects_lost_facts(session) -> None:
+    """ТЗ §7.2-12: a draft that drops numeric facts from the source is
+    rejected with 422-worthy ValueError and NOT saved."""
+    from app.models.content import ContentItem
+    from app.services.content import ai_draft_translation
+
+    item = ContentItem(
+        title="Обзор направления",
+        body_text="Отели 4 звезды, цены от 100, вылет 2026-05-01. Независимый дистрибьютор.",
+        language="ru",
+    )
+    session.add(item)
+    await session.commit()
+
+    adapter = _FakeAdapter(
+        title="Destination overview",
+        body="Hotels, great prices, departure soon. Independent distributor.",
+    )
+    with pytest.raises(ValueError, match="фактические условия"):
+        await ai_draft_translation(session, adapter, item, "en", None)
+    remaining = (
+        await session.execute(select(AiResult).where(AiResult.task_type == "translation"))
+    ).scalars().all()
+    assert remaining == []
+
+
+class _FakeEndpointAdapter(_FakeAdapter):
+    """Adapter stub for the API endpoint test (get_llm_adapter override)."""
+
+
+async def test_ai_draft_endpoint_disabled_and_draft(client, monkeypatch) -> None:
+    """POST /content/items/{id}/translations/ai-draft: 503 in manual mode;
+    with a mocked adapter — 201 draft (content:manage only)."""
+    import app.api.v1.content as content_api
+
+    cm = await make_user(client, "cm-ai@example.com", role_codes=["content_manager"])
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Обзор направления",
+              "body_text": "Отели 4 звезды, цены от 100, вылет 2026-05-01. Независимый дистрибьютор.",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    assert item.status_code == 201
+    item_id = item.json()["id"]
+
+    monkeypatch.setattr(settings, "llm_enabled", False)
+    disabled = await client.post(
+        f"/api/v1/content/items/{item_id}/translations/ai-draft",
+        json={"target_language": "en"},
+        headers=bearer(cm["token"]),
+    )
+    assert disabled.status_code == 503
+
+    monkeypatch.setattr(settings, "llm_enabled", True)
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v4")
+    monkeypatch.setattr(
+        content_api,
+        "get_llm_adapter",
+        lambda: _FakeEndpointAdapter(
+            title="Destination overview",
+            body="Turkey, 4-star hotels, prices from 100 and departure 2026-05-01. Independent distributor.",
+        ),
+    )
+    draft = await client.post(
+        f"/api/v1/content/items/{item_id}/translations/ai-draft",
+        json={"target_language": "en"},
+        headers=bearer(cm["token"]),
+    )
+    assert draft.status_code in (200, 201)
+    body = draft.json()
+    assert body["status"] == "draft" and body["language"] == "en"
+    assert "2026-05-01" in body["body_text"]
+
+    partner = await make_user(client, "p-ai@example.com", role_codes=["partner"])
+    denied = await client.post(
+        f"/api/v1/content/items/{item_id}/translations/ai-draft",
+        json={"target_language": "en"},
+        headers=bearer(partner["token"]),
+    )
+    assert denied.status_code == 403

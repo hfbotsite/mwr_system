@@ -630,3 +630,64 @@ async def process_scheduled_ingestion(
         "skipped": skipped_total,
         "results": results,
     }
+_FACT_PATTERN = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _facts(text: str) -> set[str]:
+    """Normalized numeric facts: numbers/dates/prices must survive
+    translation 1:1."""
+    return {m.replace(",", "").replace(" ", "") for m in _FACT_PATTERN.findall(text)}
+
+
+async def ai_draft_translation(
+    session: AsyncSession,
+    adapter: Any,
+    item: ContentItem,
+    target_language: str,
+    actor_id: int | None = None,
+) -> ContentTranslation:
+    """AI draft of a publication translation (MVP-017 stage 2, D-008).
+
+    The LLM translates title and body; a deterministic fact check rejects
+    drafts that lose numeric facts from the source (ТЗ §7.2-12). The
+    result is saved as a DRAFT — a human reviews it and moves it to ready;
+    it is never published as-is. Journalled into ai_results."""
+    if target_language == item.language:
+        raise ValueError("target language equals the source language")
+    title_res = await adapter.translate(item.title, item.language, target_language)
+    body_res = await adapter.translate(item.body_text, item.language, target_language)
+    lost = _facts(f"{item.title} {item.body_text}") - _facts(
+        f"{title_res['translation']} {body_res['translation']}"
+    )
+    if lost:
+        raise ValueError(
+            "AI-перевод изменил фактические условия (ТЗ §7.2-12); "
+            f"потеряны значения: {sorted(lost)}"
+        )
+    translation = await upsert_translation(
+        session,
+        item.id,
+        target_language,
+        title_res["translation"],
+        body_res["translation"],
+        actor_id,
+    )
+    session.add(
+        AiResult(
+            task_type="translation",
+            user_id=actor_id,
+            input_text=f"{item.title} {item.body_text}"[:1000],
+            output_json=json.dumps(
+                {
+                    "title": title_res["translation"][:120],
+                    "body": body_res["translation"][:200],
+                }
+            )[:500],
+            model=body_res["model"],
+            confidence=0.0,
+            duration_ms=title_res["duration_ms"] + body_res["duration_ms"],
+        )
+    )
+    await session.commit()
+    await session.refresh(translation)
+    return translation

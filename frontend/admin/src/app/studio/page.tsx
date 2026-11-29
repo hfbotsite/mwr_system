@@ -52,6 +52,7 @@ export default function StudioPage() {
   const [postMode, setPostMode] = useState<"auto" | "conditional" | "manual_review">("manual_review");
   const [photos, setPhotos] = useState<File[]>([]);
   const [posting, setPosting] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
@@ -136,6 +137,27 @@ export default function StudioPage() {
       setError(e instanceof Error ? e.message : "error");
     } finally {
       setPosting(false);
+    }
+  }
+
+  async function aiDraft() {
+    if (itemId === null) return;
+    setAiBusy(true);
+    try {
+      const draft = await apiFetch<Translation>(
+        `/api/v1/content/items/${itemId}/translations/ai-draft`,
+        { method: "POST", body: JSON.stringify({ target_language: language }) },
+      );
+      setTitle(draft.title);
+      setBody(draft.body_text);
+      setMessage("AI-черновик создан (draft) — проверьте факты и сохраните");
+      setError(null);
+      await loadTranslations(itemId);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setAiBusy(false);
     }
   }
 
@@ -271,6 +293,9 @@ export default function StudioPage() {
           </div>
           <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок перевода" value={title} onChange={(e) => setTitle(e.target.value)} />
           <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст перевода" value={body} onChange={(e) => setBody(e.target.value)} />
+          <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={aiBusy} onClick={() => void aiDraft()}>
+            {aiBusy ? "…" : "AI-перевод"}
+          </button>
           <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90" onClick={() => void saveTranslation()}>
             Сохранить перевод
           </button>

@@ -1,6 +1,7 @@
 """Content Intelligence API schemas (MVP-008)."""
 
 from datetime import datetime, time
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -79,6 +80,12 @@ class TranslationOut(BaseModel):
     title: str
     body_text: str
     status: str
+
+
+
+class TranslationListOut(BaseModel):
+    total: int
+    items: list[TranslationOut]
 
 
 class MediaIn(BaseModel):
@@ -175,3 +182,7 @@ class ClassifyRequest(BaseModel):
 
 class IngestIn(BaseModel):
     source_id: int | None = None
+
+
+class AiDraftIn(BaseModel):
+    target_language: Literal["ru", "en"]

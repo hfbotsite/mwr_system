@@ -26,6 +26,7 @@ from app.models.content import (
 from app.models.marketing import ShareLink
 from app.schemas.expenses import ExpenseIn, ExpenseOut
 from app.schemas.content import (
+    AiDraftIn,
     ChannelIn,
     ChannelOut,
     ChannelWindowPatch,
@@ -46,9 +47,12 @@ from app.schemas.content import (
     SourceOut,
     SourcePatch,
     TranslationIn,
+    TranslationListOut,
     TranslationOut,
 )
+from app.services.llm import LLMConfigError, LLMDisabledError, LLMError, get_llm_adapter
 from app.services.content import (
+    ai_draft_translation,
     classify_content,
     default_rss_fetcher,
     ingest_source,
@@ -223,6 +227,65 @@ async def create_item(
         ) from exc
     await session.refresh(item)
     return ItemOut.model_validate(item)
+
+
+@router.post("/content/items/{item_id}/translations/ai-draft",
+             response_model=TranslationOut,
+             dependencies=[Depends(require_permission("content:manage"))])
+async def ai_draft_translation_endpoint(
+    item_id: int,
+    payload: AiDraftIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> TranslationOut:
+    """AI draft of a publication translation (MVP-017 Этап 2): LLM drafts
+    title+body, the fact check (ТЗ §7.2-12) rejects lost numbers, the
+    result is stored as a DRAFT for human review."""
+    item = (
+        await session.execute(select(ContentItem).where(ContentItem.id == item_id))
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+    adapter = get_llm_adapter()
+    try:
+        translation = await ai_draft_translation(
+            session,
+            adapter,
+            item,
+            payload.target_language,
+            _actor_id(principal),
+        )
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except LLMDisabledError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except LLMConfigError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return TranslationOut.model_validate(translation)
+
+
+@router.get("/content/translations", response_model=TranslationListOut,
+            dependencies=[Depends(require_permission("content:read"))])
+async def list_all_translations(
+    session: AsyncSession = Depends(get_session),
+) -> TranslationListOut:
+    """All translations across materials (AI Translations page)."""
+    rows = await session.execute(
+        select(ContentTranslation, ContentItem.title)
+        .join(ContentItem, ContentItem.id == ContentTranslation.content_item_id)
+        .order_by(ContentTranslation.updated_at.desc())
+    )
+    items = [
+        {
+            **TranslationOut.model_validate(t).model_dump(),
+            "item_title": title,
+        }
+        for t, title in rows.all()
+    ]
+    return TranslationListOut(total=len(items), items=items)
 
 
 @router.post("/content/items/{item_id}/classify", response_model=ClassifyOut,

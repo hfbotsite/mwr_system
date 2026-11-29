@@ -6,7 +6,6 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { clearAuth, getToken, usePermission } from "@/lib/api";
 import { dictionaries } from "@/lib/i18n/dictionaries";
-import { RESERVED_SECTIONS } from "@/lib/sections";
 
 const t = (key: keyof (typeof dictionaries)["ru"]) => dictionaries.ru[key] ?? key;
 
@@ -50,6 +49,7 @@ const NAV_GROUPS: {
       { href: "/content", key: "nav_content" },
       { href: "/studio", key: "nav_studio" },
       { href: "/scheduler", key: "nav_scheduler" },
+      { href: "/translations", key: "nav_translations" },
     ],
   },
   {
@@ -63,10 +63,6 @@ const NAV_GROUPS: {
 ];
 
 // Reserved placeholder titles in Russian (section names come from sections.ts).
-const RESERVED_TITLES: Record<string, string> = {
-  Translations: "AI-переводы",
-};
-
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -166,18 +162,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             );
           })}
-          <div className="mt-3 mb-1 px-2 text-xs font-semibold uppercase tracking-wide text-sidebar-foreground/70">
-            Зарезервировано
-          </div>
-          {RESERVED_SECTIONS.map((name) => (
-            <Link
-              key={name}
-              href={`/reserved?section=${encodeURIComponent(name)}`}
-              className="rounded px-3 py-1.5 text-sm text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-white"
-            >
-              {RESERVED_TITLES[name] ?? name}
-            </Link>
-          ))}
         </nav>
 
       </aside>

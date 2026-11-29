@@ -3,11 +3,10 @@
 import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 
-import { RESERVED_SECTIONS } from "@/lib/sections";
 
 function ReservedContent() {
   const params = useSearchParams();
-  const section = params.get("section") ?? RESERVED_SECTIONS[0];
+  const section = params.get("section") ?? "Translations";
 
   return (
     <div className="space-y-3">
