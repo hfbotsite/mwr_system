@@ -6,7 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { clearAuth, getToken, usePermission } from "@/lib/api";
 import { dictionaries } from "@/lib/i18n/dictionaries";
-import { RESERVED_SECTIONS, SECTIONS } from "@/lib/sections";
+import { RESERVED_SECTIONS } from "@/lib/sections";
 
 const t = (key: keyof (typeof dictionaries)["ru"]) => dictionaries.ru[key] ?? key;
 
@@ -67,25 +67,6 @@ const RESERVED_TITLES: Record<string, string> = {
   Translations: "AI-переводы",
 };
 
-const PAGE_TITLES: Record<string, string> = {
-  "/dashboard": "Дашборд",
-  "/leads": "Лиды (CRM)",
-  "/users": "Пользователи и роли",
-  "/teams": "Команды",
-  "/funnels": "Воронки",
-  "/countries": "Страны (справочник D-004)",
-  "/geo": "Geo-аналитика",
-  "/links": "Источники трафика (Share Links)",
-  "/content": "Контент-интеллект",
-  "/studio": "Студия контента",
-  "/scheduler": "Планировщик публикаций",
-  "/reports": "Отчёты",
-  "/audience": "Аудитория",
-  "/campaigns": "Кампании",
-  "/compliance": "Комплаенс",
-  "/ai-analytics": "AI-аналитика",
-};
-
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -125,18 +106,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const [key, value] = params.split("=");
     return new URLSearchParams(search).get(key) === value;
   };
-
-  const pageTitle =
-    PAGE_TITLES[pathname] ??
-    SECTIONS.find((s) => isActive(s.href))?.key ??
-    "nav_dashboard";
-  const pageTitleText =
-    pathname === "/funnels"
-      ? new URLSearchParams(search).get("type") === "partner"
-        ? "Воронка партнёров"
-        : "Воронка клиентов"
-      : (PAGE_TITLES[pathname] ??
-        t(pageTitle as keyof (typeof dictionaries)["ru"]));
 
   const toggleGroup = (title: string) =>
     setOpenGroups((prev) => ({ ...prev, [title]: !prev[title] }));
@@ -228,10 +197,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Content area with top header bar */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b bg-card px-6">
-          <div className="text-sm font-semibold text-foreground">
-            {pageTitleText}
-          </div>
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-end border-b bg-card px-6">
           <div className="flex items-center gap-3">
             <span className="rounded bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
               owner@example.com

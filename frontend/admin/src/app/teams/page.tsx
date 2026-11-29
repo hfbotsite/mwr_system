@@ -69,7 +69,7 @@ export default function TeamsPage() {
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
-          <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void createTeam()}>
+          <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void createTeam()}>
             Создать команду
           </button>
         </div>
@@ -108,7 +108,7 @@ export default function TeamsPage() {
                           <option value="manager">manager</option>
                           <option value="partner">partner</option>
                         </select>
-                        <button className="rounded border px-2 py-0.5 hover:bg-accent" onClick={() => void addMember(t.id)}>
+                        <button className="rounded-full bg-primary px-2 py-0.5 text-primary-foreground hover:bg-primary/90" onClick={() => void addMember(t.id)}>
                           ОК
                         </button>
                         <button className="px-1" onClick={() => setMemberTeam(null)}>
@@ -116,7 +116,7 @@ export default function TeamsPage() {
                         </button>
                       </div>
                     ) : (
-                      <button className="rounded border px-2 py-0.5 hover:bg-accent" onClick={() => setMemberTeam(t.id)}>
+                      <button className="rounded-full bg-primary px-2 py-0.5 text-primary-foreground hover:bg-primary/90" onClick={() => setMemberTeam(t.id)}>
                         + участник
                       </button>
                     )}

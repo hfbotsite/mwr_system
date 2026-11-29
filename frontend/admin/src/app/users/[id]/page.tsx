@@ -132,7 +132,7 @@ export default function UserDetailPage() {
               ))}
             </select>
             <button
-              className="rounded border px-3 py-1 text-sm hover:bg-accent"
+              className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
               onClick={() => void assignRole(roleCode)}
             >
               Назначить

@@ -375,7 +375,7 @@ export default function GeoPage() {
                 </div>
               </div>
               <button
-                className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
+                className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
                 onClick={closePanel}
               >
                 ✕

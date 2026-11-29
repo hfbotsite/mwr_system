@@ -133,14 +133,14 @@ export default function ContentPage() {
               {SOURCES_LIST.map((s) => <option key={s}>{s}</option>)}
             </select>
             <input className="w-64 rounded border px-2 py-1" placeholder="URL (rss)" value={srcUrl} onChange={(e) => setSrcUrl(e.target.value)} />
-            <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void run(async () => {
+            <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
               await apiFetch("/api/v1/content/sources", { method: "POST", body: JSON.stringify({ code: srcCode, name: srcName, kind: "rss", url: srcUrl || null }) });
               setSrcCode(""); setSrcName(""); setSrcUrl("");
             }, "Источник добавлен")}>Добавить</button>
           </div>
         )}
         {canManage && sources && sources.length > 0 && (
-          <button className="mt-2 rounded border px-3 py-1 text-sm hover:bg-accent" onClick={() => void run(async () => {
+          <button className="mt-2 rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
             await apiFetch("/api/v1/content/pipeline/ingest", { method: "POST", body: JSON.stringify({}) });
           }, "Ingestion выполнен")}>Запустить ingestion (rss)</button>
         )}
@@ -156,7 +156,7 @@ export default function ContentPage() {
               <input type="checkbox" checked={itemAttribution} onChange={(e) => { setItemAttribution(e.target.checked); if (e.target.checked) setItemBody((b) => b + " Материал подготовлен независимым дистрибьютором."); }} />
               добавить приписку
             </label>
-            <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void run(async () => {
+            <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
               await apiFetch("/api/v1/content/items", { method: "POST", body: JSON.stringify({ title: itemTitle, body_text: itemBody, language: "ru" }) });
               setItemTitle(""); setItemBody(""); setItemAttribution(false);
             }, "Материал создан")}>Создать</button>
@@ -195,7 +195,7 @@ export default function ContentPage() {
               <option value="conditional">conditional</option>
               <option value="auto">auto</option>
             </select>
-            <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void run(async () => {
+            <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
               const created = await apiFetch<Publication>("/api/v1/content/publications", { method: "POST", body: JSON.stringify({ content_item_id: Number(pubItem), channel_id: Number(pubChannel), mode: pubMode }) });
               if (created.status === "pending") {
                 await apiFetch(`/api/v1/content/publications/${created.id}/approve`, { method: "POST" });
@@ -224,16 +224,16 @@ export default function ContentPage() {
                     <td className="py-2">
                       {p.status === "pending" && (
                         <div className="flex gap-1">
-                          <button className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={() => void run(async () => {
+                          <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
                             await apiFetch(`/api/v1/content/publications/${p.id}/approve`, { method: "POST" });
                           })}>Одобрить</button>
-                          <button className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={() => void run(async () => {
+                          <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
                             await apiFetch(`/api/v1/content/publications/${p.id}/reject`, { method: "POST" });
                           })}>Отклонить</button>
                         </div>
                       )}
                       {p.status === "failed" && (
-                        <button className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={() => void run(async () => {
+                        <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
                           await apiFetch(`/api/v1/content/publications/${p.id}/retry`, { method: "POST" });
                         }, "Публикация возвращена в очередь доставки")}>Повторить</button>
                       )}
@@ -261,7 +261,7 @@ export default function ContentPage() {
             </select>
             <input className="w-36 rounded border px-2 py-1" type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} />
             <input className="w-56 rounded border px-2 py-1" placeholder="Примечание" value={expNote} onChange={(e) => setExpNote(e.target.value)} />
-            <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void run(async () => {
+            <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
               await apiFetch("/api/v1/content/expenses", { method: "POST", body: JSON.stringify({ share_link_id: Number(expLink), amount: expAmount, currency: expCurrency, expense_date: expDate || "2026-11-24", note: expNote || undefined }) });
               setExpAmount(""); setExpNote("");
               await loadExpenses();

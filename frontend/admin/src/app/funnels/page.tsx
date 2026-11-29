@@ -80,7 +80,7 @@ export default function FunnelsPage() {
           value={userId}
           onChange={(e) => setUserId(e.target.value)}
         />
-        <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void loadHistory(userId, type)}>
+        <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void loadHistory(userId, type)}>
           Показать историю
         </button>
       </div>
@@ -124,7 +124,7 @@ export default function FunnelsPage() {
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
-          <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void addStage()}>
+          <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void addStage()}>
             Добавить (append-only)
           </button>
         </div>

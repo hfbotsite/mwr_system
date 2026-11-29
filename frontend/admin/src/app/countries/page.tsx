@@ -15,6 +15,14 @@ interface Country {
 
 const STATUSES = ["research", "approved_for_promotion", "test_market", "restricted", "disabled"];
 
+const STATUS_RU: Record<string, string> = {
+  research: "исследование",
+  approved_for_promotion: "одобрено для продвижения",
+  test_market: "тестовый рынок",
+  restricted: "ограничено",
+  disabled: "отключено",
+};
+
 export default function CountriesPage() {
   const [rows, setRows] = useState<Country[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +72,7 @@ export default function CountriesPage() {
               <tr key={c.id} className="border-b">
                 <td className="py-2 font-medium">{c.code}</td>
                 <td className="py-2">{c.name_ru} / {c.name_en}</td>
-                <td className="py-2">{c.promotion_status}</td>
+                <td className="py-2">{STATUS_RU[c.promotion_status] ?? c.promotion_status}</td>
                 {canManage && (
                   <td className="py-2">
                     <select
@@ -74,7 +82,7 @@ export default function CountriesPage() {
                     >
                       {STATUSES.map((s) => (
                         <option key={s} value={s}>
-                          {s}
+                          {STATUS_RU[s] ?? s}
                         </option>
                       ))}
                     </select>

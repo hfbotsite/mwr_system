@@ -99,7 +99,7 @@ export default function LeadsPage() {
               onChange={(e) => setAssigneeId(e.target.value)}
             />
           )}
-          <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void createLead()}>
+          <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void createLead()}>
             Создать
           </button>
           <span className="text-xs text-muted-foreground">Personal требует ответственного с ролью partner/sales_manager (ТЗ §4.8)</span>
@@ -137,7 +137,7 @@ export default function LeadsPage() {
                           onChange={(e) => setAssignTarget(e.target.value)}
                         />
                         <button
-                          className="rounded border px-2 py-0.5 hover:bg-accent"
+                          className="rounded-full bg-primary px-2 py-0.5 text-primary-foreground hover:bg-primary/90"
                           onClick={() => void assign(l.id)}
                         >
                           Назначить

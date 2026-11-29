@@ -97,7 +97,7 @@ export default function LinksPage() {
           {referrerType !== "system" && (
             <input className="w-28 rounded border px-2 py-1" placeholder="ID пользователя" value={referrerId} onChange={(e) => setReferrerId(e.target.value)} />
           )}
-          <button className="rounded border px-3 py-1 hover:bg-accent" onClick={() => void create()}>
+          <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void create()}>
             Создать ссылку
           </button>
         </div>
@@ -130,7 +130,7 @@ export default function LinksPage() {
                 {canManage && (
                   <td className="py-2">
                     {l.is_active && (
-                      <button className="rounded border px-2 py-0.5 text-xs hover:bg-accent" onClick={() => void deactivate(l.id)}>
+                      <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" onClick={() => void deactivate(l.id)}>
                         Деактивировать
                       </button>
                     )}

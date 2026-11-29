@@ -216,7 +216,7 @@ export default function StudioPage() {
             <span className="text-xs text-muted-foreground">до 10 фото</span>
           </div>
           <button
-            className="rounded border px-3 py-1 text-sm hover:bg-accent disabled:opacity-50"
+            className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             disabled={posting || !postTitle || !postBody}
             onClick={() => void createPhotoPost()}
           >
@@ -257,7 +257,7 @@ export default function StudioPage() {
           </div>
           <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок перевода" value={title} onChange={(e) => setTitle(e.target.value)} />
           <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст перевода" value={body} onChange={(e) => setBody(e.target.value)} />
-          <button className="rounded border px-3 py-1 text-sm hover:bg-accent" onClick={() => void saveTranslation()}>
+          <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90" onClick={() => void saveTranslation()}>
             Сохранить перевод
           </button>
         </div>

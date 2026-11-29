@@ -177,7 +177,7 @@ export default function SchedulerPage() {
                           }
                         />
                         <button
-                          className="rounded border px-3 py-1 text-sm hover:bg-accent disabled:opacity-50"
+                          className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                           disabled={saving === c.id}
                           onClick={() => void saveWindow(c)}
                         >
