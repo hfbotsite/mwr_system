@@ -42,6 +42,9 @@ CLASSIFIER_MODEL = "content-classifier-v1"
 # published, so compliance gates that scan the full text must also hold
 # inside it (attribution gate below).
 TELEGRAM_CAPTION_LIMIT = 1024
+# Telegram media-group limit (MVP-014): 2–10 photos go out as one group;
+# the upload endpoint enforces the same cap per content item.
+MAX_PHOTOS_PER_POST = 10
 
 # Gate 1: income-claims scan (INCOME_CLAIMS.md). Only Manual Review may
 # carry such material — never auto/conditional.
@@ -473,28 +476,37 @@ async def process_pending_publications(
                 )
             ).scalar_one_or_none() if publication.translation_id is not None else None
             text = _publication_text(publication, item, translation)
-            # Photo delivery: the LATEST confirmed-rights asset (highest id =
-            # most recent upload — re-uploading a fixed photo heals a failed
-            # delivery via retry). Sent as the post photo with the text as
-            # caption (1024-char Telegram limit). The Studio form uploads one
-            # photo per post; media groups for multi-photo posts are a later
-            # increment (TODO MVP-014).
-            photo = (
-                await db.execute(
-                    select(MediaAsset)
-                    .where(
-                        MediaAsset.content_item_id == item.id,
-                        MediaAsset.rights_status == "confirmed",
+            # Photo delivery (MVP-014): confirmed assets, NEWEST first
+            # (highest id = most recent upload — re-uploading a fixed photo
+            # heals a failed delivery via retry). 1 photo → send_photo,
+            # 2–10 → one send_media_group (caption on the first item), >10
+            # is not reachable through the upload cap (defensive limit here).
+            # ALL files are resolved and checked BEFORE the Telegram call:
+            # a missing file fails the whole publication (no partial sends).
+            photos = (
+                (
+                    await db.execute(
+                        select(MediaAsset)
+                        .where(
+                            MediaAsset.content_item_id == item.id,
+                            MediaAsset.rights_status == "confirmed",
+                        )
+                        .order_by(MediaAsset.id.desc())
+                        .limit(MAX_PHOTOS_PER_POST)
                     )
-                    .order_by(MediaAsset.id.desc())
-                    .limit(1)
                 )
-            ).scalar_one_or_none()
+                .scalars()
+                .all()
+            )
             try:
-                if photo is not None:
-                    file_path = resolve_media_path(photo.file_key)
+                if not photos:
+                    message = await bot.send_message(
+                        chat_id=channel.chat_id, text=text
+                    )
+                elif len(photos) == 1:
+                    file_path = resolve_media_path(photos[0].file_key)
                     if not file_path.is_file():
-                        raise FileNotFoundError(photo.file_key)
+                        raise FileNotFoundError(photos[0].file_key)
                     # Lazy import: the service stays duck-typed (bot: Any);
                     # aiogram is only required in the bot runtime, and the
                     # tests exercise this branch with a fake bot.
@@ -506,9 +518,30 @@ async def process_pending_publications(
                         caption=text[:TELEGRAM_CAPTION_LIMIT],
                     )
                 else:
-                    message = await bot.send_message(
-                        chat_id=channel.chat_id, text=text
-                    )
+                    paths = []
+                    for asset in photos:
+                        file_path = resolve_media_path(asset.file_key)
+                        if not file_path.is_file():
+                            raise FileNotFoundError(asset.file_key)
+                        paths.append(file_path)
+                    from aiogram.types import FSInputFile, InputMediaPhoto
+
+                    media = [
+                        InputMediaPhoto(
+                            media=FSInputFile(path),
+                            caption=(
+                                text[:TELEGRAM_CAPTION_LIMIT] if i == 0 else None
+                            ),
+                        )
+                        for i, path in enumerate(paths)
+                    ]
+                    # Telegram shows the group's first caption — the gated
+                    # attribution window lives there (TELEGRAM_CAPTION_LIMIT).
+                    message = (
+                        await bot.send_media_group(
+                            chat_id=channel.chat_id, media=media
+                        )
+                    )[0]
                 publication.status = "published"
                 publication.published_message_id = str(message.message_id)
                 publication.published_at = datetime.now(timezone.utc)

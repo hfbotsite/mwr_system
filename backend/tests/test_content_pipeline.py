@@ -442,9 +442,11 @@ async def test_gates_caption_truncation_blocks_auto(session) -> None:
 async def test_delivery_uses_latest_confirmed_asset(
     session, session_factory, monkeypatch, tmp_path
 ) -> None:
-    """Delivery picks the NEWEST confirmed asset: re-uploading a working
-    photo heals a failed delivery (retry picks the fresh file, not the
-    stale one with the lower id)."""
+    """Group delivery is all-or-nothing: a missing file of ANY confirmed
+    asset fails the whole publication (approved content must not be
+    altered — no silent photo drops). Recovery is an explicit decision:
+    deny the broken asset (PATCH rights) + retry → the newest remaining
+    confirmed asset is delivered."""
     from app.services.media_storage import save_media_file
 
     monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
@@ -452,11 +454,12 @@ async def test_delivery_uses_latest_confirmed_asset(
     item = await make_item(session, body=CLEAN_TEXT,
                            external_url="https://example.com/latest")
     stale = save_media_file(item.id, "stale.jpg", b"old")
-    session.add(
-        MediaAsset(content_item_id=item.id, file_key=stale, rights_status="confirmed")
+    stale_asset = MediaAsset(
+        content_item_id=item.id, file_key=stale, rights_status="confirmed"
     )
+    session.add(stale_asset)
     await session.commit()
-    (tmp_path / stale).unlink()  # the stale file is gone → old behavior failed here forever
+    (tmp_path / stale).unlink()  # the stale file is lost from storage
 
     fresh = save_media_file(item.id, "fresh.jpg", b"new")
     session.add(
@@ -465,6 +468,27 @@ async def test_delivery_uses_latest_confirmed_asset(
     await session.commit()
     publication = await request_publication(session, item.id, None, channel.id, "auto", None)
     assert publication.status == "approved"
+
+    class NoBot:
+        async def send_media_group(self, chat_id, media):  # pragma: no cover
+            raise AssertionError("must fail before the Telegram call")
+
+        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+            raise AssertionError("must fail before the Telegram call")
+
+        async def send_message(self, chat_id, text):  # pragma: no cover
+            raise AssertionError("no text fallback for broken photo delivery")
+
+    outcome = await process_pending_publications(NoBot(), session_factory)
+    assert outcome == {"delivered": 0, "failed": 1}
+
+    # Explicit recovery: deny the broken asset, retry → newest remaining
+    # confirmed asset goes out as a single photo.
+    stale_asset.rights_status = "denied"
+    await session.commit()
+    async with session_factory() as fresh_session:
+        retried = await retry_failed_publication(fresh_session, publication.id)
+        assert retried is not None and retried.status == "approved"
 
     class LatestBot:
         async def send_photo(self, chat_id, photo, caption=None):
@@ -481,4 +505,134 @@ async def test_delivery_uses_latest_confirmed_asset(
         )
     ).first()
     assert row.status == "published"
+
+
+async def test_delivery_media_group_multi_photo(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """2+ confirmed assets → one send_media_group: newest-first order,
+    the gated caption on the FIRST item only (Telegram shows the first
+    caption), never a text-only fallback."""
+    from app.services.media_storage import save_media_file
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_grp", chat_id="@group")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/grp")
+    keys = [save_media_file(item.id, f"p{i}.jpg", b"x") for i in range(3)]
+    for key in keys:  # upload order → ascending ids; newest = keys[-1]
+        session.add(
+            MediaAsset(content_item_id=item.id, file_key=key,
+                       rights_status="confirmed")
+        )
+    await session.commit()
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+    assert publication.status == "approved"
+    expected_caption = f"{item.title}\n\n{CLEAN_TEXT}"
+
+    class GroupBot:
+        async def send_media_group(self, chat_id, media):
+            assert chat_id == "@group"
+            assert [Path(m.media.path) for m in media] == [
+                tmp_path / k for k in reversed(keys)
+            ]
+            assert media[0].caption == expected_caption
+            assert all(m.caption is None for m in media[1:])
+            return [FakeMessage(), FakeMessage(), FakeMessage()]
+
+        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+            raise AssertionError("multi-photo post must use send_media_group")
+
+        async def send_message(self, chat_id, text):  # pragma: no cover
+            raise AssertionError("multi-photo post must not fall back to text")
+
+    outcome = await process_pending_publications(GroupBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+    row = (
+        await session.execute(
+            select(
+                ContentPublication.status,
+                ContentPublication.published_message_id,
+            ).where(ContentPublication.id == publication.id)
+        )
+    ).first()
+    assert row.status == "published"
+    assert row.published_message_id == "777"
+
+
+async def test_delivery_media_group_missing_file_fails(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """One missing file in a group fails the WHOLE publication before any
+    Telegram call — no partial sends, no text fallback."""
+    from app.services.media_storage import save_media_file
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_grm", chat_id="@grmiss")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/grmiss")
+    keys = [save_media_file(item.id, f"g{i}.jpg", b"x") for i in range(2)]
+    for key in keys:
+        session.add(
+            MediaAsset(content_item_id=item.id, file_key=key,
+                       rights_status="confirmed")
+        )
+    await session.commit()
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+    (tmp_path / keys[0]).unlink()  # oldest of the two goes missing
+
+    class NoGroupBot:
+        async def send_media_group(self, chat_id, media):  # pragma: no cover
+            raise AssertionError("must fail before the Telegram call")
+
+        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+            raise AssertionError("must fail before the Telegram call")
+
+        async def send_message(self, chat_id, text):  # pragma: no cover
+            raise AssertionError("no text fallback for broken photo delivery")
+
+    outcome = await process_pending_publications(NoGroupBot(), session_factory)
+    assert outcome == {"delivered": 0, "failed": 1}
+    row = (
+        await session.execute(
+            select(ContentPublication.status, ContentPublication.blocked_reason)
+            .where(ContentPublication.id == publication.id)
+        )
+    ).first()
+    assert row.status == "failed"
+    assert keys[0] in row.blocked_reason
+
+
+async def test_delivery_media_group_caps_at_ten(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Defensive delivery cap: even with 11 confirmed assets (only reachable
+    via the rights registry, the upload endpoint caps at 10) exactly the 10
+    newest are sent."""
+    from app.services.media_storage import save_media_file
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_grc", chat_id="@grpcap")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/grpcap")
+    keys = [save_media_file(item.id, f"c{i:02d}.jpg", b"x") for i in range(11)]
+    for key in keys:
+        session.add(
+            MediaAsset(content_item_id=item.id, file_key=key,
+                       rights_status="confirmed")
+        )
+    await session.commit()
+    await request_publication(session, item.id, None, channel.id, "auto", None)
+
+    class CappedBot:
+        async def send_media_group(self, chat_id, media):
+            assert len(media) == 10
+            sent = {Path(m.media.path) for m in media}
+            assert tmp_path / keys[0] not in sent  # oldest dropped
+            assert tmp_path / keys[1] in sent
+            assert tmp_path / keys[10] in sent
+            return [FakeMessage()] * 10
+
+    outcome = await process_pending_publications(CappedBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
 

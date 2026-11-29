@@ -6,12 +6,13 @@ media storage directory, creates a MediaAsset row with rights_status='confirmed'
 """
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
 from app.core.db import get_session
 from app.models.content import ContentItem, MediaAsset
+from app.services.content import MAX_PHOTOS_PER_POST
 from app.services.media_storage import (
     validate_upload,
     sniff_media_magic,
@@ -45,6 +46,21 @@ async def upload_media(
     ).scalar_one_or_none()
     if item is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+
+    # Telegram media-group cap (MVP-014): no more than MAX_PHOTOS_PER_POST
+    # assets per item — also serves as the per-item upload quota.
+    asset_count = (
+        await session.execute(
+            select(func.count())
+            .select_from(MediaAsset)
+            .where(MediaAsset.content_item_id == item_id)
+        )
+    ).scalar_one()
+    if asset_count >= MAX_PHOTOS_PER_POST:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Too many photos for one post: max {MAX_PHOTOS_PER_POST}",
+        )
 
     error = validate_upload(
         file.content_type or "",

@@ -370,3 +370,34 @@ async def test_media_upload_validation_happy_path_and_permissions(
         headers=bearer(cm["token"]),
     )
     assert missing.status_code == 404
+
+
+async def test_media_upload_caps_at_ten_photos(
+    client: httpx.AsyncClient, monkeypatch, tmp_path
+) -> None:
+    """MVP-014: at most MAX_PHOTOS_PER_POST (=10) assets per content item —
+    the 11th upload is rejected with 422 (Telegram media-group limit)."""
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    cm = await make_content_manager(client, "cm-cap@example.com")
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Пост с 10 фото", "body_text": "Материал независимого дистрибьютора",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    assert item.status_code == 201
+    item_id = item.json()["id"]
+    for i in range(10):
+        r = await client.post(
+            f"/api/v1/content/items/{item_id}/media/upload",
+            files={"file": (f"p{i}.jpg", b"\xff\xd8\xff\xe0", "image/jpeg")},
+            headers=bearer(cm["token"]),
+        )
+        assert r.status_code == 201, (i, r.text)
+    overflow = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("p10.jpg", b"\xff\xd8\xff\xe0", "image/jpeg")},
+        headers=bearer(cm["token"]),
+    )
+    assert overflow.status_code == 422
+    assert "max 10" in overflow.json()["detail"]

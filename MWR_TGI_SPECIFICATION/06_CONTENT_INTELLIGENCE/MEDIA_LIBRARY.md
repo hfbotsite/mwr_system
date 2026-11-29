@@ -11,13 +11,13 @@
 
 ## 2. Загрузка фото (MVP-013)
 
-- `POST /api/v1/content/items/{item_id}/media/upload` — multipart/form-data (`content:manage`); jpeg/png/webp ≤ 10 МБ; item проверяется на существование (404). Валидация: объявленный content-type + расширение **и** magic-байты содержимого (клиентские заголовки — не доверенный источник). Основание прав — `rights_note='own staff upload'` (D-027).
-- Хранение — локальная директория (`MEDIA_STORAGE_DIR`, реальная env-переменная, не поле Settings — см. D-028-комментарий в коде), ключ `media_assets.file_key` относительный с POSIX-разделителями; защита от path traversal (`resolve_media_path`). S3-адаптер заменяет хранение при выделении бакета (ключ уже смоделирован).
+- `POST /api/v1/content/items/{item_id}/media/upload` — multipart/form-data (`content:manage`); jpeg/png/webp ≤ 10 МБ; item проверяется на существование (404). Валидация: объявленный content-type + расширение **и** magic-байты содержимого (клиентские заголовки — не доверенный источник). Основание прав — `rights_note='own staff upload'` (D-027). **Лимит: максимум 10 ассетов на item** (422 при превышении — лимит Telegram media group; Studio позволяет выбрать до 10 файлов за раз).
+- Хранение — локальная директория (`MEDIA_STORAGE_DIR`, реальная env-переменная, не поле Settings), ключ `media_assets.file_key` относительный с POSIX-разделителями; защита от path traversal (`resolve_media_path`). S3-адаптер заменяет хранение при выделении бакета (ключ уже смоделирован).
 - Собственная загрузка персоналом → `rights_status = 'confirmed'` сразу (права у платформы, D-027).
-- Delivery (D-028): бот отправляет **новейший** confirmed-ассет (max id — «последняя загрузка = актуальное фото»; перезагрузка фото + retry разрывает failed-цикл) через `send_photo` (текст — caption, ≤ 1024 символов). Файл отсутствует/недоступен → публикация `failed` (без тихой отправки текстом; retry → `approved`).
-- **Caption-гейт**: у фото-поста приписка Independent Distributor обязана попадать в первые 1024 символа caption (title + body); иначе hard-блок auto/conditional («attribution beyond photo caption limit»), Manual Review доступен. Текстовые посты (4000) не ограничены этим гейтом.
-- Отзыв прав после approve (`rights_status` → denied): фото не выбирается — уходит текст (консервативно); восстановление фото — вернуть confirmed + retry.
-- Известные ограничения (принятые, security-гейт): квота на число загрузок per item отсутствует (staff-only пермишен); orphan-файл при сбое commit после записи — cleanup не реализован.
+- Delivery (D-028, media group — MVP-014): confirmed-ассеты, **новейшие первыми** (max id). 1 фото → `send_photo`; **2–10 → одна `send_media_group`** (caption с припиской — на первом элементе группы, остальные без caption). Все файлы резолвятся и проверяются ДО вызова Telegram: отсутствие любого файла → публикация `failed` целиком (без частичной отправки и без тихого текста; retry → `approved`). Восстановление: восстановить файл **или** явно отозвать права битого ассета (PATCH → denied) и retry — группа уйдёт из оставшихся confirmed.
+- **Caption-гейт**: у фото-поста приписка Independent Distributor обязана попадать в первые 1024 символа caption (title + body); иначе hard-блок auto/conditional («attribution beyond photo caption limit»), Manual Review доступен. Для media group caption показывается с первого элемента — гейт покрывает группу. Текстовые посты (4000) не ограничены этим гейтом.
+- Отзыв прав после approve (`rights_status` → denied): ассет не выбирается; если это было единственное фото — уходит текст (консервативно); восстановление фото — вернуть confirmed + retry.
+- Известные ограничения (принятые, security-гейт): orphan-файл при сбое commit после записи — cleanup не реализован (лимит 10/item частично закрывает квоту загрузок).
 
 ## 3. Отложено
 

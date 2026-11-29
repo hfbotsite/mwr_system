@@ -50,7 +50,7 @@ export default function StudioPage() {
   const [postLanguage, setPostLanguage] = useState<"ru" | "en">("ru");
   const [postChannel, setPostChannel] = useState<number | "">("");
   const [postMode, setPostMode] = useState<"auto" | "conditional" | "manual_review">("manual_review");
-  const [photo, setPhoto] = useState<File | null>(null);
+  const [photos, setPhotos] = useState<File[]>([]);
   const [posting, setPosting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -84,13 +84,19 @@ export default function StudioPage() {
       setError("Выберите канал публикации");
       return;
     }
-    if (photo && photo.size > 10 * 1024 * 1024) {
-      setError("Фото больше 10 МБ — сервер отклонит файл");
+    if (photos.length > 10) {
+      setError("Максимум 10 фото на пост (лимит Telegram media group)");
       return;
     }
-    if (photo && !["image/jpeg", "image/png", "image/webp"].includes(photo.type)) {
-      setError("Поддерживаются только JPEG/PNG/WebP");
-      return;
+    for (const f of photos) {
+      if (f.size > 10 * 1024 * 1024) {
+        setError(`Фото ${f.name} больше 10 МБ — сервер отклонит файл`);
+        return;
+      }
+      if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
+        setError(`${f.name}: поддерживаются только JPEG/PNG/WebP`);
+        return;
+      }
     }
     setPosting(true);
     try {
@@ -98,9 +104,9 @@ export default function StudioPage() {
         method: "POST",
         body: JSON.stringify({ title: postTitle, body_text: postBody, language: postLanguage }),
       });
-      if (photo) {
+      for (const f of photos) {
         const form = new FormData();
-        form.append("file", photo);
+        form.append("file", f);
         await apiFetch(`/api/v1/content/items/${created.id}/media/upload`, {
           method: "POST",
           body: form,
@@ -123,7 +129,7 @@ export default function StudioPage() {
       setError(null);
       setPostTitle("");
       setPostBody("");
-      setPhoto(null);
+      setPhotos([]);
       if (fileInputRef.current) fileInputRef.current.value = "";
       await load();
     } catch (e) {
@@ -203,9 +209,11 @@ export default function StudioPage() {
               ref={fileInputRef}
               className="text-sm"
               type="file"
+              multiple
               accept="image/jpeg,image/png,image/webp"
-              onChange={(e) => setPhoto(e.target.files?.[0] ?? null)}
+              onChange={(e) => setPhotos(Array.from(e.target.files ?? []))}
             />
+            <span className="text-xs text-muted-foreground">до 10 фото</span>
           </div>
           <button
             className="rounded border px-3 py-1 text-sm hover:bg-accent disabled:opacity-50"
