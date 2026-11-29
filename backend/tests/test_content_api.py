@@ -451,3 +451,50 @@ async def test_media_upload_cap_ignores_denied_assets(
         headers=bearer(cm["token"]),
     )
     assert replacement.status_code == 201
+
+
+async def test_channel_window_patch(client: httpx.AsyncClient) -> None:
+    """MVP-016: PATCH /content/channels/{id} sets the daily delivery window
+    (content:manage; both bounds together, from < to; 404 unknown id)."""
+    cm = await make_content_manager(client, "cm-win@example.com")
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_win", "chat_id": "@win"},
+        headers=bearer(cm["token"]),
+    )
+    assert channel.status_code == 201
+    channel_id = channel.json()["id"]
+    # Default: round-the-clock (no window).
+    assert channel.json()["publish_from"] is None
+
+    partner = await make_user(client, "p-win@example.com", role_codes=["partner"])
+    denied = await client.patch(
+        f"/api/v1/content/channels/{channel_id}",
+        json={"publish_from": "09:00:00", "publish_to": "18:00:00"},
+        headers=bearer(partner["token"]),
+    )
+    assert denied.status_code == 403
+
+    ok = await client.patch(
+        f"/api/v1/content/channels/{channel_id}",
+        json={"publish_from": "09:00:00", "publish_to": "18:00:00"},
+        headers=bearer(cm["token"]),
+    )
+    assert ok.status_code == 200
+    assert ok.json()["publish_from"] == "09:00:00"
+    assert ok.json()["publish_to"] == "18:00:00"
+
+    # Only one bound → 422 (schema requires both together).
+    half = await client.patch(
+        f"/api/v1/content/channels/{channel_id}",
+        json={"publish_from": "09:00:00", "publish_to": "09:00:00"},
+        headers=bearer(cm["token"]),
+    )
+    assert half.status_code == 422  # from == to rejected
+
+    missing = await client.patch(
+        "/api/v1/content/channels/999999",
+        json={"publish_from": "09:00:00", "publish_to": "18:00:00"},
+        headers=bearer(cm["token"]),
+    )
+    assert missing.status_code == 404

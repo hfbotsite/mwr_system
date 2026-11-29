@@ -4,6 +4,7 @@ Ingestion uses an injectable fake fetcher; delivery uses a fake bot.
 Compliance gates: income claims / attribution / media rights."""
 
 import pytest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from sqlalchemy import select  # noqa: E402  (moved up for readability)
 
@@ -773,3 +774,56 @@ async def test_delivery_partial_deny_leaves_group_of_remaining(
 
     outcome = await process_pending_publications(SingleBot(), session_factory)
     assert outcome == {"delivered": 1, "failed": 0}
+
+
+async def test_delivery_respects_channel_window(
+    session, session_factory
+) -> None:
+    """MVP-016: a channel with a delivery window delivers approved
+    publications ONLY inside the window (UTC); outside it the publication
+    waits in `approved` with NO state change."""
+    channel = await make_channel(session, code="telegram_wd", chat_id="@window")
+    # Narrow window around "now" (UTC) so the test is time-independent.
+    now = datetime.now(timezone.utc).time()
+    from datetime import timedelta
+
+    start = (datetime.combine(datetime.now(timezone.utc).date(), now) - timedelta(hours=1)).time()
+    end = (datetime.combine(datetime.now(timezone.utc).date(), now) + timedelta(hours=1)).time()
+    channel.publish_from = start
+    channel.publish_to = end
+    await session.commit()
+
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/wd")
+    publication = await request_publication(session, item.id, None, channel.id, "auto", None)
+
+    class WindowBot:
+        async def send_message(self, chat_id, text):
+            assert chat_id == "@window"
+            return FakeMessage()
+
+    # Inside the window -> delivered.
+    outcome = await process_pending_publications(WindowBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+
+    # Second publication, window moved OUTSIDE now -> stays approved, no call.
+    publication2 = await request_publication(session, item.id, None, channel.id, "manual_review", None)
+    await set_publication_status(session, publication2.id, "approved", None)
+    channel.publish_from = (datetime.combine(datetime.now(timezone.utc).date(), now) + timedelta(hours=2)).time()
+    channel.publish_to = (datetime.combine(datetime.now(timezone.utc).date(), now) + timedelta(hours=3)).time()
+    await session.commit()
+
+    class NeverBot:
+        async def send_message(self, chat_id, text):  # pragma: no cover
+            raise AssertionError("outside the window nothing may be delivered")
+
+    outcome = await process_pending_publications(NeverBot(), session_factory)
+    assert outcome == {"delivered": 0, "failed": 0}
+    row = (
+        await session.execute(
+            select(ContentPublication.status).where(
+                ContentPublication.id == publication2.id
+            )
+        )
+    ).first()
+    assert row.status == "approved"  # waits for the window

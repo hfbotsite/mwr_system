@@ -478,7 +478,14 @@ async def process_pending_publications(
                 .with_for_update(of=ContentPublication, skip_locked=True)
             )
         ).all()
+        now_utc = datetime.now(timezone.utc).time()
         for publication, channel, item in rows:
+            # Daily delivery window (MVP-016, UTC): outside the window the
+            # approved publication simply waits — no state change, it
+            # delivers when the window opens. NULL/NULL = round-the-clock.
+            if channel.publish_from is not None and channel.publish_to is not None:
+                if not (channel.publish_from <= now_utc < channel.publish_to):
+                    continue
             translation = (
                 await db.execute(
                     select(ContentTranslation).where(

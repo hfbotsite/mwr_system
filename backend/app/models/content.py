@@ -16,9 +16,9 @@ scan; Independent Distributor attribution required for auto/conditional;
 media assets with rights_status != 'confirmed' block auto publication.
 """
 
-from datetime import datetime
+from datetime import datetime, time
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text, Time, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
@@ -38,6 +38,9 @@ class ContentSource(TimestampMixin, Base):
     url: Mapped[str | None] = mapped_column(String(500))
     language: Mapped[str | None] = mapped_column(String(8))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Daily delivery window (UTC, MVP-016): NULL/NULL = round-the-clock.
+    publish_from: Mapped[time | None] = mapped_column(Time(), nullable=True)
+    publish_to: Mapped[time | None] = mapped_column(Time(), nullable=True)
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -121,6 +124,9 @@ class PublishingChannel(TimestampMixin, Base):
     chat_id: Mapped[str] = mapped_column(String(64))
     language: Mapped[str | None] = mapped_column(String(8))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Daily delivery window (UTC, MVP-016): NULL/NULL = round-the-clock.
+    publish_from: Mapped[time | None] = mapped_column(Time(), nullable=True)
+    publish_to: Mapped[time | None] = mapped_column(Time(), nullable=True)
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )

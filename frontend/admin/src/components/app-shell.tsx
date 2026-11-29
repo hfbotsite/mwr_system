@@ -49,6 +49,7 @@ const NAV_GROUPS: {
     items: [
       { href: "/content", key: "nav_content" },
       { href: "/studio", key: "nav_studio" },
+      { href: "/scheduler", key: "nav_scheduler" },
     ],
   },
   {
@@ -63,7 +64,6 @@ const NAV_GROUPS: {
 
 // Reserved placeholder titles in Russian (section names come from sections.ts).
 const RESERVED_TITLES: Record<string, string> = {
-  Scheduler: "Планировщик (окна задач)",
   Translations: "AI-переводы",
 };
 
@@ -78,6 +78,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/links": "Источники трафика (Share Links)",
   "/content": "Контент-интеллект",
   "/studio": "Студия контента",
+  "/scheduler": "Планировщик публикаций",
   "/reports": "Отчёты",
   "/audience": "Аудитория",
   "/campaigns": "Кампании",

@@ -28,6 +28,7 @@ from app.schemas.expenses import ExpenseIn, ExpenseOut
 from app.schemas.content import (
     ChannelIn,
     ChannelOut,
+    ChannelWindowPatch,
     ClassifyOut,
     ClassifyRequest,
     IngestIn,
@@ -360,6 +361,29 @@ async def list_channels(session: AsyncSession = Depends(get_session)) -> list[Ch
         select(PublishingChannel).order_by(PublishingChannel.id)
     )
     return [ChannelOut.model_validate(r) for r in rows.scalars().all()]
+
+
+@router.patch("/content/channels/{channel_id}", response_model=ChannelOut,
+              dependencies=[Depends(require_permission("content:manage"))])
+async def patch_channel_window(
+    channel_id: int,
+    payload: ChannelWindowPatch,
+    session: AsyncSession = Depends(get_session),
+) -> ChannelOut:
+    """Set the daily delivery window for a channel (MVP-016, UTC; both
+    bounds together — validated in the schema)."""
+    channel = (
+        await session.execute(
+            select(PublishingChannel).where(PublishingChannel.id == channel_id)
+        )
+    ).scalar_one_or_none()
+    if channel is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Channel not found")
+    channel.publish_from = payload.publish_from
+    channel.publish_to = payload.publish_to
+    await session.commit()
+    await session.refresh(channel)
+    return ChannelOut.model_validate(channel)
 
 
 @router.post("/content/channels", response_model=ChannelOut, status_code=201,

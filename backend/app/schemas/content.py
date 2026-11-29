@@ -1,8 +1,8 @@
 """Content Intelligence API schemas (MVP-008)."""
 
-from datetime import datetime
+from datetime import datetime, time
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.registration import RegistrationSummaryOut  # noqa: F401  (re-exported for admin card reuse)
 
@@ -120,6 +120,23 @@ class ChannelOut(BaseModel):
     chat_id: str
     language: str | None
     is_active: bool
+    # Daily delivery window (UTC); None/None = round-the-clock (MVP-016).
+    publish_from: time | None = None
+    publish_to: time | None = None
+
+
+class ChannelWindowPatch(BaseModel):
+    """Daily delivery window (MVP-016). Both bounds must be set together
+    (None/None clears the window = round-the-clock); from < to (UTC)."""
+
+    publish_from: time
+    publish_to: time
+
+    @model_validator(mode="after")
+    def check_window(self) -> "ChannelWindowPatch":
+        if self.publish_from >= self.publish_to:
+            raise ValueError("publish_from must be earlier than publish_to (UTC)")
+        return self
 
 
 class PublicationIn(BaseModel):

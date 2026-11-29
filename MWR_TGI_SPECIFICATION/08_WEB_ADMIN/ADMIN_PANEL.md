@@ -20,7 +20,7 @@
 | 11 | Campaigns | **Implemented (MVP-008/010/011)** | группировка по кампаниям, креативы/группы ссылок, расходы (D-013), Performance Feedback; API рекламных платформ — по доступности |
 | 12 | Content Intelligence | **Implemented (MVP-008, ядро)** | источники (пустой реестр, D-009), ingestion, материалы+классификация, публикации (3 режима+гейты); Media Library и Performance Feedback — минимально/отложено |
 | 13 | Content Studio | **Implemented (MVP-008, частично)** | ручная композиция материалов + переводы RU/EN; полноценный редактор — MVP-009+ |
-| 14 | Scheduler | Reserved | планирование публикаций (MVP-008+) |
+| 14 | Планировщик публикаций (/scheduler) | Implemented | Окна доставки по каналам, UTC (MVP-016) |
 | 15 | Translations | Reserved | переводы RU/EN (MVP-008+) |
 | 16 | Compliance | **Implemented (MVP-011)** | медиа-права, заблокированные публикации с причинами, AI-журнал (агрегат) |
 | 17 | AI Analytics | **Implemented (MVP-011)** | агрегат по задачам/моделям/review (analytics:read); детальный журнал — owner-only (input_text = ПД) |

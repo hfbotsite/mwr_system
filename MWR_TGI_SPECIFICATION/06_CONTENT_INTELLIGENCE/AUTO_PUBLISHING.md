@@ -20,7 +20,7 @@
 
 ## 3. Delivery
 
-- Bot-поллер доставляет `approved` в активные Telegram-каналы (`publishing_channels.chat_id`) — статус `published` (+message_id) или `failed` (+ошибка ≤255).
+- Bot-поллер доставляет `approved` (в пределах окна канала, MVP-016 — CONTENT_SCHEDULER.md) в активные Telegram-каналы (`publishing_channels.chat_id`) — статус `published` (+message_id) или `failed` (+ошибка ≤255).
 - Фото (MVP-013/014): confirmed-ассеты `media_assets`, **новейшие первыми** (D-028). 1 фото → `send_photo`; 2–10 → одна `send_media_group` (caption ≤ 1024 — на первом элементе; `published_message_id` = id первого сообщения группы); >10 через upload невозможно (лимит 10 **активных** (не denied) ассетов/item — отозванный слот освобождается под замену), через реестр прав (`POST /media`) — возможно, доставка ограничена 10 новейшими. Любой отсутствующий файл → `failed` целиком (без частичной отправки и без тихого текста; retry → `approved`; восстановление — файл или PATCH → denied + retry; после отзыва auto soft-blocked → Manual Review). Отзыв прав после approve → уходит текст, если confirmed-фото не осталось (консервативно, D-028).
 - **Caption-гейт** (гейт-волна MVP-013, инвариант 2/D-016): у фото-поста приписка обязана попадать в первые 1024 символа caption — иначе auto/conditional → `blocked` («attribution beyond photo caption limit»), Manual Review доступен. Окно считается от **публикуемого** заголовка (translation.title при переводе — тот же источник, что `_publication_text`); income-claims скан также покрывает заголовок перевода (фикс P1 гейт-волны MVP-014).
 - Append-only попыток: blocked/rejected остаются в аудите; повтор — новая публикация (failed-доставка — retry в `approved`, гейты не перезапускаются).

@@ -1,5 +1,4 @@
 export const RESERVED_SECTIONS = [
-  "Scheduler",
   "Translations",
 ] as const;
 
@@ -15,6 +14,7 @@ export const SECTIONS = [
   { href: "/links", key: "nav_links" },
   { href: "/content", key: "nav_content" },
   { href: "/studio", key: "nav_studio" },
+  { href: "/scheduler", key: "nav_scheduler" },
   { href: "/reports", key: "nav_reports" },
   { href: "/audience", key: "nav_audience" },
   { href: "/campaigns", key: "nav_campaigns" },
