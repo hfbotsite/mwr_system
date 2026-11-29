@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Map as MlMap, MapLayerMouseEvent } from "maplibre-gl";
 
-import { apiFetch, hasPermission } from "@/lib/api";
+import { apiFetch, usePermission } from "@/lib/api";
 
 interface GeoCounts {
   country_code: string;
@@ -83,7 +83,7 @@ export default function GeoPage() {
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const canUsersRead = hasPermission("users:read");
+  const canUsersRead = usePermission("users:read");
 
   const openCountry = useCallback(
     async (iso: string, name: string, count: number) => {

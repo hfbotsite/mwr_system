@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { apiFetch, hasPermission } from "@/lib/api";
+import { apiFetch, usePermission } from "@/lib/api";
 
 interface StageHistory {
   id: number;
@@ -27,7 +27,7 @@ export default function FunnelsPage() {
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const canWrite = hasPermission("funnel:write");
+  const canWrite = usePermission("funnel:write");
 
   const loadHistory = useCallback(async (uid: string, ftype: string) => {
     try {

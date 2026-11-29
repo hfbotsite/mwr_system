@@ -1,5 +1,7 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
+
 /** Web Admin API client (MVP-007). The session token lives in
  * sessionStorage (survives a page reload — a memory-only token logged the
  * user out on every F5; it dies with the browser session, unlike
@@ -43,6 +45,19 @@ export function clearAuth(): void {
 
 export function getToken(): string | null {
   return token;
+}
+
+const noopSubscribe = () => () => {};
+
+/** Hydration-safe permission gate for components: server snapshot is false,
+ * so SSR HTML matches the first client render (the sessionStorage-backed
+ * hasPermission() would cause a hydration mismatch, review MVP-015). */
+export function usePermission(code: string): boolean {
+  return useSyncExternalStore(
+    noopSubscribe,
+    () => hasPermission(code),
+    () => false,
+  );
 }
 
 /** RBAC check against the user's PERMISSION codes (owner/TM/analyst …), NOT

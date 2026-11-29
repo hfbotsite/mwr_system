@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { apiFetch, hasPermission } from "@/lib/api";
+import { apiFetch, usePermission } from "@/lib/api";
 
 interface Item {
   id: number;
@@ -41,7 +41,7 @@ export default function StudioPage() {
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const canManage = hasPermission("content:manage");
+  const canManage = usePermission("content:manage");
 
   // Manual photo post creation (MVP-013): text + photo + channel + mode.
   const [channels, setChannels] = useState<Channel[]>([]);

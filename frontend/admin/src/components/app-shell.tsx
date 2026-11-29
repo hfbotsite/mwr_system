@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { clearAuth, getToken, hasPermission } from "@/lib/api";
+import { clearAuth, getToken, usePermission } from "@/lib/api";
 import { dictionaries } from "@/lib/i18n/dictionaries";
 import { RESERVED_SECTIONS, SECTIONS } from "@/lib/sections";
 
@@ -89,15 +89,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
 
-  // Permission gates read sessionStorage (client-only) — render them after
-  // mount so server HTML and the first client render match (hydration).
-  const mounted = useSyncExternalStore(
-    () => () => {},
-    () => true,
-    () => false,
-  );
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(NAV_GROUPS.map((g) => [g.title, true])),
+  );
+  // Query string tracked in an effect (hydration-safe): two nav items can
+  // share a pathname (/funnels?type=customer|partner) — the active one is
+  // decided by the query, so both must not highlight at once.
+  // Query string for query-aware nav items (/funnels?type=...): Next.js
+  // re-runs this store on pushState navigations (hydration-safe: server
+  // snapshot is empty until mounted).
+  const search = useSyncExternalStore(
+    (cb) => {
+      window.addEventListener("popstate", cb);
+      return () => window.removeEventListener("popstate", cb);
+    },
+    () => window.location.search,
+    () => "",
   );
 
   useEffect(() => {
@@ -106,11 +113,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [pathname, router]);
 
+  const canAssignRoles = usePermission("roles:assign");
+
   if (pathname === "/login") return <>{children}</>;
 
   const isActive = (href: string) => {
-    const base = href.split("?")[0];
-    return pathname === base || (base !== "/dashboard" && pathname.startsWith(base));
+    const [base, params] = href.split("?");
+    if (pathname !== base) return false;
+    if (!params) return true;
+    const [key, value] = params.split("=");
+    return new URLSearchParams(search).get(key) === value;
   };
 
   const pageTitle =
@@ -118,7 +130,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     SECTIONS.find((s) => isActive(s.href))?.key ??
     "nav_dashboard";
   const pageTitleText =
-    PAGE_TITLES[pathname] ?? t(pageTitle as keyof (typeof dictionaries)["ru"]);
+    pathname === "/funnels"
+      ? new URLSearchParams(search).get("type") === "partner"
+        ? "Воронка партнёров"
+        : "Воронка клиентов"
+      : (PAGE_TITLES[pathname] ??
+        t(pageTitle as keyof (typeof dictionaries)["ru"]));
 
   const toggleGroup = (title: string) =>
     setOpenGroups((prev) => ({ ...prev, [title]: !prev[title] }));
@@ -192,7 +209,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </nav>
-        {mounted && hasPermission("roles:assign") && (
+        {canAssignRoles && (
           <div className="mt-4 px-2 text-xs text-sidebar-foreground">
             роль: owner (roles:assign)
           </div>

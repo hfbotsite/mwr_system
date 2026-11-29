@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { apiFetch, hasPermission } from "@/lib/api";
+import { apiFetch, usePermission } from "@/lib/api";
 
 interface AiResultRow {
   id: number;
@@ -21,7 +21,7 @@ interface AiResultRow {
 export default function AiAnalyticsPage() {
   const [results, setResults] = useState<AiResultRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const ownerOnly = hasPermission("roles:assign"); // owner
+  const ownerOnly = usePermission("roles:assign"); // owner
 
   useEffect(() => {
     if (!ownerOnly) return;

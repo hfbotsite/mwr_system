@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { apiFetch, ApiError, hasPermission } from "@/lib/api";
+import { ApiError, apiFetch, usePermission } from "@/lib/api";
 
 interface Lead {
   id: number;
@@ -20,8 +20,8 @@ export default function LeadsPage() {
   const [newType, setNewType] = useState<"central" | "personal">("central");
   const [assigneeId, setAssigneeId] = useState("");
   const [assignTarget, setAssignTarget] = useState("");
-  const canCreate = hasPermission("leads:create");
-  const canAssign = hasPermission("leads:assign");
+  const canCreate = usePermission("leads:create");
+  const canAssign = usePermission("leads:assign");
 
   const load = useCallback(async () => {
     try {

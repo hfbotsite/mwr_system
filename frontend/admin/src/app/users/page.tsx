@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { apiFetch, hasPermission } from "@/lib/api";
+import { apiFetch, hasPermission, usePermission } from "@/lib/api";
 
 interface UserRow {
   id: number;
@@ -53,7 +53,7 @@ export default function UsersPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const canAssign = hasPermission("roles:assign");
+  const canAssign = usePermission("roles:assign");
 
   return (
     <div className="space-y-4">

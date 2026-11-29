@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { apiFetch, ApiError, hasPermission } from "@/lib/api";
+import { ApiError, apiFetch, usePermission } from "@/lib/api";
 
 interface Country {
   id: number;
@@ -18,7 +18,7 @@ const STATUSES = ["research", "approved_for_promotion", "test_market", "restrict
 export default function CountriesPage() {
   const [rows, setRows] = useState<Country[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const canManage = hasPermission("countries:manage");
+  const canManage = usePermission("countries:manage");
 
   const load = useCallback(async () => {
     try {

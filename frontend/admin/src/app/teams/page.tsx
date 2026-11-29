@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { apiFetch, hasPermission } from "@/lib/api";
+import { apiFetch, usePermission } from "@/lib/api";
 
 interface Team {
   id: number;
@@ -18,7 +18,7 @@ export default function TeamsPage() {
   const [memberUser, setMemberUser] = useState("");
   const [memberRole, setMemberRole] = useState<"manager" | "partner">("partner");
   const [error, setError] = useState<string | null>(null);
-  const canManage = hasPermission("teams:manage");
+  const canManage = usePermission("teams:manage");
 
   const load = useCallback(async () => {
     try {

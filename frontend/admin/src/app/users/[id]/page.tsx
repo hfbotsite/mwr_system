@@ -4,7 +4,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { apiFetch, hasPermission } from "@/lib/api";
+import { apiFetch, usePermission } from "@/lib/api";
 
 interface Full {
   profile: {
@@ -40,7 +40,7 @@ export default function UserDetailPage() {
   const [data, setData] = useState<Full | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [roleCode, setRoleCode] = useState("partner");
-  const canAssign = hasPermission("roles:assign");
+  const canAssign = usePermission("roles:assign");
 
   async function load() {
     try {

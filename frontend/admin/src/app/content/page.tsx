@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { apiFetch, ApiError, hasPermission } from "@/lib/api";
+import { ApiError, apiFetch, usePermission } from "@/lib/api";
 
 interface Source {
   id: number;
@@ -66,8 +66,8 @@ export default function ContentPage() {
   const [expDate, setExpDate] = useState("");
   const [expNote, setExpNote] = useState("");
 
-  const canManage = hasPermission("content:manage");
-  const canPublish = hasPermission("content:publish");
+  const canManage = usePermission("content:manage");
+  const canPublish = usePermission("content:publish");
 
   const load = useCallback(async () => {
     try {

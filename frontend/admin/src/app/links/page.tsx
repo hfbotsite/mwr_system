@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { apiFetch, ApiError, hasPermission } from "@/lib/api";
+import { ApiError, apiFetch, usePermission } from "@/lib/api";
 
 interface ShareLink {
   id: number;
@@ -26,7 +26,7 @@ export default function LinksPage() {
   const [campaign, setCampaign] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
-  const canManage = hasPermission("links:manage");
+  const canManage = usePermission("links:manage");
 
   const load = useCallback(async () => {
     try {
