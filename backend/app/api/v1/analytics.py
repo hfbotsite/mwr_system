@@ -28,6 +28,7 @@ from app.models.content import (
 )
 from app.models.crm import FunnelStage, Lead, Team, UserFunnelStageHistory
 from app.models.identity import Role, User, UserRole
+from app.models.identity import TelegramAccount
 from app.models.marketing import ShareLink, TouchEvent
 from app.models.audience import AiResult, Intent, UserIntent
 from app.models.registration import Consultation, RegistrationVerification
@@ -670,14 +671,36 @@ async def geo_country_users(
             return {"country_code": country_code.upper(), "total": 0, "items": []}
         filters.append(User.id.in_(visible))
     rows = await session.execute(select(User).where(*filters).order_by(User.id))
-    items = [
-        {
-            "id": u.id,
-            "email": u.email,
-            "display_name": u.display_name,
-            "status": u.status,
-            "locale": u.locale,
+    users_list = rows.scalars().all()
+    tg_usernames: dict[int, str | None] = {}
+    if users_list:
+        tg_usernames = {
+            acc.user_id: acc.username
+            for acc in (
+                await session.execute(
+                    select(TelegramAccount).where(
+                        TelegramAccount.user_id.in_([u.id for u in users_list])
+                    )
+                )
+            )
+            .scalars()
+            .all()
         }
-        for u in rows.scalars().all()
-    ]
+    items = []
+    for u in users_list:
+        username = tg_usernames.get(u.id)
+        # Telegram users are identified by @nickname; email is exposed only
+        # for CRM staff/partners who have no Telegram link (owner review).
+        email = None if username is not None else u.email
+        items.append(
+            {
+                "id": u.id,
+                "handle": f"@{username}" if username else (u.email or "—"),
+                "telegram_username": username,
+                "email": email,
+                "display_name": u.display_name,
+                "status": u.status,
+                "locale": u.locale,
+            }
+        )
     return {"country_code": country_code.upper(), "total": len(items), "items": items}

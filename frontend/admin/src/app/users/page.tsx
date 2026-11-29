@@ -9,6 +9,7 @@ import { apiFetch, hasPermission, usePermission } from "@/lib/api";
 interface UserRow {
   id: number;
   email: string | null;
+  telegram_username: string | null;
   display_name: string | null;
   locale: string;
   country_code: string | null;
@@ -97,7 +98,7 @@ export default function UsersPage() {
                       {u.id}
                     </Link>
                   </td>
-                  <td className="py-2">{u.email ?? "—"}</td>
+                  <td className="py-2">{u.telegram_username ? `@${u.telegram_username}` : (u.email ?? "—")}</td>
                   <td className="py-2">{u.display_name ?? "—"}</td>
                   <td className="py-2">{u.locale}</td>
                   <td className="py-2">{u.country_code ?? "—"}</td>

@@ -179,20 +179,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </nav>
-        {canAssignRoles && (
-          <div className="mt-4 px-2 text-xs text-sidebar-foreground">
-            роль: owner (roles:assign)
-          </div>
-        )}
-        <button
-          className="mt-3 w-full rounded bg-sidebar-accent px-2 py-1.5 text-sm text-white hover:bg-sidebar-primary"
-          onClick={() => {
-            clearAuth();
-            router.replace("/login");
-          }}
-        >
-          Выйти
-        </button>
+
       </aside>
 
       {/* Content area with top header bar */}
@@ -202,6 +189,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span className="rounded bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
               owner@example.com
             </span>
+            {canAssignRoles && (
+              <span className="text-xs text-muted-foreground">
+                роль: owner (roles:assign)
+              </span>
+            )}
+            <button
+              className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
+              onClick={() => {
+                clearAuth();
+                router.replace("/login");
+              }}
+            >
+              Выйти
+            </button>
           </div>
         </header>
         <main className="flex-1 p-6">{children}</main>

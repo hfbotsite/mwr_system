@@ -240,15 +240,25 @@ async def list_users(
     )
     rows = await session.execute(
         select(User)
+        .options(selectinload(User.telegram_accounts))
         .where(*filters)
         .order_by(User.id.desc())
         .limit(limit)
         .offset(offset)
     )
-    return UserListOut(
-        total=total or 0,
-        items=[UserListItem.model_validate(u) for u in rows.scalars().all()],
-    )
+    items = []
+    for u in rows.scalars().all():
+        item = UserListItem.model_validate(u)
+        item.telegram_username = next(
+            (
+                acc.username
+                for acc in u.telegram_accounts
+                if acc.username is not None
+            ),
+            None,
+        )
+        items.append(item)
+    return UserListOut(total=total or 0, items=items)
 
 
 @router.get(

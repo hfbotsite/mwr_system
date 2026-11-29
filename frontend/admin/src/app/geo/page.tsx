@@ -20,7 +20,9 @@ interface EurasiaCollection {
 }
 interface GeoUser {
   id: number;
-  email: string;
+  handle: string;
+  telegram_username: string | null;
+  email: string | null;
   display_name: string | null;
   status: string;
   locale: string | null;
@@ -49,20 +51,7 @@ function buildSources(geo: EurasiaCollection, counts: Record<string, number>) {
     type: "FeatureCollection" as const,
     features,
   };
-  const badges = {
-    type: "FeatureCollection" as const,
-    features: features
-      .filter((f) => f.properties.users > 0)
-      .map((f) => ({
-        type: "Feature" as const,
-        properties: { iso: f.properties.iso, users: f.properties.users },
-        geometry: {
-          type: "Point" as const,
-          coordinates: f.properties.centroid,
-        },
-      })),
-  };
-  return { countries, badges };
+  return { countries };
 }
 
 export default function GeoPage() {
@@ -133,7 +122,7 @@ export default function GeoPage() {
         for (const c of countsResp.countries) {
           countMap[c.country_code] = c.users;
         }
-        const { countries, badges } = buildSources(geo, countMap);
+        const { countries } = buildSources(geo, countMap);
 
         const map = new maplibregl.Map({
           container: containerRef.current!,
@@ -164,7 +153,6 @@ export default function GeoPage() {
             data: countries as unknown as GeoJSON.FeatureCollection,
             promoteId: "iso",
           });
-          map.addSource("badges", { type: "geojson", data: badges as unknown as GeoJSON.FeatureCollection });
 
           // Choropleth: fill intensity follows the user count.
           map.addLayer({
@@ -224,32 +212,6 @@ export default function GeoPage() {
               ],
             },
           });
-          // Count badges: circle size follows the user count (no text
-          // glyphs needed — fully offline rendering).
-          map.addLayer({
-            id: "count-badges",
-            type: "circle",
-            source: "badges",
-            paint: {
-              "circle-radius": [
-                "interpolate",
-                ["linear"],
-                ["get", "users"],
-                1,
-                6,
-                10,
-                11,
-                50,
-                17,
-                200,
-                24,
-              ],
-              "circle-color": "#34d399",
-              "circle-stroke-color": "#0b1220",
-              "circle-stroke-width": 2,
-              "circle-opacity": 0.9,
-            },
-          });
 
           const setHoverIso = (iso: string | null) => {
             if (hoverRef.current && hoverRef.current !== iso) {
@@ -287,7 +249,7 @@ export default function GeoPage() {
             setHoverIso(null);
             setHover(null);
           });
-          map.on("click", ["countries-fill", "count-badges"], (e: MapLayerMouseEvent) => {
+          map.on("click", "countries-fill", (e: MapLayerMouseEvent) => {
             const f = e.features?.[0];
             if (!f) return;
             const props = f.properties as {
@@ -388,8 +350,12 @@ export default function GeoPage() {
                 <ul className="space-y-1.5">
                   {users.map((u) => (
                     <li key={u.id} className="rounded border px-2 py-1.5 text-sm">
-                      <div className="font-medium">{u.display_name ?? u.email}</div>
-                      <div className="text-xs text-muted-foreground">{u.email}</div>
+                      <div className="font-medium">{u.display_name ?? u.handle}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {u.telegram_username
+                          ? `@${u.telegram_username} (Telegram)`
+                          : (u.email ?? "—")}
+                      </div>
                       <div className="text-xs">
                         статус: <span className="uppercase">{u.status}</span>
                         {u.locale ? ` · ${u.locale}` : ""}
