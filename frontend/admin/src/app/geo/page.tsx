@@ -194,8 +194,10 @@ export default function GeoPage() {
             type: "line",
             source: "eurasia",
             paint: {
-              "line-color": "#334155",
-              "line-width": 0.7,
+              // Visible country borders: mid-slate reads on both the dark
+              // zero-fill and the green count fills (owner review note).
+              "line-color": "#8fa3c4",
+              "line-width": 1.2,
             },
           });
           map.addLayer({
