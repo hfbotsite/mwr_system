@@ -238,6 +238,21 @@ export default function StudioPage() {
     void loadPublications();
   }, [canManage, load, loadPublications]);
 
+  // Deep link: /studio?preview=<itemId>&lang=ru|en opens the preview modal
+  const [deepLink, setDeepLink] = useState<string | null>(null);
+  useEffect(() => {
+    setDeepLink(window.location.search);
+  }, []);
+  const previewParam = new URLSearchParams(deepLink ?? "").get("preview") ?? null;
+  const previewLang = new URLSearchParams(deepLink ?? "").get("lang") === "en" ? "en" : "ru";
+  useEffect(() => {
+    if (items.length === 0 || !previewParam) return;
+    const id = Number(previewParam);
+    const item = items.find((i) => i.id === id);
+    if (!item) return;
+    void openPreview(id, item.title, 0, "no-publication", previewLang);
+  }, [items, previewParam, previewLang, openPreview]);
+
   const loadTranslations = useCallback(async (uid: number) => {
     setTranslations(await apiFetch<Translation[]>(`/api/v1/content/items/${uid}/translations`));
   }, []);

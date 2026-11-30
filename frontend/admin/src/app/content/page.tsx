@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { useRouter } from "next/navigation";
 import { ApiError, apiFetch, usePermission } from "@/lib/api";
 
 interface Item {
@@ -34,6 +35,7 @@ const STATUS_RU: Record<string, string> = {
 };
 
 export default function ContentPage() {
+  const router = useRouter();
   const [items, setItems] = useState<{ total: number; items: Item[] } | null>(null);
   const [translations, setTranslations] = useState<
     { id: number; content_item_id: number; language: string; title: string }[]
@@ -119,15 +121,28 @@ export default function ContentPage() {
                 return (
                   <tr key={i.id} className="border-b">
                     <td className="py-2">{i.id}</td>
-                    <td className="py-2">{i.title}</td>
+                    <td className="py-2">
+                      <button
+                        className="font-medium text-primary underline-offset-2 hover:underline"
+                        title="Предпросмотр поста (Студия контента)"
+                        onClick={() => {
+                          router.push(`/studio?preview=${i.id}&lang=ru`);
+                        }}
+                      >
+                        {i.title}
+                      </button>
+                    </td>
                     <td className="py-2">
                       {enTr ? (
-                        <span
-                          className="font-medium text-primary"
-                          title="EN-перевод материала"
+                        <button
+                          className="font-medium text-primary underline-offset-2 hover:underline"
+                          title="Предпросмотр EN-перевода (Студия контента)"
+                          onClick={() => {
+                            router.push(`/studio?preview=${i.id}&lang=en`);
+                          }}
                         >
                           {enTr.title}
-                        </span>
+                        </button>
                       ) : (
                         <span className="text-muted-foreground">—</span>
                       )}
