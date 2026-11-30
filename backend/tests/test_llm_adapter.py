@@ -12,6 +12,14 @@ from app.core.config import get_settings
 settings = get_settings()
 
 from conftest import bearer, make_user
+from app.services.content import process_pending_publications
+from tests.test_content_pipeline import (
+    CLEAN_TEXT,
+    FakeMessage,
+    make_channel,
+    make_item,
+    request_publication,
+)
 
 from app.models.audience import AiResult
 from app.services.llm import (
@@ -414,3 +422,47 @@ async def test_approve_auto_translate_opt_out(client, monkeypatch) -> None:
     assert ok.status_code == 200
     lst = await client.get("/api/v1/content/translations", headers=bearer(cm["token"]))
     assert lst.json()["items"] == []
+
+
+async def test_manual_deliver_not_duplicated_by_poller(
+    session, session_factory
+) -> None:
+    """Owner check: a post delivered manually (status -> published) is NOT
+    re-delivered by the bot outbox poller (which selects only `approved`)."""
+    from app.services.content import deliver_publication_now
+
+    channel = await make_channel(session, code="telegram_dup", chat_id="@dup")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/dup")
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None
+    )
+    assert publication.status == "approved"
+
+    sends: list[str] = []
+
+    class RecordingBot:
+        async def send_message(self, chat_id, text):
+            sends.append(chat_id)
+            return FakeMessage()
+
+    # Manual delivery (the /deliver endpoint path, scoped to one row).
+    outcome = await process_pending_publications(
+        RecordingBot(), session_factory, publication_id=publication.id
+    )
+    assert outcome == {"delivered": 1, "failed": 0}
+    from app.models.content import ContentPublication
+    async with session_factory() as check:
+        status_now = (
+            await check.execute(
+                select(ContentPublication.status).where(
+                    ContentPublication.id == publication.id
+                )
+            )
+        ).scalar_one()
+    assert status_now == "published"
+
+    # The bot outbox poller (full loop, no scope) must NOT resend it.
+    outcome2 = await process_pending_publications(RecordingBot(), session_factory)
+    assert outcome2 == {"delivered": 0, "failed": 0}
+    assert sends == ["@dup"]  # exactly one Telegram send in total
