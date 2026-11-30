@@ -275,6 +275,7 @@ async def deliver_publication_immediately(
 async def generate_post_text(
     payload: AiGenerateIn,
     principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Generate a Telegram post draft from a free-form prompt (Z.ai GLM).
     Compliance rules are embedded in the adapter system prompt; the result
@@ -289,6 +290,24 @@ async def generate_post_text(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     except LLMError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    session.add(
+        AiResult(
+            task_type="generation",
+            user_id=_actor_id(principal),
+            input_text=payload.prompt[:1000],
+            output_json=json.dumps(
+                {
+                    "language": payload.language,
+                    "tokens": result["tokens"],
+                    "text": result["text"][:200],
+                }
+            )[:500],
+            model=result["model"],
+            confidence=0.0,
+            duration_ms=result["duration_ms"],
+        )
+    )
+    await session.commit()
     return {
         "text": result["text"],
         "model": result["model"],
@@ -358,6 +377,40 @@ async def ai_draft_translation_endpoint(
     except LLMError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     return TranslationOut.model_validate(translation)
+
+
+@router.get("/content/ai-journal", response_model=list[dict],
+            dependencies=[Depends(require_permission("content:read"))])
+async def ai_journal(
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    """Last 50 LLM operations (translation/generation) with token usage —
+    the AI-генерация page cost table."""
+    rows = await session.execute(
+        select(AiResult)
+        .where(AiResult.task_type.in_(["translation", "generation"]))
+        .order_by(AiResult.id.desc())
+        .limit(50)
+    )
+    out = []
+    for r in rows.scalars().all():
+        meta: dict = {}
+        try:
+            meta = json.loads(r.output_json) if r.output_json else {}
+        except json.JSONDecodeError:
+            pass
+        out.append(
+            {
+                "id": r.id,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "task_type": r.task_type,
+                "language": meta.get("language"),
+                "model": r.model,
+                "tokens": meta.get("tokens"),
+                "excerpt": (r.input_text or "")[:80],
+            }
+        )
+    return out
 
 
 @router.get("/content/translations", response_model=TranslationListOut,

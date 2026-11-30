@@ -688,8 +688,10 @@ async def ai_draft_translation(
             input_text=f"{item.title} {item.body_text}"[:1000],
             output_json=json.dumps(
                 {
+                    "language": target_language,
+                    "tokens": (title_res.get("tokens") or 0)
+                    + (body_res.get("tokens") or 0),
                     "title": title_res["translation"][:120],
-                    "body": body_res["translation"][:200],
                 }
             )[:500],
             model=body_res["model"],
@@ -754,6 +756,8 @@ async def auto_draft_second_language(
                 {
                     "trigger": "auto-on-approval",
                     "language": target,
+                    "tokens": (title_res.get("tokens") or 0)
+                    + (body_res.get("tokens") or 0),
                     "title": title_res["translation"][:120],
                 }
             )[:500],
