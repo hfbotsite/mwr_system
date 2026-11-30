@@ -32,6 +32,7 @@ from app.models.marketing import ShareLink
 from app.schemas.expenses import ExpenseIn, ExpenseOut
 from app.schemas.content import (
     AiDraftIn,
+    AiGenerateIn,
     ChannelIn,
     ChannelOut,
     ChannelWindowPatch,
@@ -267,6 +268,32 @@ async def deliver_publication_immediately(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     await session.commit()
     return {"outcome": outcome, "status": "published" if outcome["delivered"] else "failed"}
+
+
+@router.post("/content/generate",
+             dependencies=[Depends(require_permission("content:manage"))])
+async def generate_post_text(
+    payload: AiGenerateIn,
+    principal: Principal = Depends(get_principal),
+) -> dict:
+    """Generate a Telegram post draft from a free-form prompt (Z.ai GLM).
+    Compliance rules are embedded in the adapter system prompt; the result
+    is NOT saved — it lands in the Studio form for human editing."""
+    try:
+        result = await get_llm_adapter().generate(
+            payload.prompt, payload.language
+        )
+    except LLMDisabledError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except LLMConfigError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return {
+        "text": result["text"],
+        "model": result["model"],
+        "tokens": result["tokens"],
+    }
 
 
 @router.get("/content/media/{media_id}/file",

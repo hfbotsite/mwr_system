@@ -83,6 +83,10 @@ export default function StudioPage() {
   const [photos, setPhotos] = useState<File[]>([]);
   const [posting, setPosting] = useState(false);
   const [withAiTranslate, setWithAiTranslate] = useState(false);
+  const [aiGenEnabled, setAiGenEnabled] = useState(false);
+  const [genPrompt, setGenPrompt] = useState("");
+  const [genLang, setGenLang] = useState<"ru" | "en">("ru");
+  const [genBusy, setGenBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Раздел 3: одобрение публикаций
@@ -209,6 +213,25 @@ export default function StudioPage() {
       setError(e instanceof Error ? e.message : "ошибка");
     } finally {
       setScanning(false);
+    }
+  }
+
+  async function generateText() {
+    setGenBusy(true);
+    try {
+      const res = await apiFetch<{ text: string }>("/api/v1/content/generate", {
+        method: "POST",
+        body: JSON.stringify({ prompt: genPrompt, language: genLang }),
+      });
+      setPostBody(res.text);
+      if (genLang !== postLanguage) setPostLanguage(genLang);
+      setMessage("Текст сгенерирован — отредактируйте при необходимости");
+      setError(null);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setGenBusy(false);
     }
   }
 
@@ -401,6 +424,31 @@ export default function StudioPage() {
         <h2 className="font-semibold">2. Создание контента и перевод</h2>
         <h3 className="text-sm font-medium">Новый пост с фото</h3>
         <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок поста" value={postTitle} onChange={(e) => setPostTitle(e.target.value)} />
+        <label className="flex items-center gap-2 text-sm" title="Модель GLM напишет текст поста по вашему сценарию. Правила встроены: приписка независимого дистрибьютора, без обещаний дохода. Сгенерированный текст попадёт в поле ниже — отредактируйте его перед публикацией.">
+          <input type="checkbox" checked={aiGenEnabled} onChange={(e) => setAiGenEnabled(e.target.checked)} />
+          Использовать AI генерацию
+        </label>
+        {aiGenEnabled && (
+          <div className="space-y-2 rounded border p-3">
+            <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Промпт: о чём пост (напр. «лето в Турции — выгодные направления и советы»)" value={genPrompt} onChange={(e) => setGenPrompt(e.target.value)} />
+            <div className="flex items-center gap-2 text-sm">
+              <span>Язык текста:</span>
+              <select className="rounded border px-2 py-1" value={genLang} onChange={(e) => setGenLang(e.target.value as "ru" | "en")}>
+                <option value="ru">ru</option>
+                <option value="en">en</option>
+              </select>
+              <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={genBusy || genPrompt.length < 3} onClick={() => void generateText()}>
+                {genBusy ? "…" : "Сгенерировать текст"}
+              </button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Сгенерированный текст попадёт в поле «Текст поста» ниже — вы
+              сможете отредактировать его перед публикацией. Приписка
+              независимого дистрибьютора добавляется автоматически
+              (требование compliance).
+            </p>
+          </div>
+        )}
         <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст поста. Требуется приписка «независимый дистрибьютор» — без неё гейт auto/conditional заблокирует публикацию." value={postBody} onChange={(e) => setPostBody(e.target.value)} />
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <select className="rounded border px-2 py-1" value={postLanguage} onChange={(e) => setPostLanguage(e.target.value as "ru" | "en")}>

@@ -116,6 +116,69 @@ class LLMAdapter:
         }
 
 
+    async def generate(self, prompt: str, language: str) -> dict[str, Any]:
+        """Generate a Telegram post draft from a free-form prompt
+        (MVP-017 stage 2b, owner request). Compliance rules are embedded
+        in the system prompt: attribution required, no income promises,
+        no invented facts. Returns {text, model, duration_ms, tokens}."""
+        cfg = self._config()
+        lang_name = {"ru": "русском языке", "en": "English"}.get(
+            language, language
+        )
+        system_prompt = (
+            "Ты — копирайтер туристической платформы World Travel Insider. "
+            f"Напиши пост для Telegram на {lang_name} по сценарию "
+            "пользователя. Обязательные правила: 1) в конце текста должна "
+            "быть приписка «Материал подготовлен независимым дистрибьютором» "
+            "(для английского — 'Material prepared by an independent "
+            "distributor'); 2) никаких обещаний гарантированного или "
+            "пассивного дохода; 3) факты не выдумывай — при нехватке данных "
+            "используй общие формулировки; 4) стиль — живой, дружелюбный, "
+            "без канцелярита; эмодзи умеренно. "
+            'Ответь строго JSON: {"text": "..."}'
+        )
+        started = time_module.monotonic()
+        try:
+            with httpx.Client(timeout=90, transport=self._transport) as client:
+                resp = client.post(
+                    f"{cfg["base_url"]}/chat/completions",
+                    headers={"Authorization": f"Bearer {cfg["api_key"]}"},
+                    json={
+                        "model": cfg["model"],
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": 0.7,
+                    },
+                )
+        except httpx.HTTPError as exc:
+            raise LLMError(f"LLM provider unreachable: {exc}") from exc
+        if resp.status_code != 200:
+            raise LLMError(f"LLM provider HTTP {resp.status_code}")
+        payload = resp.json()
+        usage = (payload.get("usage") or {}).get("total_tokens")
+        try:
+            content = payload["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMError("LLM provider returned an unexpected payload") from exc
+        match = re.search(r"\{.*\}", content, re.S)
+        if not match:
+            raise LLMError("LLM provider returned no JSON text")
+        try:
+            text = json.loads(match.group(0))["text"]
+        except (json.JSONDecodeError, KeyError) as exc:
+            raise LLMError("LLM generation payload malformed") from exc
+        duration_ms = int((time_module.monotonic() - started) * 1000)
+        return {
+            "text": str(text),
+            "model": cfg["model"],
+            "duration_ms": duration_ms,
+            "tokens": usage,
+        }
+
+
+
 def get_llm_adapter() -> LLMAdapter:
     """Default adapter for DI; tests construct LLMAdapter(transport=mock)."""
     return LLMAdapter()

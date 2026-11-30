@@ -186,3 +186,8 @@ class IngestIn(BaseModel):
 
 class AiDraftIn(BaseModel):
     target_language: Literal["ru", "en"]
+
+
+class AiGenerateIn(BaseModel):
+    prompt: str = Field(min_length=3, max_length=1000)
+    language: Literal["ru", "en"]
