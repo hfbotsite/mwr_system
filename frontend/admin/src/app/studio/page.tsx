@@ -753,22 +753,6 @@ export default function StudioPage() {
             <div className="rounded-lg bg-primary/10 p-3">
               <div className="font-semibold">{preview.title}</div>
               <div className="mt-1 whitespace-pre-wrap text-sm">{renderBody(preview.body)}</div>
-              {preview.ruTitle && (
-                <div className="mt-2 border-t pt-2">
-                  <div className="text-xs text-muted-foreground">Исходный текст (RU)</div>
-                  <div className="font-semibold">{preview.ruTitle}</div>
-                  <div className="whitespace-pre-wrap text-sm">{renderBody(preview.ruBody ?? "")}</div>
-                </div>
-              )}
-              {!preview.ruTitle && preview.trs.map((t) => (
-                <div key={t.id} className="mt-2 border-t pt-2">
-                  <div className="text-xs text-muted-foreground">
-                    перевод ({t.language.toUpperCase()}) — {STATUS_RU[t.status] ?? t.status}
-                  </div>
-                  <div className="font-semibold">{t.title}</div>
-                  <div className="whitespace-pre-wrap text-sm">{renderBody(t.body_text)}</div>
-                </div>
-              ))}
             </div>
             <div className="mt-2 text-xs text-muted-foreground">
               Так пост будет отправлен в Telegram. Если фото не загрузилось —
