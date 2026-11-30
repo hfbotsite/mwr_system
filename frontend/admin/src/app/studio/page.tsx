@@ -93,11 +93,18 @@ export default function StudioPage() {
     title: string;
     body: string;
     photos: string[];
+    pubId: number;
+    pubStatus: string;
   } | null>(null);
 
   // Telegram-post preview: item text + media blobs (Bearer-safe images).
-  async function openPreview(itemIdP: number, fallbackTitle: string) {
-    setPreview({ title: fallbackTitle, body: "Загрузка…", photos: [] });
+  async function openPreview(
+    itemIdP: number,
+    fallbackTitle: string,
+    pubId: number,
+    pubStatus: string,
+  ) {
+    setPreview({ title: fallbackTitle, body: "Загрузка…", photos: [], pubId, pubStatus });
     try {
       const item = await apiFetch<{ title: string; body_text: string }>(
         `/api/v1/content/items/${itemIdP}`,
@@ -115,12 +122,14 @@ export default function StudioPage() {
         });
         if (r.ok) photos.push(URL.createObjectURL(await r.blob()));
       }
-      setPreview({ title: item.title, body: item.body_text, photos });
+      setPreview({ title: item.title, body: item.body_text, photos, pubId, pubStatus });
     } catch (e) {
       setPreview({
         title: fallbackTitle,
         body: e instanceof Error ? e.message : "ошибка",
         photos: [],
+        pubId,
+        pubStatus,
       });
     }
   }
@@ -516,7 +525,7 @@ export default function StudioPage() {
                       title="Предпросмотр публикации: так пост будет выглядеть в Telegram"
                       onClick={() => {
                         const t = items.find((i) => i.id === p.content_item_id);
-                        void openPreview(p.content_item_id, t?.title ?? `#${p.content_item_id}`);
+                        void openPreview(p.content_item_id, t?.title ?? `#${p.content_item_id}`, p.id, p.status);
                       }}
                     >
                       {items.find((i) => i.id === p.content_item_id)?.title ?? "—"}
@@ -593,6 +602,36 @@ export default function StudioPage() {
               оно отсутствует в хранилище (публикация уйдёт текстом или
               failed).
             </div>
+            {canPublish && (preview.pubStatus === "pending" || preview.pubStatus === "approved") && (
+              <div className="mt-2 flex gap-2">
+                {preview.pubStatus === "pending" && (
+                  <button
+                    className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
+                    title="Одобрить публикацию. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет."
+                    onClick={() => {
+                      const id = preview.pubId;
+                      setPreview(null);
+                      void act(id, "approve");
+                    }}
+                  >
+                    Одобрить
+                  </button>
+                )}
+                {preview.pubStatus === "approved" && (
+                  <button
+                    className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
+                    title="Отправить пост в Telegram немедленно (требуется BOT_TOKEN)."
+                    onClick={() => {
+                      const id = preview.pubId;
+                      setPreview(null);
+                      void act(id, "deliver");
+                    }}
+                  >
+                    Отправить сейчас
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
