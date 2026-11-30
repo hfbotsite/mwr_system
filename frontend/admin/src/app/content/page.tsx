@@ -23,8 +23,25 @@ interface Expense {
 }
 
 
+const STATUS_RU: Record<string, string> = {
+  approved: "одобрено",
+  pending: "ожидает решения",
+  published: "опубликовано",
+  failed: "ошибка доставки",
+  blocked: "заблокировано",
+  rejected: "отклонено",
+  discovered: "найден",
+};
+
 export default function ContentPage() {
   const [items, setItems] = useState<{ total: number; items: Item[] } | null>(null);
+  const [translations, setTranslations] = useState<
+    { id: number; content_item_id: number; language: string; title: string }[]
+  >([]);
+  const [channels, setChannels] = useState<{ id: number; language: string | null }[]>([]);
+  const [publications, setPublications] = useState<
+    { id: number; content_item_id: number; channel_id: number; status: string }[]
+  >([]);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -46,6 +63,9 @@ export default function ContentPage() {
         apiFetch<Expense[]>("/api/v1/content/expenses"),
       ]);
       setItems(i);
+      setTranslations(await apiFetch<{ items: { id: number; content_item_id: number; language: string; title: string }[] }>("/api/v1/content/translations").then((d) => d.items).catch(() => []));
+      setChannels(await apiFetch<{ id: number; language: string | null }[]>("/api/v1/content/channels").catch(() => []));
+      setPublications(await apiFetch<{ items: { id: number; content_item_id: number; channel_id: number; status: string }[] }>("/api/v1/content/publications").then((d) => d.items).catch(() => []));
       setExpenses(exp);
       setError(null);
     } catch (e) {
@@ -85,19 +105,50 @@ export default function ContentPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b text-left text-muted-foreground">
-                <th className="py-2">ID</th><th className="py-2">Заголовок</th><th className="py-2">Статус</th><th className="py-2">Тема</th><th className="py-2">Аудитория</th>
+                <th className="py-2">ID</th><th className="py-2">Заголовок</th><th className="py-2">Заголовок EN</th><th className="py-2">Публикации (RU / EN)</th><th className="py-2">Аудитория</th>
               </tr>
             </thead>
             <tbody>
-              {items.items.map((i) => (
-                <tr key={i.id} className="border-b">
-                  <td className="py-2">{i.id}</td>
-                  <td className="py-2">{i.title}</td>
-                  <td className="py-2">{i.status}</td>
-                  <td className="py-2">{i.topic ?? "—"}</td>
-                  <td className="py-2">{i.audience ?? "—"}</td>
-                </tr>
-              ))}
+              {items.items.map((i) => {
+                const pubs = publications.filter((p) => p.content_item_id === i.id);
+                const enTr = translations.find(
+                  (t) => t.content_item_id === i.id && t.language === "en",
+                );
+                const chLang = (pubId: number) =>
+                  channels.find((c) => c.id === pubId)?.language?.toUpperCase() ?? "?";
+                return (
+                  <tr key={i.id} className="border-b">
+                    <td className="py-2">{i.id}</td>
+                    <td className="py-2">{i.title}</td>
+                    <td className="py-2">
+                      {enTr ? (
+                        <span
+                          className="font-medium text-primary"
+                          title="EN-перевод материала"
+                        >
+                          {enTr.title}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </td>
+                    <td className="py-2">
+                      {pubs.length === 0 && (
+                        <span className="text-muted-foreground">не опубликован</span>
+                      )}
+                      {pubs.map((p) => (
+                        <div key={p.id} className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {chLang(p.channel_id)}:
+                          </span>
+                          <span>{STATUS_RU[p.status] ?? p.status}</span>
+                        </div>
+                      ))}
+                    </td>
+                    <td className="py-2">{i.audience ?? "—"}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
