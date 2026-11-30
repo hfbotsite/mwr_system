@@ -35,6 +35,7 @@ interface Source {
 interface Publication {
   id: number;
   content_item_id: number;
+  channel_id: number;
   mode: string;
   status: string;
   blocked_reason: string | null;
@@ -450,6 +451,7 @@ export default function StudioPage() {
                 <th className="py-2">ID</th>
                 <th className="py-2">Материал</th>
                 <th className="py-2">Заголовок</th>
+                <th className="py-2">Канал</th>
                 <th className="py-2">Режим</th>
                 <th className="py-2">Статус</th>
                 <th className="py-2">Действия</th>
@@ -462,6 +464,9 @@ export default function StudioPage() {
                   <td className="py-2">#{p.content_item_id}</td>
                   <td className="py-2">
                     {items.find((i) => i.id === p.content_item_id)?.title ?? "—"}
+                  </td>
+                  <td className="py-2 text-muted-foreground">
+                    {channels.find((c) => c.id === p.channel_id)?.chat_id ?? "—"}
                   </td>
                   <td className="py-2">{p.mode}</td>
                   <td className="py-2">
