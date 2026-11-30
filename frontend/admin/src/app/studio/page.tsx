@@ -394,10 +394,12 @@ export default function StudioPage() {
   async function act(id: number, action: "approve" | "reject" | "retry" | "deliver" | "delete") {
     try {
       await apiFetch(
-        `/api/v1/content/publications/${id}/${action}${
-          action === "approve" ? `?auto_translate=${autoTranslate}` : ""
-        }`,
-        { method: "POST" },
+        action === "delete"
+          ? `/api/v1/content/publications/${id}`
+          : `/api/v1/content/publications/${id}/${action}${
+              action === "approve" ? `?auto_translate=${autoTranslate}` : ""
+            }`,
+        { method: action === "delete" ? "DELETE" : "POST" },
       );
       setMessage("Действие выполнено");
       setError(null);
@@ -622,8 +624,8 @@ export default function StudioPage() {
                 <th className="p-3">Заголовок RU</th>
                 <th className="p-3">Заголовок EN</th>
                 <th className="p-3">Публикации (RU / EN)</th>
-                <th className="p-3">Удалить</th>
                 <th className="p-3" title="Выберите, куда публикуем: русский канал, английский или оба. Для EN-канала требуется EN-перевод материала.">Канал</th>
+                <th className="p-3">Удалить</th>
               </tr>
             </thead>
             <tbody>
@@ -710,24 +712,6 @@ export default function StudioPage() {
                       })}
                     </td>
                     <td className="p-3">
-                      {canPublish &&
-                        pubs
-                          .filter((p) => p.status !== "published")
-                          .map((p) => (
-                            <button
-                              key={p.id}
-                              className="text-red-600 hover:text-red-800"
-                              title={`Удалить публикацию и все её сведения из БД (статус «${STATUS_RU[p.status] ?? p.status}»); опубликованные в Telegram публикации удалять нельзя`}
-                              onClick={() => void act(p.id, "delete")}
-                            >
-                              🗑
-                            </button>
-                          ))}
-                      {pubs.every((p) => p.status === "published") && pubs.length > 0 && (
-                        <span className="text-xs text-muted-foreground">—</span>
-                      )}
-                    </td>
-                    <td className="p-3">
                       {canPublish && pubs.length === 0 ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <select
@@ -767,6 +751,25 @@ export default function StudioPage() {
                           </Link>
                         </span>
                       )}
+                    </td>
+                    <td className="p-3">
+                      {canPublish &&
+                        pubs
+                          .filter((p) => p.status !== "published")
+                          .map((p) => (
+                            <button
+                              key={p.id}
+                              className="text-[21px] leading-none text-red-600 hover:text-red-800"
+                              title={`Удалить публикацию и все её сведения из БД (статус «${STATUS_RU[p.status] ?? p.status}»); опубликованные в Telegram публикации удалять нельзя`}
+                              onClick={() => void act(p.id, "delete")}
+                            >
+                              🗑
+                            </button>
+                          ))}
+                      {pubs.length > 0 &&
+                        pubs.every((p) => p.status === "published") && (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
                     </td>
                   </tr>
                 );
