@@ -299,8 +299,9 @@ async def generate_post_text(
                 {
                     "language": payload.language,
                     "tokens": result["tokens"],
-                    "text": result["text"][:200],
-                }
+                    "text": result["text"][:120],
+                },
+                ensure_ascii=False,
             )[:500],
             model=result["model"],
             confidence=0.0,
@@ -702,7 +703,7 @@ async def approve_publication(
                     task_type="translation",
                     user_id=_actor_id(principal),
                     input_text=(item.title if item else "")[:1000],
-                    output_json=json.dumps({"trigger": "auto-on-approval", "error": str(exc)[:300]})[:500],
+                    output_json=json.dumps({"trigger": "auto-on-approval", "error": str(exc)[:300]}, ensure_ascii=False)[:500],
                     model="llm-error",
                     confidence=0.0,
                 )

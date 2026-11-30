@@ -125,7 +125,7 @@ def classify_content(
             input_text=item.title[:1000],
             output_json=json.dumps(
                 {"topic": topic, "audience": audience, "matches": best_matches}
-            )[:500],
+            , ensure_ascii=False)[:500],
             model=CLASSIFIER_MODEL,
             confidence=1.0 if topic else 0.0,
             duration_ms=duration_ms,
@@ -693,7 +693,7 @@ async def ai_draft_translation(
                     + (body_res.get("tokens") or 0),
                     "title": title_res["translation"][:120],
                 }
-            )[:500],
+            , ensure_ascii=False)[:500],
             model=body_res["model"],
             confidence=0.0,
             duration_ms=title_res["duration_ms"] + body_res["duration_ms"],
@@ -760,7 +760,7 @@ async def auto_draft_second_language(
                     + (body_res.get("tokens") or 0),
                     "title": title_res["translation"][:120],
                 }
-            )[:500],
+            , ensure_ascii=False)[:500],
             model=body_res["model"],
             confidence=0.0,
             duration_ms=title_res["duration_ms"] + body_res["duration_ms"],
