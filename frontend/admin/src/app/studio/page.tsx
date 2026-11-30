@@ -449,6 +449,7 @@ export default function StudioPage() {
               <tr className="border-b text-left text-muted-foreground">
                 <th className="py-2">ID</th>
                 <th className="py-2">Материал</th>
+                <th className="py-2">Заголовок</th>
                 <th className="py-2">Режим</th>
                 <th className="py-2">Статус</th>
                 <th className="py-2">Действия</th>
@@ -459,6 +460,9 @@ export default function StudioPage() {
                 <tr key={p.id} className="border-b">
                   <td className="py-2">{p.id}</td>
                   <td className="py-2">#{p.content_item_id}</td>
+                  <td className="py-2">
+                    {items.find((i) => i.id === p.content_item_id)?.title ?? "—"}
+                  </td>
                   <td className="py-2">{p.mode}</td>
                   <td className="py-2">
                     {STATUS_RU[p.status] ?? p.status}
