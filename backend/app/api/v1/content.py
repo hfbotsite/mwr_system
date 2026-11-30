@@ -238,6 +238,33 @@ async def create_item(
     return ItemOut.model_validate(item)
 
 
+@router.delete("/content/publications/{publication_id}",
+               dependencies=[Depends(require_permission("content:publish"))])
+async def delete_publication(
+    publication_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Delete a publication that was NEVER published to Telegram (owner
+    request). Published rows stay as append-only audit."""
+    publication = (
+        await session.execute(
+            select(ContentPublication).where(
+                ContentPublication.id == publication_id
+            )
+        )
+    ).scalar_one_or_none()
+    if publication is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Publication not found")
+    if publication.status == "published":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Опубликованную в Telegram публикацию удалить нельзя (аудит)",
+        )
+    await session.delete(publication)
+    await session.commit()
+    return {"deleted": publication_id}
+
+
 @router.post("/content/publications/{publication_id}/deliver",
              dependencies=[Depends(require_permission("content:publish"))])
 async def deliver_publication_immediately(

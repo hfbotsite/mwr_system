@@ -391,7 +391,7 @@ export default function StudioPage() {
     }
   }
 
-  async function act(id: number, action: "approve" | "reject" | "retry" | "deliver") {
+  async function act(id: number, action: "approve" | "reject" | "retry" | "deliver" | "delete") {
     try {
       await apiFetch(
         `/api/v1/content/publications/${id}/${action}${
@@ -622,6 +622,7 @@ export default function StudioPage() {
                 <th className="p-3">Заголовок RU</th>
                 <th className="p-3">Заголовок EN</th>
                 <th className="p-3">Публикации (RU / EN)</th>
+                <th className="p-3">Удалить</th>
                 <th className="p-3" title="Выберите, куда публикуем: русский канал, английский или оба. Для EN-канала требуется EN-перевод материала.">Канал</th>
               </tr>
             </thead>
@@ -707,6 +708,24 @@ export default function StudioPage() {
                           </div>
                         );
                       })}
+                    </td>
+                    <td className="p-3">
+                      {canPublish &&
+                        pubs
+                          .filter((p) => p.status !== "published")
+                          .map((p) => (
+                            <button
+                              key={p.id}
+                              className="text-red-600 hover:text-red-800"
+                              title={`Удалить публикацию и все её сведения из БД (статус «${STATUS_RU[p.status] ?? p.status}»); опубликованные в Telegram публикации удалять нельзя`}
+                              onClick={() => void act(p.id, "delete")}
+                            >
+                              🗑
+                            </button>
+                          ))}
+                      {pubs.every((p) => p.status === "published") && pubs.length > 0 && (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
                     </td>
                     <td className="p-3">
                       {canPublish && pubs.length === 0 ? (

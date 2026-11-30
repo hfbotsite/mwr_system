@@ -527,3 +527,66 @@ async def test_media_file_serving(client, monkeypatch, tmp_path) -> None:
     assert (
         await client.get(f"/api/v1/content/media/{media_id}/file")
     ).status_code == 401
+
+
+async def test_publication_delete(client: httpx.AsyncClient, session) -> None:
+    """Owner request: non-published publications can be deleted from the DB;
+    published ones stay as append-only audit."""
+    from sqlalchemy import select
+
+    from app.models.content import ContentPublication
+
+    cm = await make_user(client, "cm-del@example.com", role_codes=["content_manager"])
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Обзор направления",
+              "body_text": "Текст независимого дистрибьютора MWR Life.",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_del", "chat_id": "@del"},
+        headers=bearer(cm["token"]),
+    )
+    channel_id = channel.json()["id"]
+
+    async def mkpub():
+        r = await client.post(
+            "/api/v1/content/publications",
+            json={"content_item_id": item_id, "channel_id": channel_id,
+                  "mode": "manual_review"},
+            headers=bearer(cm["token"]),
+        )
+        return r.json()["id"]
+
+    pub1_id = await mkpub()
+    await client.post(
+        f"/api/v1/content/publications/{pub1_id}/approve",
+        headers=bearer(cm["token"]),
+    )
+    # emulate a delivered post: status -> published (as the bot loop does)
+    row = (
+        await session.execute(
+            select(ContentPublication).where(ContentPublication.id == pub1_id)
+        )
+    ).scalar_one()
+    row.status = "published"
+    await session.commit()
+
+    pub2_id = await mkpub()
+
+    forbidden = await client.delete(
+        f"/api/v1/content/publications/{pub1_id}", headers=bearer(cm["token"])
+    )
+    assert forbidden.status_code == 409
+
+    ok = await client.delete(
+        f"/api/v1/content/publications/{pub2_id}", headers=bearer(cm["token"])
+    )
+    assert ok.status_code == 200
+    lst = await client.get(
+        "/api/v1/content/publications", headers=bearer(cm["token"])
+    )
+    assert all(p["id"] != pub2_id for p in lst.json()["items"])
