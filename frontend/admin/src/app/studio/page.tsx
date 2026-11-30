@@ -763,7 +763,7 @@ export default function StudioPage() {
                               title={`Удалить публикацию и все её сведения из БД (статус «${STATUS_RU[p.status] ?? p.status}»); опубликованные в Telegram публикации удалять нельзя`}
                               onClick={() => void act(p.id, "delete")}
                             >
-                              🗑
+                              ✕
                             </button>
                           ))}
                       {pubs.length > 0 &&
