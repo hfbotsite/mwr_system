@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { apiFetch, usePermission } from "@/lib/api";
+import { apiFetch, hasPermission, usePermission } from "@/lib/api";
 
 interface Item {
   id: number;
@@ -17,20 +17,40 @@ interface Translation {
   title: string;
   body_text: string;
   status: string;
+  tokens_used?: number | null;
 }
 interface Channel {
   id: number;
   code: string;
   kind: string;
   chat_id: string;
-  language: string | null;
   is_active: boolean;
+}
+interface Source {
+  id: number;
+  code: string;
+  name: string;
+  url: string | null;
 }
 interface Publication {
   id: number;
+  content_item_id: number;
+  mode: string;
   status: string;
   blocked_reason: string | null;
 }
+
+const STATUS_RU: Record<string, string> = {
+  discovered: "найден",
+  draft: "черновик (на проверке)",
+  ready: "готов к публикации",
+  approved: "одобрено",
+  pending: "ожидает решения",
+  published: "опубликовано",
+  failed: "ошибка доставки",
+  blocked: "заблокировано",
+  rejected: "отклонено",
+};
 
 export default function StudioPage() {
   const [items, setItems] = useState<Item[]>([]);
@@ -41,9 +61,18 @@ export default function StudioPage() {
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const canManage = usePermission("content:manage");
+  const canManage = hasPermission("content:manage");
+  const canPublish = usePermission("content:publish");
 
-  // Manual photo post creation (MVP-013): text + photo + channel + mode.
+  // Раздел 1: источники новостей и сканирование
+  const [sources, setSources] = useState<Source[]>([]);
+  const [srcCode, setSrcCode] = useState("");
+  const [srcName, setSrcName] = useState("");
+  const [srcUrl, setSrcUrl] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<string | null>(null);
+
+  // Раздел 2: создание поста с фото
   const [channels, setChannels] = useState<Channel[]>([]);
   const [postTitle, setPostTitle] = useState("");
   const [postBody, setPostBody] = useState("");
@@ -52,8 +81,14 @@ export default function StudioPage() {
   const [postMode, setPostMode] = useState<"auto" | "conditional" | "manual_review">("manual_review");
   const [photos, setPhotos] = useState<File[]>([]);
   const [posting, setPosting] = useState(false);
-  const [aiBusy, setAiBusy] = useState(false);
+  const [withAiTranslate, setWithAiTranslate] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Раздел 3: одобрение публикаций
+  const [publications, setPublications] = useState<Publication[] | null>(null);
+
+  const [aiBusy, setAiBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -61,24 +96,63 @@ export default function StudioPage() {
       setItems(list.items);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "error");
+      setError(e instanceof Error ? e.message : "ошибка");
     }
   }, []);
 
   useEffect(() => {
     void load();
-  }, [load]);
+    if (!canManage) return;
+    apiFetch<Source[]>("/api/v1/content/sources").then(setSources).catch(() => setSources([]));
+    apiFetch<Channel[]>("/api/v1/content/channels")
+      .then((rows) => setChannels(rows.filter((c) => c.is_active && c.kind === "telegram")))
+      .catch(() => setChannels([]));
+    apiFetch<{ items: Publication[] }>("/api/v1/content/publications")
+      .then((d) => setPublications(d.items))
+      .catch(() => setPublications(null));
+  }, [canManage, load]);
 
   const loadTranslations = useCallback(async (uid: number) => {
     setTranslations(await apiFetch<Translation[]>(`/api/v1/content/items/${uid}/translations`));
   }, []);
 
-  useEffect(() => {
-    if (!canManage) return;
-    apiFetch<Channel[]>("/api/v1/content/channels")
-      .then((rows) => setChannels(rows.filter((c) => c.is_active && c.kind === "telegram")))
-      .catch(() => {/* channel list is optional for the form; error shown by load() */});
-  }, [canManage]);
+  async function addSource() {
+    setScanning(true);
+    try {
+      await apiFetch("/api/v1/content/sources", {
+        method: "POST",
+        body: JSON.stringify({ code: srcCode, name: srcName, url: srcUrl, kind: "rss" }),
+      });
+      setMessage(`Источник ${srcCode} добавлен`);
+      setSrcCode("");
+      setSrcName("");
+      setSrcUrl("");
+      setSources(await apiFetch<Source[]>("/api/v1/content/sources"));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function scanNews() {
+    setScanning(true);
+    try {
+      const res = await apiFetch<{ created: number; skipped: number }>(
+        "/api/v1/content/pipeline/ingest",
+        { method: "POST", body: "{}" },
+      );
+      setScanResult(`Сканирование завершено: новых материалов ${res.created}, пропущено дублей ${res.skipped}`);
+      setError(null);
+      await load();
+    } catch (e) {
+      setScanResult(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setScanning(false);
+    }
+  }
 
   async function createPhotoPost() {
     if (!postChannel) {
@@ -121,12 +195,21 @@ export default function StudioPage() {
           mode: postMode,
         }),
       });
+      let extra = "";
+      if (withAiTranslate) {
+        const tgt = postLanguage === "ru" ? "en" : "ru";
+        await apiFetch(`/api/v1/content/items/${created.id}/translations/ai-draft`, {
+          method: "POST",
+          body: JSON.stringify({ target_language: tgt }),
+        });
+        extra = `; AI-черновик ${tgt.toUpperCase()} создан — проверьте в разделе 2 (Материал #${created.id})`;
+      }
       const where = publication.status === "approved"
-        ? "одобрена — доставит бот (с фото, если загружено)"
+        ? "одобрена — доставит бот"
         : publication.status === "pending"
-          ? "ожидает решения (Approve/Reject на странице Content)"
+          ? "ожидает решения (раздел 3)"
           : `заблокирована гейтами${publication.blocked_reason ? `: ${publication.blocked_reason}` : ""}`;
-      setMessage(`Пост #${created.id} создан, публикация ${where}`);
+      setMessage(`Пост #${created.id} создан, публикация ${where}${extra}`);
       setError(null);
       setPostTitle("");
       setPostBody("");
@@ -134,7 +217,7 @@ export default function StudioPage() {
       if (fileInputRef.current) fileInputRef.current.value = "";
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "error");
+      setError(e instanceof Error ? e.message : "ошибка");
     } finally {
       setPosting(false);
     }
@@ -163,6 +246,7 @@ export default function StudioPage() {
 
   async function saveTranslation() {
     if (itemId === null) return;
+    setSaving(true);
     try {
       await apiFetch(`/api/v1/content/items/${itemId}/translations`, {
         method: "POST",
@@ -173,165 +257,238 @@ export default function StudioPage() {
       await loadTranslations(itemId);
     } catch (e) {
       setMessage(null);
-      setError(e instanceof Error ? e.message : "error");
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function act(id: number, action: "approve" | "reject" | "retry") {
+    try {
+      await apiFetch(`/api/v1/content/publications/${id}/${action}`, { method: "POST" });
+      setMessage("Действие выполнено");
+      setError(null);
+      const d = await apiFetch<{ items: Publication[] }>("/api/v1/content/publications");
+      setPublications(d.items);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
     }
   }
 
   return (
-    <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Студия контента</h1>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-xl font-semibold">Студия контента</h1>
+        <p className="text-sm text-muted-foreground">
+          Полный цикл работы с контентом: сканирование новостей → создание и
+          перевод → одобрение и публикация.
+        </p>
+      </div>
       {error && <div className="text-destructive">{error}</div>}
       {message && <div className="text-sm text-green-600">{message}</div>}
-      {canManage && (
-        <div className="space-y-2 rounded-lg border p-4">
-          <h2 className="font-medium">Новый пост с фото</h2>
-          <input
-            className="w-full rounded border px-2 py-1 text-sm"
-            placeholder="Заголовок поста"
-            value={postTitle}
-            onChange={(e) => setPostTitle(e.target.value)}
-          />
-          <textarea
-            className="min-h-32 w-full rounded border px-2 py-1 text-sm"
-            placeholder="Текст поста. Требуется приписка «независимый дистрибьютор» — без неё гейт auto/conditional заблокирует публикацию."
-            value={postBody}
-            onChange={(e) => setPostBody(e.target.value)}
-          />
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <select
-              className="rounded border px-2 py-1"
-              value={postLanguage}
-              onChange={(e) => setPostLanguage(e.target.value as "ru" | "en")}
-            >
-              <option value="ru">ru</option>
-              <option value="en">en</option>
-            </select>
-            <select
-              className="rounded border px-2 py-1"
-              value={postChannel}
-              onChange={(e) => setPostChannel(e.target.value ? Number(e.target.value) : "")}
-            >
-              <option value="">— канал —</option>
-              {channels.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.code} ({c.chat_id})
-                </option>
-              ))}
-            </select>
-            <select
-              className="rounded border px-2 py-1"
-              value={postMode}
-              onChange={(e) => setPostMode(e.target.value as "auto" | "conditional" | "manual_review")}
-            >
-              <option value="manual_review">manual review</option>
-              <option value="conditional">conditional</option>
-              <option value="auto">auto</option>
-            </select>
-            {/* Native file input is hidden: the browser's "Choose Files /
-            No files chosen" text cannot be styled — a primary-styled button
-            opens the picker instead. */}
-            <input
-              ref={fileInputRef}
-              className="hidden"
-              type="file"
-              multiple
-              accept="image/jpeg,image/png,image/webp"
-              onChange={(e) => setPhotos(Array.from(e.target.files ?? []))}
-            />
-            <button
-              type="button"
-              className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              Выбрать фото
-            </button>
-            <span className="text-xs text-muted-foreground">
-              {photos.length > 0
-                ? `выбрано файлов: ${photos.length} (до 10)`
-                : "до 10 фото"}
-            </span>
-          </div>
-          <button
-            className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-            disabled={posting || !postTitle || !postBody}
-            onClick={() => void createPhotoPost()}
-          >
-            {posting ? "Создаём…" : "Создать пост и отправить на публикацию"}
+
+      {/* Раздел 1 */}
+      <section className="space-y-2 rounded-lg border bg-card p-4 shadow-sm">
+        <h2 className="font-semibold">
+          1. Сканировать новости
+          <span className="ml-2 cursor-help text-xs text-muted-foreground" title="Добавьте ссылку на сайт или RSS/Telegram-канал источника и нажмите «Сканировать». Найденные материалы появятся в списке ниже со статусом «найден» и станут доступны в разделе 2.">
+            ⓘ
+          </span>
+        </h2>
+        <p className="text-xs text-muted-foreground">
+          Источники: официальные сайты MWR Life / Travel Advantage, RSS-ленты
+          и Telegram-каналы. Сканирование парсит новости и анонсы и создаёт
+          материалы здесь.
+        </p>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <input className="w-32 rounded border px-2 py-1" placeholder="Код (напр. mwr-news)" value={srcCode} onChange={(e) => setSrcCode(e.target.value)} />
+          <input className="w-56 rounded border px-2 py-1" placeholder="Название источника" value={srcName} onChange={(e) => setSrcName(e.target.value)} />
+          <input className="w-72 rounded border px-2 py-1" placeholder="URL (сайт / rss / канал)" value={srcUrl} onChange={(e) => setSrcUrl(e.target.value)} />
+          <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={scanning || !srcCode || !srcUrl} onClick={() => void addSource()}>
+            Добавить источник
           </button>
         </div>
-      )}
-      <div className="flex items-center gap-2 text-sm">
-        <span>Материал:</span>
-        <select
-          className="w-80 rounded border px-2 py-1"
-          value={itemId ?? ""}
-          onChange={(e) => {
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={scanning} onClick={() => void scanNews()}>
+            {scanning ? "Сканируем…" : "Сканировать новости"}
+          </button>
+          <span className="text-xs text-muted-foreground">Запускает парсинг всех активных источников.</span>
+        </div>
+        {scanResult && <div className="text-sm text-green-600">{scanResult}</div>}
+        {sources.length > 0 && (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b text-left text-muted-foreground">
+                <th className="py-2">Код</th>
+                <th className="py-2">Название</th>
+                <th className="py-2">URL</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sources.map((s) => (
+                <tr key={s.id} className="border-b">
+                  <td className="py-2 font-medium">{s.code}</td>
+                  <td className="py-2">{s.name}</td>
+                  <td className="py-2 text-muted-foreground">{s.url}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      {/* Раздел 2 */}
+      <section className="space-y-3 rounded-lg border bg-card p-4 shadow-sm">
+        <h2 className="font-semibold">2. Создание контента и перевод</h2>
+        <h3 className="text-sm font-medium">Новый пост с фото</h3>
+        <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок поста" value={postTitle} onChange={(e) => setPostTitle(e.target.value)} />
+        <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст поста. Требуется приписка «независимый дистрибьютор» — без неё гейт auto/conditional заблокирует публикацию." value={postBody} onChange={(e) => setPostBody(e.target.value)} />
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <select className="rounded border px-2 py-1" value={postLanguage} onChange={(e) => setPostLanguage(e.target.value as "ru" | "en")}>
+            <option value="ru">ru</option>
+            <option value="en">en</option>
+          </select>
+          <select className="rounded border px-2 py-1" value={postChannel} onChange={(e) => setPostChannel(e.target.value ? Number(e.target.value) : "")}>
+            <option value="">— канал —</option>
+            {channels.map((c) => (
+              <option key={c.id} value={c.id}>{c.code} ({c.chat_id})</option>
+            ))}
+          </select>
+          <select className="rounded border px-2 py-1" value={postMode} onChange={(e) => setPostMode(e.target.value as "auto" | "conditional" | "manual_review")}>
+            <option value="manual_review">manual review</option>
+            <option value="conditional">conditional</option>
+            <option value="auto">auto</option>
+          </select>
+          <input ref={fileInputRef} className="hidden" type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={(e) => setPhotos(Array.from(e.target.files ?? []))} />
+          <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => fileInputRef.current?.click()}>
+            Выбрать фото
+          </button>
+          <span className="text-xs text-muted-foreground">
+            {photos.length > 0 ? `выбрано файлов: ${photos.length} (до 10)` : "до 10 фото"}
+          </span>
+        </div>
+        <label className="flex items-center gap-2 text-sm" title="После создания поста модель GLM подготовит черновик перевода на второй язык пары (ru↔en). Черновик появится в списке переводов ниже и на странице AI-переводы для проверки фактов (ТЗ §7.2-12).">
+          <input type="checkbox" checked={withAiTranslate} onChange={(e) => setWithAiTranslate(e.target.checked)} />
+          Создать также AI-перевод на второй язык (черновик)
+        </label>
+        <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={posting || !postTitle || !postBody} onClick={() => void createPhotoPost()}>
+          {posting ? "Создаём…" : "Создать пост и отправить на публикацию"}
+        </button>
+
+        <h3 className="pt-2 text-sm font-medium">Перевод выбранного материала</h3>
+        <div className="flex items-center gap-2 text-sm">
+          <span>Материал:</span>
+          <select className="w-80 rounded border px-2 py-1" value={itemId ?? ""} onChange={(e) => {
             const uid = Number(e.target.value);
             setItemId(uid || null);
             if (uid) void loadTranslations(uid);
-          }}
-        >
-          <option value="">— выберите —</option>
-          {items.map((i) => (
-            <option key={i.id} value={i.id}>
-              #{i.id} [{i.status}] {i.title}
-            </option>
-          ))}
-        </select>
-      </div>
-      {itemId !== null && canManage && (
-        <div className="space-y-2 rounded-lg border p-4">
-          <div className="flex items-center gap-2 text-sm">
-            <span>Язык перевода:</span>
-            <select className="rounded border px-2 py-1" value={language} onChange={(e) => setLanguage(e.target.value as "ru" | "en")}>
-              <option value="ru">ru</option>
-              <option value="en">en</option>
-            </select>
-            <span
-              className="text-xs text-muted-foreground"
-              title="Перевод не должен изменять фактические условия: числа, даты, цены переносятся 1:1 (проверяется автоматически)."
-            >
-              Перевод не должен изменять фактические условия (ТЗ §7.2-12).
-            </span>
-            <span
-              className="text-xs text-muted-foreground"
-              title="При одобрении RU-публикации EN-черновик создаётся автоматически, если перевода ещё нет. Проверьте его здесь и переведите в ready."
-            >
-              ⓘ При одобрении публикации EN-черновик создаётся автоматически.
-            </span>
-          </div>
-          <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок перевода" value={title} onChange={(e) => setTitle(e.target.value)} />
-          <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст перевода" value={body} onChange={(e) => setBody(e.target.value)} />
-          <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={aiBusy} onClick={() => void aiDraft()}>
-            {aiBusy ? "…" : "AI-перевод"}
-          </button>
-          <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90" onClick={() => void saveTranslation()}>
-            Сохранить перевод
-          </button>
-        </div>
-      )}
-      {itemId !== null && (
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b text-left text-muted-foreground">
-              <th className="py-2">ID</th>
-              <th className="py-2">Язык</th>
-              <th className="py-2">Заголовок</th>
-              <th className="py-2">Статус</th>
-            </tr>
-          </thead>
-          <tbody>
-            {translations.map((t) => (
-              <tr key={t.id} className="border-b">
-                <td className="py-2">{t.id}</td>
-                <td className="py-2">{t.language}</td>
-                <td className="py-2">{t.title}</td>
-                <td className="py-2">{t.status}</td>
-              </tr>
+          }}>
+            <option value="">— выберите —</option>
+            {items.map((i) => (
+              <option key={i.id} value={i.id}>#{i.id} [{i.status}] {i.title}</option>
             ))}
-          </tbody>
-        </table>
-      )}
+          </select>
+          <select className="rounded border px-2 py-1" value={language} onChange={(e) => setLanguage(e.target.value as "ru" | "en")}>
+            <option value="ru">ru</option>
+            <option value="en">en</option>
+          </select>
+        </div>
+        {itemId !== null && canManage && (
+          <div className="space-y-2 rounded border p-3">
+            <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок перевода" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст перевода. Требуется приписка «независимый дистрибьютор» — без неё гейт auto/conditional заблокирует публикацию." value={body} onChange={(e) => setBody(e.target.value)} />
+            <div className="flex flex-wrap items-center gap-2">
+              <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={aiBusy} onClick={() => void aiDraft()}>
+                {aiBusy ? "…" : "AI-перевод"}
+              </button>
+              <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={saving} onClick={() => void saveTranslation()}>
+                {saving ? "…" : "Сохранить перевод"}
+              </button>
+              <span className="text-xs text-muted-foreground" title="Перевод не должен изменять фактические условия: числа, даты, цены переносятся 1:1 (проверяется автоматически).">
+                Перевод не должен изменять фактические условия (ТЗ §7.2-12).
+              </span>
+            </div>
+          </div>
+        )}
+        {itemId !== null && (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b text-left text-muted-foreground">
+                <th className="py-2">Язык</th>
+                <th className="py-2">Заголовок</th>
+                <th className="py-2">Статус</th>
+                <th className="py-2" title="Токены LLM, потраченные на AI-перевод (для ручных переводов — пусто)">Токены</th>
+              </tr>
+            </thead>
+            <tbody>
+              {translations.map((tr) => (
+                <tr key={tr.id} className="border-b">
+                  <td className="py-2 uppercase">{tr.language}</td>
+                  <td className="py-2">{tr.title}</td>
+                  <td className="py-2">{STATUS_RU[tr.status] ?? tr.status}</td>
+                  <td className="py-2 text-muted-foreground">{tr.tokens_used ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      {/* Раздел 3 */}
+      <section className="space-y-2 rounded-lg border bg-card p-4 shadow-sm">
+        <h2 className="font-semibold">3. Одобрение публикаций</h2>
+        <p className="text-xs text-muted-foreground" title="Одобрение отправляет публикацию боту для доставки в канал. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет (несколько секунд).">
+          Одобрение отправляет публикацию боту для доставки в канал. Для
+          материала автоматически создаётся EN-черновик AI-перевода, если его
+          ещё нет (несколько секунд).
+        </p>
+        {publications && (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b text-left text-muted-foreground">
+                <th className="py-2">ID</th>
+                <th className="py-2">Материал</th>
+                <th className="py-2">Режим</th>
+                <th className="py-2">Статус</th>
+                <th className="py-2">Действия</th>
+              </tr>
+            </thead>
+            <tbody>
+              {publications.map((p) => (
+                <tr key={p.id} className="border-b">
+                  <td className="py-2">{p.id}</td>
+                  <td className="py-2">#{p.content_item_id}</td>
+                  <td className="py-2">{p.mode}</td>
+                  <td className="py-2">
+                    {STATUS_RU[p.status] ?? p.status}
+                    {p.blocked_reason && (
+                      <div className="text-xs text-destructive">{p.blocked_reason}</div>
+                    )}
+                  </td>
+                  <td className="py-2">
+                    {canPublish && p.status === "pending" && (
+                      <div className="flex gap-1">
+                        <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Одобрить публикацию. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет (несколько секунд)." onClick={() => void act(p.id, "approve")}>
+                          Одобрить
+                        </button>
+                        <button className="rounded-full bg-destructive px-2 py-0.5 text-xs text-white hover:opacity-90" onClick={() => void act(p.id, "reject")}>
+                          Отклонить
+                        </button>
+                      </div>
+                    )}
+                    {canPublish && p.status === "failed" && (
+                      <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Повторная доставка после ошибки: failed → approved" onClick={() => void act(p.id, "retry")}>
+                        Повторить
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
     </div>
   );
 }

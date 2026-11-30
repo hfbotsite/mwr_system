@@ -276,6 +276,7 @@ async def upsert_translation(
     title: str,
     body_text: str,
     created_by: int | None,
+    tokens_used: int | None = None,
 ) -> ContentTranslation:
     """Current-state upsert per (item, language)."""
     # Compliance gate (review MVP-012 — TOCTOU): a translation referenced by
@@ -664,6 +665,7 @@ async def ai_draft_translation(
             "AI-перевод изменил фактические условия (ТЗ §7.2-12); "
             f"потеряны значения: {sorted(lost)}"
         )
+    tokens = (title_res.get("tokens") or 0) + (body_res.get("tokens") or 0)
     translation = await upsert_translation(
         session,
         item.id,
@@ -671,6 +673,7 @@ async def ai_draft_translation(
         title_res["translation"],
         body_res["translation"],
         actor_id,
+        tokens_used=tokens or None,
     )
     session.add(
         AiResult(

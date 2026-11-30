@@ -95,6 +95,7 @@ class LLMAdapter:
         if resp.status_code != 200:
             raise LLMError(f"LLM provider HTTP {resp.status_code}")
         payload = resp.json()
+        usage = (payload.get("usage") or {}).get("total_tokens")
         try:
             content = payload["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
@@ -111,6 +112,7 @@ class LLMAdapter:
             "translation": str(translation),
             "model": cfg["model"],
             "duration_ms": duration_ms,
+            "tokens": usage,
         }
 
 

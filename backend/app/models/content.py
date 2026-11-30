@@ -38,9 +38,6 @@ class ContentSource(TimestampMixin, Base):
     url: Mapped[str | None] = mapped_column(String(500))
     language: Mapped[str | None] = mapped_column(String(8))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Daily delivery window (UTC, MVP-016): NULL/NULL = round-the-clock.
-    publish_from: Mapped[time | None] = mapped_column(Time(), nullable=True)
-    publish_to: Mapped[time | None] = mapped_column(Time(), nullable=True)
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -104,6 +101,8 @@ class ContentTranslation(TimestampMixin, Base):
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )
+    # LLM token usage (MVP-017): NULL for manual translations.
+    tokens_used: Mapped[int | None] = mapped_column(nullable=True)
 
     __table_args__ = (
         # one translation per (item, language) — current-state upsert
