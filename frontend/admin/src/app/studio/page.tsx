@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect -- data-fetch-on-mount (auth-gated admin page) */
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { apiFetch, hasPermission, usePermission } from "@/lib/api";
@@ -807,7 +808,13 @@ export default function StudioPage() {
                         </div>
                       ) : (
                         <span className="text-xs text-muted-foreground">
-                          публикации созданы — статусы выше
+                          публикации созданы —{" "}
+                          <Link
+                            href="/content"
+                            className="text-primary underline-offset-2 hover:underline"
+                          >
+                            статусы
+                          </Link>
                         </span>
                       )}
                     </td>
