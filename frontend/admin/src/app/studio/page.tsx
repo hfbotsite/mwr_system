@@ -312,7 +312,7 @@ export default function StudioPage() {
     }
   }
 
-  async function act(id: number, action: "approve" | "reject" | "retry") {
+  async function act(id: number, action: "approve" | "reject" | "retry" | "deliver") {
     try {
       await apiFetch(`/api/v1/content/publications/${id}/${action}`, { method: "POST" });
       setMessage("Действие выполнено");
@@ -542,6 +542,11 @@ export default function StudioPage() {
                           Отклонить
                         </button>
                       </div>
+                    )}
+                    {canPublish && p.status === "approved" && (
+                      <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Отправить пост в Telegram немедленно, не дожидаясь bot-поллера (требуется BOT_TOKEN; при ошибке статус станет failed и появится кнопка Повторить)" onClick={() => void act(p.id, "deliver")}>
+                        Отправить сейчас
+                      </button>
                     )}
                     {canPublish && p.status === "failed" && (
                       <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Повторная доставка после ошибки: failed → approved" onClick={() => void act(p.id, "retry")}>
