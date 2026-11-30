@@ -162,6 +162,16 @@ export default function StudioPage() {
     }
   }, []);
 
+  const loadPublications = useCallback(async () => {
+    try {
+      const d = await apiFetch<{ items: Publication[] }>("/api/v1/content/publications");
+      setPublications(d.items);
+      setError(null);
+    } catch {
+      setPublications(null);
+    }
+  }, []);
+
   useEffect(() => {
     void load();
     if (!canManage) return;
@@ -169,10 +179,8 @@ export default function StudioPage() {
     apiFetch<Channel[]>("/api/v1/content/channels")
       .then((rows) => setChannels(rows.filter((c) => c.is_active && c.kind === "telegram")))
       .catch(() => setChannels([]));
-    apiFetch<{ items: Publication[] }>("/api/v1/content/publications")
-      .then((d) => setPublications(d.items))
-      .catch(() => setPublications(null));
-  }, [canManage, load]);
+    void loadPublications();
+  }, [canManage, load, loadPublications]);
 
   const loadTranslations = useCallback(async (uid: number) => {
     setTranslations(await apiFetch<Translation[]>(`/api/v1/content/items/${uid}/translations`));
@@ -297,6 +305,7 @@ export default function StudioPage() {
       setPhotos([]);
       if (fileInputRef.current) fileInputRef.current.value = "";
       await load();
+      await loadPublications();  // раздел 3 обновляется сразу, без перезагрузки страницы
     } catch (e) {
       setError(e instanceof Error ? e.message : "ошибка");
     } finally {
