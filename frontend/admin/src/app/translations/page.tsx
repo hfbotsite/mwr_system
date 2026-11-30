@@ -35,7 +35,7 @@ export default function TranslationsPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">AI-переводы</h1>
+      <h1 className="text-xl font-semibold">AI-генерация и переводы</h1>
       <p className="max-w-3xl text-sm text-muted-foreground">
         Черновики AI-перевода создаются двумя путями: кнопкой «AI-перевод»
         в Студии контента — и <b>автоматически при одобрении публикации</b>
