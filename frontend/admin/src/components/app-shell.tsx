@@ -10,6 +10,15 @@ import { dictionaries } from "@/lib/i18n/dictionaries";
 const t = (key: keyof (typeof dictionaries)["ru"]) => dictionaries.ru[key] ?? key;
 
 // Sidebar navigation groups (PlainAdmin-style collapsible sections).
+// Minimal inline stroke icons per group (no icon package dependency).
+const GROUP_ICONS: Record<string, string> = {
+  Главное: "M3 10.5 12 3l9 7.5M5 9.5V21h14V9.5",
+  CRM: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75",
+  География: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18",
+  Маркетинг: "M3 11l18-7-7 18-2.5-7.5L3 11Z",
+  Контент: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6ZM14 2v6h6M9 13h6M9 17h6",
+  Аналитика: "M4 20V10M10 20V4M16 20v-7M22 20H2",
+};
 const NAV_GROUPS: {
   title: string;
   items: { href: string; key: keyof (typeof dictionaries)["ru"] }[];
@@ -132,7 +141,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       : "text-sidebar-foreground hover:text-white"
                   }`}
                 >
-                  <span>{group.title}</span>
+                  <span className="flex items-center gap-1.5">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5">
+                      <path d={GROUP_ICONS[group.title] ?? ""} />
+                    </svg>
+                    {group.title}
+                  </span>
                   <span
                     className={`text-[10px] transition-transform ${open ? "rotate-180" : ""}`}
                   >
