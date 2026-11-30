@@ -10,6 +10,7 @@ import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +55,7 @@ from app.schemas.content import (
     TranslationListOut,
     TranslationOut,
 )
+from app.services.media_storage import resolve_media_path
 from app.services.llm import LLMConfigError, LLMDisabledError, LLMError, get_llm_adapter
 from app.services.content import (
     ai_draft_translation,
@@ -232,6 +234,32 @@ async def create_item(
         ) from exc
     await session.refresh(item)
     return ItemOut.model_validate(item)
+
+
+@router.get("/content/media/{media_id}/file",
+            dependencies=[Depends(require_permission("content:read"))])
+async def get_media_file(media_id: int, session: AsyncSession = Depends(get_session)):
+    """Serve the stored media file (Telegram post preview in the Studio)."""
+    from app.models.content import MediaAsset
+
+    asset = (
+        await session.execute(
+            select(MediaAsset).where(MediaAsset.id == media_id)
+        )
+    ).scalar_one_or_none()
+    if asset is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Media asset not found")
+    try:
+        path = resolve_media_path(asset.file_key)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Media file missing")
+    media_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                   ".png": "image/png", ".webp": "image/webp"}
+    return FileResponse(
+        path, media_type=media_types.get(path.suffix.lower(), "application/octet-stream")
+    )
 
 
 @router.post("/content/items/{item_id}/translations/ai-draft",

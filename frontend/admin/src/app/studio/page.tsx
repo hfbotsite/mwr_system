@@ -89,6 +89,54 @@ export default function StudioPage() {
   const [publications, setPublications] = useState<Publication[] | null>(null);
 
   const [aiBusy, setAiBusy] = useState(false);
+  const [preview, setPreview] = useState<{
+    title: string;
+    body: string;
+    photos: string[];
+  } | null>(null);
+
+  // Telegram-post preview: item text + media blobs (Bearer-safe images).
+  async function openPreview(itemIdP: number, fallbackTitle: string) {
+    setPreview({ title: fallbackTitle, body: "Загрузка…", photos: [] });
+    try {
+      const item = await apiFetch<{ title: string; body_text: string }>(
+        `/api/v1/content/items/${itemIdP}`,
+      );
+      const assets = await apiFetch<{ id: number; content_item_id: number | null }[]>(
+        "/api/v1/media/assets",
+      );
+      const mine = assets.filter((a) => a.content_item_id === itemIdP);
+      const photos: string[] = [];
+      for (const a of mine) {
+        const r = await fetch(`/api/v1/content/media/${a.id}/file`, {
+          headers: {
+            Authorization: `Bearer ${localStorage.getItem("tgi_admin_token") ?? ""}`,
+          },
+        });
+        if (r.ok) photos.push(URL.createObjectURL(await r.blob()));
+      }
+      setPreview({ title: item.title, body: item.body_text, photos });
+    } catch (e) {
+      setPreview({
+        title: fallbackTitle,
+        body: e instanceof Error ? e.message : "ошибка",
+        photos: [],
+      });
+    }
+  }
+
+  // Autolink plain URLs so the preview matches Telegram rendering.
+  function renderBody(text: string) {
+    return text.split(/(https?:\/\/\S+)/g).map((part, i) =>
+      /^https?:\/\/\S+$/.test(part) ? (
+        <a key={i} href={part} target="_blank" rel="noreferrer" className="text-primary underline">
+          {part}
+        </a>
+      ) : (
+        part
+      ),
+    );
+  }
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -463,7 +511,16 @@ export default function StudioPage() {
                   <td className="py-2">{p.id}</td>
                   <td className="py-2">#{p.content_item_id}</td>
                   <td className="py-2">
-                    {items.find((i) => i.id === p.content_item_id)?.title ?? "—"}
+                    <button
+                      className="font-medium text-primary underline-offset-2 hover:underline"
+                      title="Предпросмотр публикации: так пост будет выглядеть в Telegram"
+                      onClick={() => {
+                        const t = items.find((i) => i.id === p.content_item_id);
+                        void openPreview(p.content_item_id, t?.title ?? `#${p.content_item_id}`);
+                      }}
+                    >
+                      {items.find((i) => i.id === p.content_item_id)?.title ?? "—"}
+                    </button>
                   </td>
                   <td className="py-2 text-muted-foreground">
                     {channels.find((c) => c.id === p.channel_id)?.chat_id ?? "—"}
@@ -498,6 +555,42 @@ export default function StudioPage() {
           </table>
         )}
       </section>
+
+      {/* Telegram-style post preview */}
+      {preview && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setPreview(null)}
+        >
+          <div
+            className="max-h-[85vh] w-full max-w-md overflow-auto rounded-lg bg-card p-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            data-testid="post-preview"
+          >
+            <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
+              <span>Предпросмотр публикации (Telegram)</span>
+              <button className="rounded px-1 hover:bg-accent" onClick={() => setPreview(null)}>✕</button>
+            </div>
+            {preview.photos.length > 0 && (
+              <div className="mb-2 space-y-1">
+                {preview.photos.map((src, i) => (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img key={i} src={src} alt="фото поста" className="w-full rounded" />
+                ))}
+              </div>
+            )}
+            <div className="rounded-lg bg-primary/10 p-3">
+              <div className="font-semibold">{preview.title}</div>
+              <div className="mt-1 whitespace-pre-wrap text-sm">{renderBody(preview.body)}</div>
+            </div>
+            <div className="mt-2 text-xs text-muted-foreground">
+              Так пост будет отправлен в Telegram. Если фото не загрузилось —
+              оно отсутствует в хранилище (публикация уйдёт текстом или
+              failed).
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

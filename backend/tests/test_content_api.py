@@ -498,3 +498,32 @@ async def test_channel_window_patch(client: httpx.AsyncClient) -> None:
         headers=bearer(cm["token"]),
     )
     assert missing.status_code == 404
+
+
+async def test_media_file_serving(client, monkeypatch, tmp_path) -> None:
+    """GET /content/media/{id}/file streams the stored image (auth
+    content:read) — used by the Studio Telegram-post preview."""
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    cm = await make_content_manager(client, "cm-mf@example.com")
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Превью", "body_text": "Текст независимого дистрибьютора",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    up = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("p.png", b"\x89PNG\r\n\x1a\nrest", "image/png")},
+        headers=bearer(cm["token"]),
+    )
+    media_id = up.json()["id"]
+    served = await client.get(
+        f"/api/v1/content/media/{media_id}/file", headers=bearer(cm["token"])
+    )
+    assert served.status_code == 200
+    assert served.headers["content-type"] == "image/png"
+    assert served.content == b"\x89PNG\r\n\x1a\nrest"
+    assert (
+        await client.get(f"/api/v1/content/media/{media_id}/file")
+    ).status_code == 401
