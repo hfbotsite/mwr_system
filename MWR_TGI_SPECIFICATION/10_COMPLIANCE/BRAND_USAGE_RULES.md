@@ -1,6 +1,6 @@
 # BRAND_USAGE_RULES.md
 
-Статус: **Approved** (MVP-006/011 — реализовано; полный визуал — при деплое) · Источник: ТЗ §4.15 п.1–5, §9.1 · Реализация: Platform Identity (WTI) без логотипов; приписка — гейт публикаций
+Статус: **Approved** (MVP-006/011 — реализовано; полный визуал — при деплое) · Источник: ТЗ §4.15 п.1–5, §9.1 · Реализация: Platform Identity (WTI) без логотипов; приписка — гейт публикаций; каноничная формулировка (решение владельца 30.11.2026): «Материал подготовлен независимым дистрибьютором MWR Life» / "Material prepared by an independent MWR Life distributor"
 Связанные: COMPLIANCE_POLICY.md, PUBLICATION_GATES.md, PROJECT_CHARTER §2
 
 ## 1. Правила (инварианты 1–3 AGENTS.md; ТЗ §4.15 п.1–5)

@@ -433,7 +433,7 @@ export default function StudioPage() {
         <h2 className="font-semibold">2. Создание контента и перевод</h2>
         <h3 className="text-sm font-medium">Новый пост с фото</h3>
         <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок поста" value={postTitle} onChange={(e) => setPostTitle(e.target.value)} />
-        <label className="flex items-center gap-2 text-sm" title="Модель GLM напишет текст поста по вашему сценарию. Правила встроены: приписка независимого дистрибьютора, без обещаний дохода. Сгенерированный текст попадёт в поле ниже — отредактируйте его перед публикацией.">
+        <label className="flex items-center gap-2 text-sm" title="Модель GLM напишет текст поста по вашему сценарию. Правила встроены: приписка независимого дистрибьютора MWR Life, без обещаний дохода. Сгенерированный текст попадёт в поле ниже — отредактируйте его перед публикацией.">
           <input type="checkbox" checked={aiGenEnabled} onChange={(e) => setAiGenEnabled(e.target.checked)} />
           Использовать AI генерацию
         </label>
@@ -458,7 +458,7 @@ export default function StudioPage() {
             </p>
           </div>
         )}
-        <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст поста. Требуется приписка «независимый дистрибьютор» — без неё гейт auto/conditional заблокирует публикацию." value={postBody} onChange={(e) => setPostBody(e.target.value)} />
+        <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст поста. Требуется приписка «независимый дистрибьютор MWR Life» — без неё гейт auto/conditional заблокирует публикацию." value={postBody} onChange={(e) => setPostBody(e.target.value)} />
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <select className="rounded border px-2 py-1" value={postLanguage} onChange={(e) => setPostLanguage(e.target.value as "ru" | "en")}>
             <option value="ru">ru</option>
@@ -512,7 +512,7 @@ export default function StudioPage() {
         {itemId !== null && canManage && (
           <div className="space-y-2 rounded border p-3">
             <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок перевода" value={title} onChange={(e) => setTitle(e.target.value)} />
-            <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст перевода. Требуется приписка «независимый дистрибьютор» — без неё гейт auto/conditional заблокирует публикацию." value={body} onChange={(e) => setBody(e.target.value)} />
+            <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст перевода. Требуется приписка «независимый дистрибьютор MWR Life» — без неё гейт auto/conditional заблокирует публикацию." value={body} onChange={(e) => setBody(e.target.value)} />
             <div className="flex flex-wrap items-center gap-2">
               <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={aiBusy} onClick={() => void aiDraft()}>
                 {aiBusy ? "…" : "AI-перевод"}

@@ -153,7 +153,7 @@ export default function ContentPage() {
             <input className="w-72 rounded border px-2 py-1" placeholder="Заголовок" value={itemTitle} onChange={(e) => setItemTitle(e.target.value)} />
             <input className="w-96 rounded border px-2 py-1" placeholder="Текст (приписка «независимый дистрибьютор» обязательна для auto/conditional)" value={itemBody} onChange={(e) => setItemBody(e.target.value)} />
             <label className="flex items-center gap-1 text-xs">
-              <input type="checkbox" checked={itemAttribution} onChange={(e) => { setItemAttribution(e.target.checked); if (e.target.checked) setItemBody((b) => b + " Материал подготовлен независимым дистрибьютором."); }} />
+              <input type="checkbox" checked={itemAttribution} onChange={(e) => { setItemAttribution(e.target.checked); if (e.target.checked) setItemBody((b) => b + " Материал подготовлен независимым дистрибьютором MWR Life."); }} />
               добавить приписку
             </label>
             <button className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
