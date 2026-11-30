@@ -103,7 +103,7 @@ export default function SchedulerPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Планировщик публикаций</h1>
+      <h1 className="text-xl font-semibold">Планировщик постов</h1>
       <p className="max-w-3xl text-sm text-muted-foreground">
         Окно доставки задаётся на канал: бот доставляет одобренные публикации
         только внутри окна (время UTC). Вне окна публикация остаётся в статусе

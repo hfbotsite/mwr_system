@@ -11,7 +11,7 @@ const ru = {
   nav_geo: "Geo-аналитика",
   nav_content: "Контент",
   nav_studio: "Студия контента",
-  nav_scheduler: "Планировщик публикаций",
+  nav_scheduler: "Планировщик постов",
   nav_translations: "AI-генерация",
   nav_reports: "Отчёты",
   nav_audience: "Аудитория",
