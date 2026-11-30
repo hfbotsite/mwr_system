@@ -161,7 +161,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         <Link
                           key={item.href}
                           href={item.href}
-                          className={`rounded px-6 py-1.5 text-sm transition-colors ${
+                          className={`rounded px-9 py-1.5 text-sm transition-colors ${
                             active
                               ? "bg-sidebar-primary font-medium text-white"
                               : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-white"
