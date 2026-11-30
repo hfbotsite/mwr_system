@@ -97,6 +97,10 @@ export default function StudioPage() {
   const [rowChannel, setRowChannel] = useState<Record<number, "ru" | "en" | "both">>({});
 
   const [aiBusy, setAiBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<{
+    itemId: number;
+    title: string;
+  } | null>(null);
   // Auto-translate on approval: UI preference, persisted per browser.
   const autoTranslate = useSyncExternalStore(
     (cb) => {
@@ -773,7 +777,9 @@ export default function StudioPage() {
                         <button
                           className="text-[21px] leading-none text-red-600 hover:text-red-800"
                           title="Удалить материал со всеми сведениями (переводы, фото) — доступно, пока материал не опубликован ни в один канал"
-                          onClick={() => void act(item.id, "delete-item")}
+                          onClick={() =>
+                            setConfirmDelete({ itemId: item.id, title: item.title })
+                          }
                         >
                           ✕
                         </button>
@@ -822,6 +828,44 @@ export default function StudioPage() {
           }}
         />
       )}
+      {confirmDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setConfirmDelete(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-lg bg-card p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            data-testid="delete-confirm"
+          >
+            <div className="text-sm font-medium">
+              Вы уверены, что хотите удалить публикацию «{confirmDelete.title}»?
+            </div>
+            <div className="mt-1 text-xs text-muted-foreground">
+              Материал и все его сведения (переводы, фото) будут удалены.
+            </div>
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                className="rounded-full border px-3 py-1 text-sm hover:bg-accent"
+                onClick={() => setConfirmDelete(null)}
+              >
+                Нет
+              </button>
+              <button
+                className="rounded-full bg-destructive px-3 py-1 text-sm text-white hover:opacity-90"
+                onClick={() => {
+                  const id = confirmDelete.itemId;
+                  setConfirmDelete(null);
+                  void act(id, "delete-item");
+                }}
+              >
+                Да
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }
