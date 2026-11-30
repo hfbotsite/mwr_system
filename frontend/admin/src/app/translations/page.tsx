@@ -37,10 +37,13 @@ export default function TranslationsPage() {
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">AI-переводы</h1>
       <p className="max-w-3xl text-sm text-muted-foreground">
-        Черновики AI-перевода (draft) создаются в Студии контента кнопкой
-        «AI-перевод» — человек проверяет фактические условия (ТЗ §7.2-12)
-        и переводит в ready. Публикация берёт текст перевода только в
-        статусе ready.
+        Черновики AI-перевода создаются двумя путями: кнопкой «AI-перевод»
+        в Студии контента — и <b>автоматически при одобрении публикации</b>
+        (для материала создаётся черновик второго языка пары ru↔en, если
+        перевода ещё нет). Перед сохранением модель проходит проверку
+        фактических условий (ТЗ §7.2-12): числа, даты и цены переносятся
+        1:1 — черновик, потерявший значения, отклоняется. Публикация берёт
+        текст перевода только в статусе ready.
       </p>
       {error && <div className="text-destructive">{error}</div>}
       {rows && (
@@ -67,7 +70,7 @@ export default function TranslationsPage() {
                   </td>
                   <td className="p-3">{t.title}</td>
                   <td className="p-3 uppercase">{t.language}</td>
-                  <td className="p-3">{STATUS_RU[t.status] ?? t.status}</td>
+                  <td className="p-3" title="draft — на проверке человеком; ready — готов к публикации (публикация использует только ready)">{STATUS_RU[t.status] ?? t.status}</td>
                 </tr>
               ))}
             </tbody>

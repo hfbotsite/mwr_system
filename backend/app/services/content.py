@@ -691,3 +691,67 @@ async def ai_draft_translation(
     await session.commit()
     await session.refresh(translation)
     return translation
+
+
+async def auto_draft_second_language(
+    session: AsyncSession,
+    adapter: Any,
+    publication: ContentPublication,
+    item: ContentItem,
+    actor_id: int | None = None,
+) -> str:
+    """MVP-017 stage 3 (variant B, ТЗ multilingual adaptation): on approval
+    of a publication the SECOND language of the ru/en pair is auto-drafted.
+
+    Insert-if-missing: if any translation for the pair language already
+    exists (draft or ready) — nothing is generated (a human may be editing
+    it). Numeric facts must survive 1:1 (§7.2-12); failures raise (the
+    approve route journals them and never blocks the approval)."""
+    target = "en" if item.language == "ru" else "ru"
+    existing = (
+        await session.execute(
+            select(ContentTranslation).where(
+                ContentTranslation.content_item_id == item.id,
+                ContentTranslation.language == target,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return f"skipped: {target} translation already exists"
+    title_res = await adapter.translate(item.title, item.language, target)
+    body_res = await adapter.translate(item.body_text, item.language, target)
+    lost = _facts(f"{item.title} {item.body_text}") - _facts(
+        f"{title_res['translation']} {body_res['translation']}"
+    )
+    if lost:
+        raise ValueError(
+            "AI-перевод изменил фактические условия (ТЗ §7.2-12); "
+            f"потеряны значения: {sorted(lost)}"
+        )
+    translation = await upsert_translation(
+        session,
+        item.id,
+        target,
+        title_res["translation"],
+        body_res["translation"],
+        actor_id,
+    )
+    session.add(
+        AiResult(
+            task_type="translation",
+            user_id=actor_id,
+            input_text=f"{item.title} {item.body_text}"[:1000],
+            output_json=json.dumps(
+                {
+                    "trigger": "auto-on-approval",
+                    "language": target,
+                    "title": title_res["translation"][:120],
+                }
+            )[:500],
+            model=body_res["model"],
+            confidence=0.0,
+            duration_ms=title_res["duration_ms"] + body_res["duration_ms"],
+        )
+    )
+    await session.commit()
+    return f"created: {target} draft (translation id {translation.id})"

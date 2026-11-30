@@ -287,8 +287,17 @@ export default function StudioPage() {
               <option value="ru">ru</option>
               <option value="en">en</option>
             </select>
-            <span className="text-xs text-muted-foreground">
+            <span
+              className="text-xs text-muted-foreground"
+              title="Перевод не должен изменять фактические условия: числа, даты, цены переносятся 1:1 (проверяется автоматически)."
+            >
               Перевод не должен изменять фактические условия (ТЗ §7.2-12).
+            </span>
+            <span
+              className="text-xs text-muted-foreground"
+              title="При одобрении RU-публикации EN-черновик создаётся автоматически, если перевода ещё нет. Проверьте его здесь и переведите в ready."
+            >
+              ⓘ При одобрении публикации EN-черновик создаётся автоматически.
             </span>
           </div>
           <input className="w-full rounded border px-2 py-1 text-sm" placeholder="Заголовок перевода" value={title} onChange={(e) => setTitle(e.target.value)} />

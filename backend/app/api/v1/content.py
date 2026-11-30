@@ -5,6 +5,8 @@ All routes are staff-only (content:read / content:manage / content:publish
 bot outbox loop (process_pending_publications).
 """
 
+import json
+
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -12,8 +14,10 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
 from app.core.db import get_session
+from app.models.audience import AiResult
 from app.models.content import (
     CampaignExpense,
     ContentItem,
@@ -53,6 +57,7 @@ from app.schemas.content import (
 from app.services.llm import LLMConfigError, LLMDisabledError, LLMError, get_llm_adapter
 from app.services.content import (
     ai_draft_translation,
+    auto_draft_second_language,
     classify_content,
     default_rss_fetcher,
     ingest_source,
@@ -535,6 +540,33 @@ async def approve_publication(
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, "Pending publication not found"
         )
+    # MVP-017 stage 3 (variant B): auto-draft the second language of the
+    # pair on approval. Never blocks the approval: any failure is
+    # journalled into ai_results and surfaced on /ai-analytics.
+    if get_settings().llm_enabled:
+        item = await session.get(ContentItem, publication.content_item_id)
+        try:
+            outcome = await auto_draft_second_language(
+                session,
+                get_llm_adapter(),
+                publication,
+                item,
+                _actor_id(principal),
+            )
+        except Exception as exc:  # noqa: BLE001 — переводы не блокируют одобрение
+            await session.rollback()
+            outcome = f"error: {exc}"
+            session.add(
+                AiResult(
+                    task_type="translation",
+                    user_id=_actor_id(principal),
+                    input_text=(item.title if item else "")[:1000],
+                    output_json=json.dumps({"trigger": "auto-on-approval", "error": str(exc)[:300]})[:500],
+                    model="llm-error",
+                    confidence=0.0,
+                )
+            )
+            await session.commit()
     return PublicationOut.model_validate(publication)
 
 

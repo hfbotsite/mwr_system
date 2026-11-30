@@ -224,7 +224,7 @@ export default function ContentPage() {
                     <td className="py-2">
                       {p.status === "pending" && (
                         <div className="flex gap-1">
-                          <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {
+                          <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Одобрить публикацию. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет (несколько секунд)." onClick={() => void run(async () => {
                             await apiFetch(`/api/v1/content/publications/${p.id}/approve`, { method: "POST" });
                           })}>Одобрить</button>
                           <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" onClick={() => void run(async () => {

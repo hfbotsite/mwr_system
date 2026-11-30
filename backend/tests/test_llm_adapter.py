@@ -253,3 +253,70 @@ async def test_ai_draft_endpoint_disabled_and_draft(client, monkeypatch) -> None
         headers=bearer(partner["token"]),
     )
     assert denied.status_code == 403
+
+
+async def test_approve_auto_draft_second_language(client, monkeypatch) -> None:
+    """Stage 3 (variant B): approving a RU publication auto-creates the EN
+    draft; approving with LLM off leaves translations untouched."""
+    cm = await make_user(client, "cm-auto@example.com", role_codes=["content_manager"])
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Обзор направления",
+              "body_text": "Отели 4 звезды, цены от 100. Независимый дистрибьютор.",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_auto", "chat_id": "@auto"},
+        headers=bearer(cm["token"]),
+    )
+    pub = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel.json()["id"],
+              "mode": "manual_review"},
+        headers=bearer(cm["token"]),
+    )
+    pub_id = pub.json()["id"]
+
+    # LLM off: approval works, no EN draft appears.
+    monkeypatch.setattr(settings, "llm_enabled", False)
+    ok = await client.post(
+        f"/api/v1/content/publications/{pub_id}/approve",
+        headers=bearer(cm["token"]),
+    )
+    assert ok.status_code == 200
+    lst = await client.get("/api/v1/content/translations", headers=bearer(cm["token"]))
+    assert lst.json()["items"] == []
+
+    # Recreate the publication (first one approved) and approve with LLM on
+    # + mocked adapter -> EN draft appears.
+    monkeypatch.setattr(settings, "llm_enabled", True)
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v4")
+    import app.api.v1.content as content_api
+    monkeypatch.setattr(
+        content_api,
+        "get_llm_adapter",
+        lambda: _FakeEndpointAdapter(
+            title="Destination overview",
+            body="Hotels 4-star, prices from 100. Independent distributor.",
+        ),
+    )
+    pub2 = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel.json()["id"],
+              "mode": "manual_review"},
+        headers=bearer(cm["token"]),
+    )
+    ok2 = await client.post(
+        f"/api/v1/content/publications/{pub2.json()['id']}/approve",
+        headers=bearer(cm["token"]),
+    )
+    assert ok2.status_code == 200
+    lst2 = await client.get("/api/v1/content/translations", headers=bearer(cm["token"]))
+    rows = [t for t in lst2.json()["items"] if t["content_item_id"] == item_id]
+    assert len(rows) == 1 and rows[0]["language"] == "en"
+    assert rows[0]["status"] == "draft"
+    assert "100" in rows[0]["body_text"]
