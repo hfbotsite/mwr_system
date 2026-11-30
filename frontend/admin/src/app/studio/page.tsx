@@ -99,7 +99,7 @@ export default function StudioPage() {
       window.addEventListener("tgi_auto_translate", cb);
       return () => window.removeEventListener("tgi_auto_translate", cb);
     },
-    () => localStorage.getItem("tgi_auto_translate") !== "false",
+    () => localStorage.getItem("tgi_auto_translate") !== "off",
     () => true, // server snapshot: auto-translate on (matches SSR HTML)
   );
   function setAutoTranslatePref(value: boolean) {
@@ -113,6 +113,8 @@ export default function StudioPage() {
     pubId: number;
     pubStatus: string;
     trs: Translation[];
+    ruTitle: string | null;
+    ruBody: string | null;
   } | null>(null);
 
   // Telegram-post preview: item text + media blobs (Bearer-safe images).
@@ -121,8 +123,18 @@ export default function StudioPage() {
     fallbackTitle: string,
     pubId: number,
     pubStatus: string,
+    lang: "ru" | "en" = "ru",
   ) {
-    setPreview({ title: fallbackTitle, body: "Загрузка…", photos: [], pubId, pubStatus, trs: [] });
+    setPreview({
+      title: fallbackTitle,
+      body: "Загрузка…",
+      photos: [],
+      pubId,
+      pubStatus,
+      trs: [],
+      ruTitle: null,
+      ruBody: null,
+    });
     try {
       const item = await apiFetch<{ title: string; body_text: string }>(
         `/api/v1/content/items/${itemIdP}`,
@@ -143,7 +155,22 @@ export default function StudioPage() {
         });
         if (r.ok) photos.push(URL.createObjectURL(await r.blob()));
       }
-      setPreview({ title: item.title, body: item.body_text, photos, pubId, pubStatus, trs });
+      // When previewing the EN publication, the EN translation is the post.
+      const enTr = trs.find((t) => t.language === "en");
+      const main =
+        lang === "en" && enTr
+          ? { title: enTr.title, body: enTr.body_text }
+          : { title: item.title, body: item.body_text };
+      setPreview({
+        title: main.title,
+        body: main.body,
+        photos,
+        pubId,
+        pubStatus,
+        trs,
+        ruTitle: lang === "en" ? item.title : null,
+        ruBody: lang === "en" ? item.body_text : null,
+      });
     } catch (e) {
       setPreview({
         title: fallbackTitle,
@@ -152,6 +179,8 @@ export default function StudioPage() {
         pubId,
         pubStatus,
         trs: [],
+        ruTitle: null,
+        ruBody: null,
       });
     }
   }
@@ -180,10 +209,16 @@ export default function StudioPage() {
     }
   }, []);
 
+  // All translations (for the EN title column in section 3).
+  const [allTranslations, setAllTranslations] = useState<Translation[]>([]);
+
   const loadPublications = useCallback(async () => {
     try {
       const d = await apiFetch<{ items: Publication[] }>("/api/v1/content/publications");
       setPublications(d.items);
+      setAllTranslations(
+        (await apiFetch<{ items: Translation[] }>("/api/v1/content/translations")).items,
+      );
       setError(null);
     } catch {
       setPublications(null);
@@ -600,7 +635,8 @@ export default function StudioPage() {
               <tr className="border-b text-left text-muted-foreground">
                 <th className="py-2">ID</th>
                 <th className="py-2">Материал</th>
-                <th className="py-2">Заголовок</th>
+                <th className="py-2">Заголовок RU</th>
+                <th className="py-2" title="Появляется после создания AI-перевода; клик — предпросмотр публикации на английском">Заголовок EN</th>
                 <th className="py-2">Канал</th>
                 <th className="py-2">Режим</th>
                 <th className="py-2">Статус</th>
@@ -618,11 +654,39 @@ export default function StudioPage() {
                       title="Предпросмотр публикации: так пост будет выглядеть в Telegram"
                       onClick={() => {
                         const t = items.find((i) => i.id === p.content_item_id);
-                        void openPreview(p.content_item_id, t?.title ?? `#${p.content_item_id}`, p.id, p.status);
+                        void openPreview(p.content_item_id, t?.title ?? `#${p.content_item_id}`, p.id, p.status, "ru");
                       }}
                     >
                       {items.find((i) => i.id === p.content_item_id)?.title ?? "—"}
                     </button>
+                  </td>
+                  <td className="py-2">
+                    {(() => {
+                      const en = allTranslations.find(
+                        (t) =>
+                          t.content_item_id === p.content_item_id &&
+                          t.language === "en",
+                      );
+                      return en ? (
+                        <button
+                          className="font-medium text-primary underline-offset-2 hover:underline"
+                          title="Предпросмотр публикации на английском языке (текст EN-перевода)"
+                          onClick={() => {
+                            void openPreview(
+                              p.content_item_id,
+                              en.title,
+                              p.id,
+                              p.status,
+                              "en",
+                            );
+                          }}
+                        >
+                          {en.title}
+                        </button>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      );
+                    })()}
                   </td>
                   <td className="py-2 text-muted-foreground">
                     {channels.find((c) => c.id === p.channel_id)?.chat_id ?? "—"}
@@ -689,7 +753,14 @@ export default function StudioPage() {
             <div className="rounded-lg bg-primary/10 p-3">
               <div className="font-semibold">{preview.title}</div>
               <div className="mt-1 whitespace-pre-wrap text-sm">{renderBody(preview.body)}</div>
-              {preview.trs.map((t) => (
+              {preview.ruTitle && (
+                <div className="mt-2 border-t pt-2">
+                  <div className="text-xs text-muted-foreground">Исходный текст (RU)</div>
+                  <div className="font-semibold">{preview.ruTitle}</div>
+                  <div className="whitespace-pre-wrap text-sm">{renderBody(preview.ruBody ?? "")}</div>
+                </div>
+              )}
+              {!preview.ruTitle && preview.trs.map((t) => (
                 <div key={t.id} className="mt-2 border-t pt-2">
                   <div className="text-xs text-muted-foreground">
                     перевод ({t.language.toUpperCase()}) — {STATUS_RU[t.status] ?? t.status}
