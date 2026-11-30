@@ -742,13 +742,6 @@ export default function StudioPage() {
                           >
                             Опубликовать
                           </button>
-                          <button
-                            className="text-[21px] leading-none text-red-600 hover:text-red-800"
-                            title="Удалить материал со всеми сведениями (переводы, фото) — доступно, пока материал не опубликован ни в один канал"
-                            onClick={() => void act(item.id, "delete-item")}
-                          >
-                            ✕
-                          </button>
                         </div>
                       ) : (
                         <span className="text-xs text-muted-foreground">
@@ -763,6 +756,15 @@ export default function StudioPage() {
                       )}
                     </td>
                     <td className="p-3">
+                      {canPublish && pubs.length === 0 && (
+                        <button
+                          className="text-[21px] leading-none text-red-600 hover:text-red-800"
+                          title="Удалить материал со всеми сведениями (переводы, фото) — доступно, пока материал не опубликован ни в один канал"
+                          onClick={() => void act(item.id, "delete-item")}
+                        >
+                          ✕
+                        </button>
+                      )}
                       {canPublish &&
                         pubs
                           .filter(
