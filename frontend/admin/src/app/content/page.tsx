@@ -3,7 +3,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { useRouter } from "next/navigation";
+
+import PostPreviewModal from "@/components/PostPreviewModal";
 import { ApiError, apiFetch, usePermission } from "@/lib/api";
 
 interface Item {
@@ -35,7 +36,12 @@ const STATUS_RU: Record<string, string> = {
 };
 
 export default function ContentPage() {
-  const router = useRouter();
+  const [preview, setPreview] = useState<{
+    itemId: number;
+    lang: "ru" | "en";
+    pubId: number;
+    pubStatus: string;
+  } | null>(null);
   const [items, setItems] = useState<{ total: number; items: Item[] } | null>(null);
   const [translations, setTranslations] = useState<
     { id: number; content_item_id: number; language: string; title: string }[]
@@ -126,7 +132,7 @@ export default function ContentPage() {
                         className="font-medium text-primary underline-offset-2 hover:underline"
                         title="Предпросмотр поста (Студия контента)"
                         onClick={() => {
-                          router.push(`/studio?preview=${i.id}&lang=ru`);
+                          setPreview({ itemId: i.id, lang: "ru", pubId: 0, pubStatus: "no-publication" });
                         }}
                       >
                         {i.title}
@@ -138,7 +144,7 @@ export default function ContentPage() {
                           className="font-medium text-primary underline-offset-2 hover:underline"
                           title="Предпросмотр EN-перевода (Студия контента)"
                           onClick={() => {
-                            router.push(`/studio?preview=${i.id}&lang=en`);
+                            setPreview({ itemId: i.id, lang: "en", pubId: 0, pubStatus: "no-publication" });
                           }}
                         >
                           {enTr.title}
@@ -213,6 +219,17 @@ export default function ContentPage() {
           </table>
         )}
       </section>
+      {preview && (
+        <PostPreviewModal
+          itemId={preview.itemId}
+          lang={preview.lang}
+          pubId={preview.pubId}
+          pubStatus={preview.pubStatus}
+          fallbackTitle={`#${preview.itemId}`}
+          onClose={() => setPreview(null)}
+          onChanged={() => void load()}
+        />
+      )}
     </div>
   );
 }

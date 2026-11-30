@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import PostPreviewModal from "@/components/PostPreviewModal";
 import { apiFetch, hasPermission, usePermission } from "@/lib/api";
 
 interface Item {
@@ -110,95 +111,20 @@ export default function StudioPage() {
     window.dispatchEvent(new Event("tgi_auto_translate"));
   }
   const [preview, setPreview] = useState<{
-    title: string;
-    body: string;
-    photos: string[];
+    itemId: number;
+    lang: "ru" | "en";
     pubId: number;
     pubStatus: string;
-    trs: Translation[];
-    ruTitle: string | null;
-    ruBody: string | null;
   } | null>(null);
 
   // Telegram-post preview: item text + media blobs (Bearer-safe images).
-  async function openPreview(
-    itemIdP: number,
-    fallbackTitle: string,
+  function openPreview(
+    itemId: number,
+    lang: "ru" | "en",
     pubId: number,
     pubStatus: string,
-    lang: "ru" | "en" = "ru",
   ) {
-    setPreview({
-      title: fallbackTitle,
-      body: "Загрузка…",
-      photos: [],
-      pubId,
-      pubStatus,
-      trs: [],
-      ruTitle: null,
-      ruBody: null,
-    });
-    try {
-      const item = await apiFetch<{ title: string; body_text: string }>(
-        `/api/v1/content/items/${itemIdP}`,
-      );
-      const trs = await apiFetch<Translation[]>(
-        `/api/v1/content/items/${itemIdP}/translations`,
-      );
-      const assets = await apiFetch<{ id: number; content_item_id: number | null }[]>(
-        "/api/v1/media/assets",
-      );
-      const mine = assets.filter((a) => a.content_item_id === itemIdP);
-      const photos: string[] = [];
-      for (const a of mine) {
-        const r = await fetch(`/api/v1/content/media/${a.id}/file`, {
-          headers: {
-            Authorization: `Bearer ${localStorage.getItem("tgi_admin_token") ?? ""}`,
-          },
-        });
-        if (r.ok) photos.push(URL.createObjectURL(await r.blob()));
-      }
-      // When previewing the EN publication, the EN translation is the post.
-      const enTr = trs.find((t) => t.language === "en");
-      const main =
-        lang === "en" && enTr
-          ? { title: enTr.title, body: enTr.body_text }
-          : { title: item.title, body: item.body_text };
-      setPreview({
-        title: main.title,
-        body: main.body,
-        photos,
-        pubId,
-        pubStatus,
-        trs,
-        ruTitle: lang === "en" ? item.title : null,
-        ruBody: lang === "en" ? item.body_text : null,
-      });
-    } catch (e) {
-      setPreview({
-        title: fallbackTitle,
-        body: e instanceof Error ? e.message : "ошибка",
-        photos: [],
-        pubId,
-        pubStatus,
-        trs: [],
-        ruTitle: null,
-        ruBody: null,
-      });
-    }
-  }
-
-  // Autolink plain URLs so the preview matches Telegram rendering.
-  function renderBody(text: string) {
-    return text.split(/(https?:\/\/\S+)/g).map((part, i) =>
-      /^https?:\/\/\S+$/.test(part) ? (
-        <a key={i} href={part} target="_blank" rel="noreferrer" className="text-primary underline">
-          {part}
-        </a>
-      ) : (
-        part
-      ),
-    );
+    setPreview({ itemId, lang, pubId, pubStatus });
   }
   const [saving, setSaving] = useState(false);
 
@@ -240,18 +166,20 @@ export default function StudioPage() {
 
   // Deep link: /studio?preview=<itemId>&lang=ru|en opens the preview modal
   const [deepLink, setDeepLink] = useState<string | null>(null);
+  const deepLinkDone = useRef(false);
   useEffect(() => {
     setDeepLink(window.location.search);
   }, []);
   const previewParam = new URLSearchParams(deepLink ?? "").get("preview") ?? null;
   const previewLang = new URLSearchParams(deepLink ?? "").get("lang") === "en" ? "en" : "ru";
   useEffect(() => {
-    if (items.length === 0 || !previewParam) return;
+    if (deepLinkDone.current || items.length === 0 || !previewParam) return;
+    deepLinkDone.current = true;
     const id = Number(previewParam);
     const item = items.find((i) => i.id === id);
     if (!item) return;
-    void openPreview(id, item.title, 0, "no-publication", previewLang);
-  }, [items, previewParam, previewLang, openPreview]);
+    setPreview({ itemId: id, lang: previewLang, pubId: 0, pubStatus: "no-publication" });
+  }, [items, previewParam, previewLang]);
 
   const loadTranslations = useCallback(async (uid: number) => {
     setTranslations(await apiFetch<Translation[]>(`/api/v1/content/items/${uid}/translations`));
@@ -720,13 +648,7 @@ export default function StudioPage() {
                         title="Предпросмотр публикации: так пост будет выглядеть в Telegram"
                         onClick={() => {
                           const ru = ruPub ?? pubs[0];
-                          void openPreview(
-                            item.id,
-                            item.title,
-                            ru?.id ?? 0,
-                            ru?.status ?? "no-publication",
-                            "ru",
-                          );
+                          void openPreview(item.id, "ru", ru?.id ?? 0, ru?.status ?? "no-publication");
                         }}
                       >
                         {item.title}
@@ -743,13 +665,7 @@ export default function StudioPage() {
                                 channels.find((c) => c.id === p.channel_id)
                                   ?.language === "en",
                             );
-                            void openPreview(
-                              item.id,
-                              enTr.title,
-                              enPub?.id ?? 0,
-                              enPub?.status ?? "no-publication",
-                              "en",
-                            );
+                            void openPreview(item.id, "en", enPub?.id ?? 0, enPub?.status ?? "no-publication");
                           }}
                         >
                           {enTr.title}
@@ -841,70 +757,19 @@ export default function StudioPage() {
         )}
       </section>
 
-      {/* Telegram-style post preview */}
       {preview && (
-        <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => setPreview(null)}
-        >
-          <div
-            className="max-h-[85vh] w-full max-w-md overflow-auto rounded-lg bg-card p-3 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-            data-testid="post-preview"
-          >
-            <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
-              <span>Предпросмотр публикации (Telegram)</span>
-              <button className="rounded px-1 hover:bg-accent" onClick={() => setPreview(null)}>✕</button>
-            </div>
-            {preview.photos.length > 0 && (
-              <div className="mb-2 space-y-1">
-                {preview.photos.map((src, i) => (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img key={i} src={src} alt="фото поста" className="w-full rounded" />
-                ))}
-              </div>
-            )}
-            <div className="rounded-lg bg-primary/10 p-3">
-              <div className="font-semibold">{preview.title}</div>
-              <div className="mt-1 whitespace-pre-wrap text-sm">{renderBody(preview.body)}</div>
-            </div>
-            <div className="mt-2 text-xs text-muted-foreground">
-              Так пост будет отправлен в Telegram. Если фото не загрузилось —
-              оно отсутствует в хранилище (публикация уйдёт текстом или
-              failed).
-            </div>
-            {canPublish && (preview.pubStatus === "pending" || preview.pubStatus === "approved") && (
-              <div className="mt-2 flex gap-2">
-                {preview.pubStatus === "pending" && (
-                  <button
-                    className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
-                    title="Одобрить публикацию. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет."
-                    onClick={() => {
-                      const id = preview.pubId;
-                      setPreview(null);
-                      void act(id, "approve");
-                    }}
-                  >
-                    Одобрить
-                  </button>
-                )}
-                {preview.pubStatus === "approved" && (
-                  <button
-                    className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
-                    title="Отправить пост в Telegram немедленно (требуется BOT_TOKEN)."
-                    onClick={() => {
-                      const id = preview.pubId;
-                      setPreview(null);
-                      void act(id, "deliver");
-                    }}
-                  >
-                    Отправить сейчас
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+        <PostPreviewModal
+          itemId={preview.itemId}
+          lang={preview.lang}
+          pubId={preview.pubId}
+          pubStatus={preview.pubStatus}
+          fallbackTitle={`#${preview.itemId}`}
+          onClose={() => setPreview(null)}
+          onChanged={() => {
+            void load();
+            void loadPublications();
+          }}
+        />
       )}
     </div>
   );

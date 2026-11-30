@@ -1,0 +1,202 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+import { apiFetch, usePermission } from "@/lib/api";
+
+interface Props {
+  itemId: number;
+  lang: "ru" | "en";
+  pubId: number;
+  pubStatus: string;
+  fallbackTitle: string;
+  onClose: () => void;
+  /** Called after approve/deliver so parent lists can refresh. */
+  onChanged?: () => void;
+}
+
+interface ItemDetail {
+  title: string;
+  body_text: string;
+}
+interface Tr {
+  id: number;
+  language: string;
+  title: string;
+  body_text: string;
+  status: string;
+}
+interface Asset {
+  id: number;
+  content_item_id: number | null;
+}
+
+function autolink(text: string) {
+  return text.split(/(https?:\/\/\S+)/g).map((part, i) =>
+    /^https?:\/\/\S+$/.test(part) ? (
+      <a key={i} href={part} target="_blank" rel="noreferrer" className="text-primary underline">
+        {part}
+      </a>
+    ) : (
+      part
+    ),
+  );
+}
+
+export default function PostPreviewModal({
+  itemId,
+  lang,
+  pubId,
+  pubStatus,
+  fallbackTitle,
+  onClose,
+  onChanged,
+}: Props) {
+  const [main, setMain] = useState<{ title: string; body: string }>({
+    title: fallbackTitle,
+    body: "Загрузка…",
+  });
+  const [photos, setPhotos] = useState<string[]>([]);
+  const [status, setStatus] = useState(pubStatus);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canPublish = usePermission("content:publish");
+
+  useEffect(() => {
+    let cancelled = false;
+    const urls: string[] = [];
+
+    async function load() {
+      try {
+        const item = await apiFetch<ItemDetail>(`/api/v1/content/items/${itemId}`);
+        const trs = await apiFetch<Tr[]>(`/api/v1/content/items/${itemId}/translations`);
+        const assets = await apiFetch<Asset[]>("/api/v1/media/assets");
+        const mine = assets.filter((a) => a.content_item_id === itemId);
+        for (const a of mine) {
+          const r = await fetch(`/api/v1/content/media/${a.id}/file`);
+          if (r.ok) urls.push(URL.createObjectURL(await r.blob()));
+        }
+        if (cancelled) {
+          urls.forEach((u) => URL.revokeObjectURL(u));
+          return;
+        }
+        const enTr = trs.find((t) => t.language === "en");
+        const useEn = lang === "en" && enTr;
+        setMain(
+          useEn
+            ? { title: enTr.title, body: enTr.body_text }
+            : { title: item.title, body: item.body_text },
+        );
+        setPhotos(urls);
+        setError(null);
+      } catch (e) {
+        if (!cancelled) {
+          setMain({ title: fallbackTitle, body: e instanceof Error ? e.message : "ошибка" });
+          setError(e instanceof Error ? e.message : "ошибка");
+        }
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+      urls.forEach((u) => URL.revokeObjectURL(u));
+    };
+     
+  }, [itemId, lang, fallbackTitle]);
+
+  async function doAction(action: "approve" | "deliver" | "reject" | "retry") {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/v1/content/publications/${pubId}/${action}`, {
+        method: "POST",
+      });
+      if (action === "approve") setStatus("approved");
+      if (action === "deliver") setStatus("published");
+      if (action === "reject") setStatus("rejected");
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[85vh] w-full max-w-md overflow-auto rounded-lg bg-card p-3 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+        data-testid="post-preview"
+      >
+        <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
+          <span>Предпросмотр публикации (Telegram)</span>
+          <button className="rounded px-1 hover:bg-accent" onClick={onClose}>✕</button>
+        </div>
+        {photos.length > 0 && (
+          <div className="mb-2 space-y-1">
+            {photos.map((src, i) => (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img key={i} src={src} alt="фото поста" className="w-full rounded" />
+            ))}
+          </div>
+        )}
+        <div className="rounded-lg bg-primary/10 p-3">
+          <div className="font-semibold">{main.title}</div>
+          <div className="mt-1 whitespace-pre-wrap text-sm">{autolink(main.body)}</div>
+        </div>
+        {error && <div className="mt-2 text-xs text-destructive">{error}</div>}
+        <div className="mt-2 text-xs text-muted-foreground">
+          Так пост будет отправлен в Telegram. Если фото не загрузилось — оно
+          отсутствует в хранилище (публикация уйдёт текстом или failed).
+        </div>
+        {canPublish && pubId > 0 && (
+          <div className="mt-2 flex gap-2">
+            {status === "pending" && (
+              <>
+                <button
+                  className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                  disabled={busy}
+                  title="Одобрить публикацию. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет."
+                  onClick={() => void doAction("approve")}
+                >
+                  Одобрить
+                </button>
+                <button
+                  className="rounded-full bg-destructive px-3 py-1 text-sm text-white hover:opacity-90 disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => void doAction("reject")}
+                >
+                  Отклонить
+                </button>
+              </>
+            )}
+            {status === "approved" && (
+              <button
+                className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                disabled={busy}
+                title="Отправить пост в Telegram немедленно (требуется BOT_TOKEN)."
+                onClick={() => void doAction("deliver")}
+              >
+                Отправить сейчас
+              </button>
+            )}
+            {status === "failed" && (
+              <button
+                className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                disabled={busy}
+                title="Повторная доставка"
+                onClick={() => void doAction("retry")}
+              >
+                Повторить
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
