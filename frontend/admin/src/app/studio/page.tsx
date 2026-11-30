@@ -395,6 +395,19 @@ export default function StudioPage() {
     id: number,
     action: "approve" | "reject" | "retry" | "deliver" | "delete" | "delete-item",
   ) {
+    if (action === "delete-item") {
+      try {
+        await apiFetch(`/api/v1/content/items/${id}`, { method: "DELETE" });
+        setMessage(`Материал #${id} удалён`);
+        setError(null);
+        await load();
+        await loadPublications();
+      } catch (e) {
+        setMessage(null);
+        setError(e instanceof Error ? e.message : "ошибка");
+      }
+      return;
+    }
     try {
       await apiFetch(
         action === "delete"
