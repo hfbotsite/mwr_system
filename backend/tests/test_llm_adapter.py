@@ -377,3 +377,40 @@ async def test_deliver_now_endpoint(client, monkeypatch) -> None:
     assert res.status_code == 200
     assert res.json() == {"outcome": {"delivered": 1, "failed": 0}, "status": "published"}
     assert called["id"] == pub_id
+
+
+async def test_approve_auto_translate_opt_out(client, monkeypatch) -> None:
+    """auto_translate=false on approval skips the EN draft (UI toggle)."""
+    cm = await make_user(client, "cm-noat@example.com", role_codes=["content_manager"])
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Обзор направления", "body_text": "Текст независимого дистрибьютора MWR Life.",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_noat", "chat_id": "@noat"},
+        headers=bearer(cm["token"]),
+    )
+    pub = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel.json()["id"],
+              "mode": "manual_review"},
+        headers=bearer(cm["token"]),
+    )
+    monkeypatch.setattr(settings, "llm_enabled", True)
+    import app.api.v1.content as content_api
+    monkeypatch.setattr(
+        content_api,
+        "get_llm_adapter",
+        lambda: _FakeEndpointAdapter(title="Overview", body="Text independent distributor MWR Life."),
+    )
+    ok = await client.post(
+        f"/api/v1/content/publications/{pub.json()['id']}/approve?auto_translate=false",
+        headers=bearer(cm["token"]),
+    )
+    assert ok.status_code == 200
+    lst = await client.get("/api/v1/content/translations", headers=bearer(cm["token"]))
+    assert lst.json()["items"] == []

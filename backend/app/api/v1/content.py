@@ -672,6 +672,7 @@ async def list_publications(
              dependencies=[Depends(require_permission("content:publish"))])
 async def approve_publication(
     publication_id: int,
+    auto_translate: bool = True,
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_session),
 ) -> PublicationOut:
@@ -685,7 +686,7 @@ async def approve_publication(
     # MVP-017 stage 3 (variant B): auto-draft the second language of the
     # pair on approval. Never blocks the approval: any failure is
     # journalled into ai_results and surfaced on /ai-analytics.
-    if get_settings().llm_enabled:
+    if get_settings().llm_enabled and auto_translate:
         item = await session.get(ContentItem, publication.content_item_id)
         try:
             outcome = await auto_draft_second_language(

@@ -1,7 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect -- data-fetch-on-mount (auth-gated admin page) */
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { apiFetch, hasPermission, usePermission } from "@/lib/api";
 
@@ -93,12 +93,26 @@ export default function StudioPage() {
   const [publications, setPublications] = useState<Publication[] | null>(null);
 
   const [aiBusy, setAiBusy] = useState(false);
+  // Auto-translate on approval: UI preference, persisted per browser.
+  const autoTranslate = useSyncExternalStore(
+    (cb) => {
+      window.addEventListener("tgi_auto_translate", cb);
+      return () => window.removeEventListener("tgi_auto_translate", cb);
+    },
+    () => localStorage.getItem("tgi_auto_translate") !== "false",
+    () => true, // server snapshot: auto-translate on (matches SSR HTML)
+  );
+  function setAutoTranslatePref(value: boolean) {
+    localStorage.setItem("tgi_auto_translate", value ? "on" : "off");
+    window.dispatchEvent(new Event("tgi_auto_translate"));
+  }
   const [preview, setPreview] = useState<{
     title: string;
     body: string;
     photos: string[];
     pubId: number;
     pubStatus: string;
+    trs: Translation[];
   } | null>(null);
 
   // Telegram-post preview: item text + media blobs (Bearer-safe images).
@@ -108,10 +122,13 @@ export default function StudioPage() {
     pubId: number,
     pubStatus: string,
   ) {
-    setPreview({ title: fallbackTitle, body: "Загрузка…", photos: [], pubId, pubStatus });
+    setPreview({ title: fallbackTitle, body: "Загрузка…", photos: [], pubId, pubStatus, trs: [] });
     try {
       const item = await apiFetch<{ title: string; body_text: string }>(
         `/api/v1/content/items/${itemIdP}`,
+      );
+      const trs = await apiFetch<Translation[]>(
+        `/api/v1/content/items/${itemIdP}/translations`,
       );
       const assets = await apiFetch<{ id: number; content_item_id: number | null }[]>(
         "/api/v1/media/assets",
@@ -126,7 +143,7 @@ export default function StudioPage() {
         });
         if (r.ok) photos.push(URL.createObjectURL(await r.blob()));
       }
-      setPreview({ title: item.title, body: item.body_text, photos, pubId, pubStatus });
+      setPreview({ title: item.title, body: item.body_text, photos, pubId, pubStatus, trs });
     } catch (e) {
       setPreview({
         title: fallbackTitle,
@@ -134,6 +151,7 @@ export default function StudioPage() {
         photos: [],
         pubId,
         pubStatus,
+        trs: [],
       });
     }
   }
@@ -355,7 +373,12 @@ export default function StudioPage() {
 
   async function act(id: number, action: "approve" | "reject" | "retry" | "deliver") {
     try {
-      await apiFetch(`/api/v1/content/publications/${id}/${action}`, { method: "POST" });
+      await apiFetch(
+        `/api/v1/content/publications/${id}/${action}${
+          action === "approve" ? `?auto_translate=${autoTranslate}` : ""
+        }`,
+        { method: "POST" },
+      );
       setMessage("Действие выполнено");
       setError(null);
       const d = await apiFetch<{ items: Publication[] }>("/api/v1/content/publications");
@@ -552,7 +575,20 @@ export default function StudioPage() {
 
       {/* Раздел 3 */}
       <section className="space-y-2 rounded-lg border bg-card p-4 shadow-sm">
-        <h2 className="font-semibold">3. Одобрение публикаций</h2>
+        <h2 className="font-semibold">
+          3. Одобрение публикаций
+          <label
+            className="ml-4 inline-flex items-center gap-2 text-sm font-normal"
+            title="Вкл: при одобрении RU-публикации автоматически создаётся EN-черновик AI-перевода (если его ещё нет). Выкл: публикация уходит только на русском."
+          >
+            <input
+              type="checkbox"
+              checked={autoTranslate}
+              onChange={(e) => setAutoTranslatePref(e.target.checked)}
+            />
+            Авто-перевод EN при одобрении
+          </label>
+        </h2>
         <p className="text-xs text-muted-foreground" title="Одобрение отправляет публикацию боту для доставки в канал. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет (несколько секунд).">
           Одобрение отправляет публикацию боту для доставки в канал. Для
           материала автоматически создаётся EN-черновик AI-перевода, если его
@@ -653,6 +689,15 @@ export default function StudioPage() {
             <div className="rounded-lg bg-primary/10 p-3">
               <div className="font-semibold">{preview.title}</div>
               <div className="mt-1 whitespace-pre-wrap text-sm">{renderBody(preview.body)}</div>
+              {preview.trs.map((t) => (
+                <div key={t.id} className="mt-2 border-t pt-2">
+                  <div className="text-xs text-muted-foreground">
+                    перевод ({t.language.toUpperCase()}) — {STATUS_RU[t.status] ?? t.status}
+                  </div>
+                  <div className="font-semibold">{t.title}</div>
+                  <div className="whitespace-pre-wrap text-sm">{renderBody(t.body_text)}</div>
+                </div>
+              ))}
             </div>
             <div className="mt-2 text-xs text-muted-foreground">
               Так пост будет отправлен в Telegram. Если фото не загрузилось —
