@@ -24,6 +24,7 @@ interface Channel {
   code: string;
   kind: string;
   chat_id: string;
+  language: string | null;
   is_active: boolean;
 }
 interface Source {
@@ -91,6 +92,7 @@ export default function StudioPage() {
 
   // Раздел 3: одобрение публикаций
   const [publications, setPublications] = useState<Publication[] | null>(null);
+  const [rowChannel, setRowChannel] = useState<Record<number, "ru" | "en" | "both">>({});
 
   const [aiBusy, setAiBusy] = useState(false);
   // Auto-translate on approval: UI preference, persisted per browser.
@@ -406,6 +408,45 @@ export default function StudioPage() {
     }
   }
 
+  async function publishItem(
+    itemId: number,
+    choice: "ru" | "en" | "both",
+    enTranslationId: number | null,
+  ) {
+    const langs = choice === "both" ? ["ru", "en"] : [choice];
+    try {
+      for (const lang of langs) {
+        if (lang === "en" && enTranslationId === null) {
+          setError(
+            "Для EN-канала нужен EN-перевод материала — создайте AI-перевод в разделе 2",
+          );
+          return;
+        }
+        const ch = channels.find((x) => x.language === lang);
+        if (!ch) {
+          setError(
+            `Активный ${lang.toUpperCase()}-канал не найден — добавьте его в разделе 1`,
+          );
+          return;
+        }
+        await apiFetch("/api/v1/content/publications", {
+          method: "POST",
+          body: JSON.stringify({
+            content_item_id: itemId,
+            channel_id: ch.id,
+            mode: "manual_review",
+            translation_id: lang === "en" ? enTranslationId : null,
+          }),
+        });
+      }
+      setMessage("Публикации созданы — одобрите их в таблице выше");
+      setError(null);
+      await loadPublications();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
   async function act(id: number, action: "approve" | "reject" | "retry" | "deliver") {
     try {
       await apiFetch(
@@ -629,99 +670,150 @@ export default function StudioPage() {
           материала автоматически создаётся EN-черновик AI-перевода, если его
           ещё нет (несколько секунд).
         </p>
-        {publications && (
+        {items && items.length > 0 && (
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b text-left text-muted-foreground">
-                <th className="py-2">ID</th>
-                <th className="py-2">Материал</th>
-                <th className="py-2">Заголовок RU</th>
-                <th className="py-2" title="Появляется после создания AI-перевода; клик — предпросмотр публикации на английском">Заголовок EN</th>
-                <th className="py-2">Канал</th>
-                <th className="py-2">Режим</th>
-                <th className="py-2">Статус</th>
-                <th className="py-2">Действия</th>
+                <th className="p-3">Материал</th>
+                <th className="p-3">Заголовок RU</th>
+                <th className="p-3">Заголовок EN</th>
+                <th className="p-3">Публикации (RU / EN)</th>
+                <th className="p-3" title="Выберите, куда публикуем: русский канал, английский или оба. Для EN-канала требуется EN-перевод материала.">Канал</th>
               </tr>
             </thead>
             <tbody>
-              {publications.map((p) => (
-                <tr key={p.id} className="border-b">
-                  <td className="py-2">{p.id}</td>
-                  <td className="py-2">#{p.content_item_id}</td>
-                  <td className="py-2">
-                    <button
-                      className="font-medium text-primary underline-offset-2 hover:underline"
-                      title="Предпросмотр публикации: так пост будет выглядеть в Telegram"
-                      onClick={() => {
-                        const t = items.find((i) => i.id === p.content_item_id);
-                        void openPreview(p.content_item_id, t?.title ?? `#${p.content_item_id}`, p.id, p.status, "ru");
-                      }}
-                    >
-                      {items.find((i) => i.id === p.content_item_id)?.title ?? "—"}
-                    </button>
-                  </td>
-                  <td className="py-2">
-                    {(() => {
-                      const en = allTranslations.find(
-                        (t) =>
-                          t.content_item_id === p.content_item_id &&
-                          t.language === "en",
-                      );
-                      return en ? (
+              {items.map((item) => {
+                const pubs = (publications ?? []).filter(
+                  (p) => p.content_item_id === item.id,
+                );
+                const enTr = allTranslations.find(
+                  (t) =>
+                    t.content_item_id === item.id && t.language === "en",
+                );
+                const choice = rowChannel[item.id] ?? "ru";
+                const ruPub = pubs.find(
+                  (p) =>
+                    channels.find((c) => c.id === p.channel_id)?.language === "ru",
+                );
+                return (
+                  <tr key={item.id} className="border-b">
+                    <td className="p-3 font-medium">#{item.id}</td>
+                    <td className="p-3">
+                      <button
+                        className="font-medium text-primary underline-offset-2 hover:underline"
+                        title="Предпросмотр публикации: так пост будет выглядеть в Telegram"
+                        onClick={() => {
+                          const ru = ruPub ?? pubs[0];
+                          void openPreview(
+                            item.id,
+                            item.title,
+                            ru?.id ?? 0,
+                            ru?.status ?? "no-publication",
+                            "ru",
+                          );
+                        }}
+                      >
+                        {item.title}
+                      </button>
+                    </td>
+                    <td className="p-3">
+                      {enTr ? (
                         <button
                           className="font-medium text-primary underline-offset-2 hover:underline"
                           title="Предпросмотр публикации на английском языке (текст EN-перевода)"
                           onClick={() => {
+                            const enPub = pubs.find(
+                              (p) =>
+                                channels.find((c) => c.id === p.channel_id)
+                                  ?.language === "en",
+                            );
                             void openPreview(
-                              p.content_item_id,
-                              en.title,
-                              p.id,
-                              p.status,
+                              item.id,
+                              enTr.title,
+                              enPub?.id ?? 0,
+                              enPub?.status ?? "no-publication",
                               "en",
                             );
                           }}
                         >
-                          {en.title}
+                          {enTr.title}
                         </button>
                       ) : (
                         <span className="text-muted-foreground">—</span>
-                      );
-                    })()}
-                  </td>
-                  <td className="py-2 text-muted-foreground">
-                    {channels.find((c) => c.id === p.channel_id)?.chat_id ?? "—"}
-                  </td>
-                  <td className="py-2">{p.mode}</td>
-                  <td className="py-2">
-                    {STATUS_RU[p.status] ?? p.status}
-                    {p.blocked_reason && (
-                      <div className="text-xs text-destructive">{p.blocked_reason}</div>
-                    )}
-                  </td>
-                  <td className="py-2">
-                    {canPublish && p.status === "pending" && (
-                      <div className="flex gap-1">
-                        <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Одобрить публикацию. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет (несколько секунд)." onClick={() => void act(p.id, "approve")}>
-                          Одобрить
-                        </button>
-                        <button className="rounded-full bg-destructive px-2 py-0.5 text-xs text-white hover:opacity-90" onClick={() => void act(p.id, "reject")}>
-                          Отклонить
-                        </button>
-                      </div>
-                    )}
-                    {canPublish && p.status === "approved" && (
-                      <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Отправить пост в Telegram немедленно, не дожидаясь bot-поллера (требуется BOT_TOKEN; при ошибке статус станет failed и появится кнопка Повторить)" onClick={() => void act(p.id, "deliver")}>
-                        Отправить сейчас
-                      </button>
-                    )}
-                    {canPublish && p.status === "failed" && (
-                      <button className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90" title="Повторная доставка после ошибки: failed → approved" onClick={() => void act(p.id, "retry")}>
-                        Повторить
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                      )}
+                    </td>
+                    <td className="p-3">
+                      {pubs.length === 0 && (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                      {pubs.map((p) => {
+                        const ch = channels.find((x) => x.id === p.channel_id);
+                        return (
+                          <div key={p.id} className="flex items-center gap-2">
+                            <span className="text-xs font-medium text-muted-foreground">
+                              {(ch?.language ?? "?").toUpperCase()}:
+                            </span>
+                            <span>{STATUS_RU[p.status] ?? p.status}</span>
+                            {canPublish && p.status === "pending" && (
+                              <button
+                                className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
+                                title="Одобрить публикацию"
+                                onClick={() => void act(p.id, "approve")}
+                              >
+                                Одобрить
+                              </button>
+                            )}
+                            {canPublish && p.status === "failed" && (
+                              <button
+                                className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
+                                title="Повторная доставка"
+                                onClick={() => void act(p.id, "retry")}
+                              >
+                                Повторить
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </td>
+                    <td className="p-3">
+                      {canPublish && pubs.length === 0 ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            className="rounded border px-2 py-1 text-sm"
+                            value={choice}
+                            onChange={(e) =>
+                              setRowChannel((d) => ({
+                                ...d,
+                                [item.id]: e.target.value as "ru" | "en" | "both",
+                              }))
+                            }
+                          >
+                            <option value="ru">RU канал</option>
+                            <option value="en">
+                              EN канал{enTr ? "" : " (нужен перевод)"}
+                            </option>
+                            <option value="both">Оба канала</option>
+                          </select>
+                          <button
+                            className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90"
+                            title="Создаёт публикации для выбранных каналов (manual review). Для EN-канала используется EN-перевод материала."
+                            onClick={() =>
+                              void publishItem(item.id, choice, enTr?.id ?? null)
+                            }
+                          >
+                            Опубликовать
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          публикации созданы — статусы выше
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
