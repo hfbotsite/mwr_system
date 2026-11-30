@@ -238,6 +238,60 @@ async def create_item(
     return ItemOut.model_validate(item)
 
 
+@router.delete("/content/items/{item_id}",
+               dependencies=[Depends(require_permission("content:manage"))])
+async def delete_content_item(
+    item_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Delete a material that was never published (owner request): removes
+    the item with its translations and media (DB rows + stored files).
+    Only allowed while the material has no publications."""
+    item = (
+        await session.execute(select(ContentItem).where(ContentItem.id == item_id))
+    ).scalar_one_or_none()
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+    pubs = (
+        await session.execute(
+            select(ContentPublication).where(
+                ContentPublication.content_item_id == item_id
+            )
+        )
+    ).scalars().all()
+    if pubs:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "По материалу есть публикации — удаление недоступно",
+        )
+    import os
+
+    from app.services.media_storage import resolve_media_path
+
+    translations = (
+        await session.execute(
+            select(ContentTranslation).where(
+                ContentTranslation.content_item_id == item_id
+            )
+        )
+    ).scalars().all()
+    for t in translations:
+        await session.delete(t)
+    assets = (
+        await session.execute(
+            select(MediaAsset).where(MediaAsset.content_item_id == item_id)
+        )
+    ).scalars().all()
+    for a in assets:
+        try:
+            os.remove(resolve_media_path(a.file_key))
+        except (OSError, ValueError):
+            pass  # файл уже отсутствует / некорректный ключ — строку всё равно удаляем
+    await session.delete(item)
+    await session.commit()
+    return {"deleted": item_id}
+
+
 @router.delete("/content/publications/{publication_id}",
                dependencies=[Depends(require_permission("content:publish"))])
 async def delete_publication(
@@ -255,10 +309,11 @@ async def delete_publication(
     ).scalar_one_or_none()
     if publication is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Publication not found")
-    if publication.status == "published":
+    if publication.status in ("published", "approved"):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "Опубликованную в Telegram публикацию удалить нельзя (аудит)",
+            "Опубликованные и одобренные (ждут доставки) публикации удалить "
+            "нельзя — удаление доступно только для ещё не ушедших в Telegram",
         )
     await session.delete(publication)
     await session.commit()

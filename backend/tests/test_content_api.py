@@ -580,7 +580,7 @@ async def test_publication_delete(client: httpx.AsyncClient, session) -> None:
     forbidden = await client.delete(
         f"/api/v1/content/publications/{pub1_id}", headers=bearer(cm["token"])
     )
-    assert forbidden.status_code == 409
+    assert forbidden.status_code == 409  # published: audit stays
 
     ok = await client.delete(
         f"/api/v1/content/publications/{pub2_id}", headers=bearer(cm["token"])
@@ -590,3 +590,78 @@ async def test_publication_delete(client: httpx.AsyncClient, session) -> None:
         "/api/v1/content/publications", headers=bearer(cm["token"])
     )
     assert all(p["id"] != pub2_id for p in lst.json()["items"])
+
+
+async def test_content_item_delete(client: httpx.AsyncClient, session) -> None:
+    """Owner request: a material with no publications can be deleted with
+    all its info (translations + media). Materials with publications are
+    protected (409)."""
+    from sqlalchemy import select
+
+    from app.models.content import ContentTranslation
+
+    cm = await make_user(client, "cm-di@example.com", role_codes=["content_manager"])
+    partner = await make_user(client, "p-di@example.com", role_codes=["partner"])
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Обзор направления",
+              "body_text": "Текст независимого дистрибьютора MWR Life.",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    await client.post(
+        f"/api/v1/content/items/{item_id}/translations",
+        json={"language": "en", "title": "Overview",
+              "body_text": "Text independent distributor MWR Life."},
+        headers=bearer(cm["token"]),
+    )
+    up = await client.post(
+        f"/api/v1/content/items/{item_id}/media/upload",
+        files={"file": ("p.png", b"\x89PNG\r\n\x1a\nrest", "image/png")},
+        headers=bearer(cm["token"]),
+    )
+    assert up.status_code == 201
+
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_di", "chat_id": "@di"},
+        headers=bearer(cm["token"]),
+    )
+    pub = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel.json()["id"],
+              "mode": "manual_review"},
+        headers=bearer(cm["token"]),
+    )
+    pub_id = pub.json()["id"]
+
+    protected = await client.delete(
+        f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"])
+    )
+    assert protected.status_code == 409
+
+    await client.delete(
+        f"/api/v1/content/publications/{pub_id}", headers=bearer(cm["token"])
+    )
+    partner_denied = await client.delete(
+        f"/api/v1/content/items/{item_id}", headers=bearer(partner["token"])
+    )
+    assert partner_denied.status_code == 403
+
+    ok = await client.delete(
+        f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"])
+    )
+    assert ok.status_code == 200
+    gone = await client.get(
+        f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"])
+    )
+    assert gone.status_code == 404
+    tr_rows = (
+        await session.execute(
+            select(ContentTranslation).where(
+                ContentTranslation.content_item_id == item_id
+            )
+        )
+    ).scalars().all()
+    assert tr_rows == []

@@ -391,7 +391,10 @@ export default function StudioPage() {
     }
   }
 
-  async function act(id: number, action: "approve" | "reject" | "retry" | "deliver" | "delete") {
+  async function act(
+    id: number,
+    action: "approve" | "reject" | "retry" | "deliver" | "delete" | "delete-item",
+  ) {
     try {
       await apiFetch(
         action === "delete"
@@ -739,6 +742,13 @@ export default function StudioPage() {
                           >
                             Опубликовать
                           </button>
+                          <button
+                            className="text-[21px] leading-none text-red-600 hover:text-red-800"
+                            title="Удалить материал со всеми сведениями (переводы, фото) — доступно, пока материал не опубликован ни в один канал"
+                            onClick={() => void act(item.id, "delete-item")}
+                          >
+                            ✕
+                          </button>
                         </div>
                       ) : (
                         <span className="text-xs text-muted-foreground">
@@ -755,12 +765,16 @@ export default function StudioPage() {
                     <td className="p-3">
                       {canPublish &&
                         pubs
-                          .filter((p) => p.status !== "published")
+                          .filter(
+                            (p) =>
+                              p.status !== "published" &&
+                              p.status !== "approved",
+                          )
                           .map((p) => (
                             <button
                               key={p.id}
                               className="text-[21px] leading-none text-red-600 hover:text-red-800"
-                              title={`Удалить публикацию и все её сведения из БД (статус «${STATUS_RU[p.status] ?? p.status}»); опубликованные в Telegram публикации удалять нельзя`}
+                              title={`Удалить публикацию и все её сведения из БД (статус «${STATUS_RU[p.status] ?? p.status}»); удаление доступно только для ещё не ушедших в Telegram (не «одобрено» и не «опубликовано»)`}
                               onClick={() => void act(p.id, "delete")}
                             >
                               ✕
