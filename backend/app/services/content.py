@@ -450,6 +450,7 @@ def _publication_text(
 async def process_pending_publications(
     bot: Any,
     session_factory: Callable[[], AsyncSession],
+    publication_id: int | None = None,
 ) -> dict[str, int]:
     """Deliver approved publications to their Telegram channels (bot loop).
 
@@ -475,6 +476,11 @@ async def process_pending_publications(
                     ContentPublication.status == "approved",
                     PublishingChannel.is_active.is_(True),
                     PublishingChannel.kind == "telegram",
+                    *(
+                        [ContentPublication.id == publication_id]
+                        if publication_id is not None
+                        else []
+                    ),
                 )
                 .with_for_update(of=ContentPublication, skip_locked=True)
             )
@@ -758,3 +764,27 @@ async def auto_draft_second_language(
     )
     await session.commit()
     return f"created: {target} draft (translation id {translation.id})"
+
+
+async def deliver_publication_now(
+    publication_id: int,
+    session_factory: Callable[[], AsyncSession],
+    bot_token: str,
+) -> dict[str, int]:
+    """Immediate delivery of ONE approved publication (owner request):
+    builds an ad-hoc Telegram bot and runs the delivery loop scoped to a
+    single row. Requires BOT_TOKEN; raises RuntimeError without it."""
+    if not bot_token:
+        raise RuntimeError(
+            "BOT_TOKEN не настроен — немедленная доставка недоступна "
+            "(публикация останется в очереди approved для bot-поллера)"
+        )
+    from aiogram import Bot
+
+    bot = Bot(token=bot_token)
+    try:
+        return await process_pending_publications(
+            bot, session_factory, publication_id=publication_id
+        )
+    finally:
+        await bot.session.close()

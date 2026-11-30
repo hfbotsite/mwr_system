@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
-from app.core.db import get_session
+from app.core.db import get_session, get_session_factory, get_session_factory
 from app.models.audience import AiResult
 from app.models.content import (
     CampaignExpense,
@@ -62,6 +62,7 @@ from app.services.content import (
     auto_draft_second_language,
     classify_content,
     default_rss_fetcher,
+    deliver_publication_now,
     ingest_source,
     request_publication,
     retry_failed_publication,
@@ -234,6 +235,38 @@ async def create_item(
         ) from exc
     await session.refresh(item)
     return ItemOut.model_validate(item)
+
+
+@router.post("/content/publications/{publication_id}/deliver",
+             dependencies=[Depends(require_permission("content:publish"))])
+async def deliver_publication_immediately(
+    publication_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Deliver ONE approved publication to Telegram right now (owner
+    request), bypassing the bot outbox poll. Requires BOT_TOKEN; the
+    publication must be in status approved (failed -> retry first)."""
+    publication = (
+        await session.execute(
+            select(ContentPublication).where(
+                ContentPublication.id == publication_id
+            )
+        )
+    ).scalar_one_or_none()
+    if publication is None or publication.status != "approved":
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Approved publication not found",
+        )
+    settings = get_settings()
+    try:
+        outcome = await deliver_publication_now(
+            publication_id, get_session_factory, settings.bot_token
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    await session.commit()
+    return {"outcome": outcome, "status": "published" if outcome["delivered"] else "failed"}
 
 
 @router.get("/content/media/{media_id}/file",

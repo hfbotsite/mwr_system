@@ -85,6 +85,15 @@ async def make_user(
     return {"id": user["id"], "email": user["email"], "token": token}
 
 
+@pytest.fixture(autouse=True)
+def llm_off(monkeypatch):
+    """Tests run offline: the .env may carry LLM_ENABLED=true — force the
+    manual mode unless a test explicitly enables it."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "llm_enabled", False)
+
+
 @pytest.fixture
 async def engine() -> AsyncIterator:
     """Fresh schema per test (drop + create) for full isolation."""

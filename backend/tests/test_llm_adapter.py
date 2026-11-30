@@ -320,3 +320,60 @@ async def test_approve_auto_draft_second_language(client, monkeypatch) -> None:
     assert len(rows) == 1 and rows[0]["language"] == "en"
     assert rows[0]["status"] == "draft"
     assert "100" in rows[0]["body_text"]
+
+
+async def test_deliver_now_endpoint(client, monkeypatch) -> None:
+    """POST /content/publications/{id}/deliver: immediate delivery of one
+    approved publication (owner request). 503 without BOT_TOKEN; success
+    path calls the scoped loop and reports the outcome."""
+    import app.api.v1.content as content_api
+
+    cm = await make_user(client, "cm-dl@example.com", role_codes=["content_manager"])
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Обзор направления",
+              "body_text": "Текст независимого дистрибьютора.",
+              "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "telegram_dln", "chat_id": "@dln"},
+        headers=bearer(cm["token"]),
+    )
+    pub = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel.json()["id"],
+              "mode": "manual_review"},
+        headers=bearer(cm["token"]),
+    )
+    pub_id = pub.json()["id"]
+    await client.post(
+        f"/api/v1/content/publications/{pub_id}/approve",
+        headers=bearer(cm["token"]),
+    )
+
+    monkeypatch.setattr(settings, "llm_enabled", False)  # no auto-draft here
+    monkeypatch.setattr(settings, "bot_token", "")
+    res = await client.post(
+        f"/api/v1/content/publications/{pub_id}/deliver",
+        headers=bearer(cm["token"]),
+    )
+    assert res.status_code == 503
+
+    called = {}
+
+    async def fake_loop(publication_id, session_factory, bot_token=None):
+        called["id"] = publication_id
+        return {"delivered": 1, "failed": 0}
+
+    monkeypatch.setattr(settings, "bot_token", "123456:TEST-TOKEN")
+    monkeypatch.setattr(content_api, "deliver_publication_now", fake_loop)
+    res = await client.post(
+        f"/api/v1/content/publications/{pub_id}/deliver",
+        headers=bearer(cm["token"]),
+    )
+    assert res.status_code == 200
+    assert res.json() == {"outcome": {"delivered": 1, "failed": 0}, "status": "published"}
+    assert called["id"] == pub_id
