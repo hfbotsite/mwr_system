@@ -155,13 +155,19 @@ async def delete_role(
     role_code: str,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Delete a custom (non-system) organizational group. System roles of
-    the RBAC matrix and roles assigned to users are protected."""
+    """Delete a custom (non-system) organizational group. Protected: the
+    owner role (system access), system roles of the RBAC matrix, and roles
+    assigned to users."""
     role = (
         await session.execute(select(Role).where(Role.code == role_code))
     ).scalar_one_or_none()
     if role is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Role not found")
+    if role.code == "owner":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Роль владельца удалить нельзя — она обеспечивает доступ к системе",
+        )
     assigned = (
         await session.execute(
             select(UserRole).where(UserRole.role_id == role.id).limit(1)

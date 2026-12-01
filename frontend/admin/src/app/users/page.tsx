@@ -536,7 +536,14 @@ export default function UsersPage() {
               <li key={r.code} className="flex items-center gap-2">
                 <span className="font-medium">{roleLabel(r.code, roles)}</span>
                 <span className="text-muted-foreground"> — {r.code}</span>
-                {r.is_system ? (
+                {r.code === "owner" ? (
+                  <span
+                    className="text-xs text-muted-foreground"
+                    title="Роль владельца — удалить нельзя (обеспечивает доступ к системе)"
+                  >
+                    🔒 обязательная
+                  </span>
+                ) : r.is_system ? (
                   <button
                     className="text-[18px] leading-none text-red-600 hover:text-red-800"
                     title="Удалить системную роль (владелец). Осторожно: seed-сверка может восстановить роль при следующей миграции; удаление доступно только если роль никому не назначена"
