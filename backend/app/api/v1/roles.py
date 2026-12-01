@@ -76,7 +76,7 @@ async def create_role(
         code=payload.code,
         name_en=payload.name_en,
         name_ru=payload.name_ru,
-        is_system=False,
+        is_system=payload.is_system,
         permissions=perms,
     )
     session.add(role)
@@ -108,11 +108,6 @@ async def patch_role(
     ).scalar_one_or_none()
     if role is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Role not found")
-    if role.is_system:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Системную роль изменить нельзя — она управляется кодом проекта",
-        )
     known = {
         c
         for (c,) in (
@@ -167,11 +162,6 @@ async def delete_role(
     ).scalar_one_or_none()
     if role is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Role not found")
-    if role.is_system:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Системную роль RBAC-матрицы удалить нельзя",
-        )
     assigned = (
         await session.execute(
             select(UserRole).where(UserRole.role_id == role.id).limit(1)

@@ -64,6 +64,10 @@ export default function UsersPage() {
 
   // «Добавить группу» form (owner only).
   const [showAddGroup, setShowAddGroup] = useState(false);
+  const [showSysEditor, setShowSysEditor] = useState(false);
+  const [sysCode, setSysCode] = useState("");
+  const [sysName, setSysName] = useState("");
+  const [sysPerms, setSysPerms] = useState<string[]>([]);
   const [groupCode, setGroupCode] = useState("");
   const [groupName, setGroupName] = useState("");
   const [groupPerms, setGroupPerms] = useState<string[]>([]);
@@ -94,6 +98,18 @@ export default function UsersPage() {
       setMessage(`Права группы «${code}» обновлены`);
       setError(null);
       setEditingRole(null);
+      await loadRoles();
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
+  async function deleteRole(code: string) {
+    try {
+      await apiFetch(`/api/v1/roles/${code}`, { method: "DELETE" });
+      setMessage(`Группа «${code}» удалена`);
+      setError(null);
       await loadRoles();
     } catch (e) {
       setMessage(null);
@@ -418,6 +434,95 @@ export default function UsersPage() {
       {canAssign && (
         <section className="rounded-lg border bg-card p-4 shadow-sm">
           <h2 className="mb-2 font-semibold">
+            Управление системными ролями
+            <span
+              className="ml-2 cursor-help text-xs font-normal text-muted-foreground"
+              title="Системные роли — часть RBAC-матрицы. Изменение прав влияет на доступ всех пользователей с этой ролью. Удаление доступно, только если роль никому не назначена. Осторожно: seed-сверка может восстановить удалённую системную роль при следующей миграции."
+            >
+              ⓘ
+            </span>
+          </h2>
+          {showSysEditor && (
+            <div className="mb-3 space-y-2 rounded border p-3">
+              <input
+                className="w-64 rounded border px-2 py-1 text-sm"
+                placeholder="Код системной роли (латиница)"
+                value={sysCode}
+                onChange={(e) => setSysCode(e.target.value)}
+              />
+              <input
+                className="w-64 rounded border px-2 py-1 text-sm"
+                placeholder="Название (напр. Старший партнёр)"
+                value={sysName}
+                onChange={(e) => setSysName(e.target.value)}
+              />
+              <div className="flex flex-wrap gap-3 text-sm">
+                {allPerms.map((pc) => (
+                  <label key={pc} className="flex items-center gap-1">
+                    <input
+                      type="checkbox"
+                      checked={sysPerms.includes(pc)}
+                      onChange={(e) =>
+                        setSysPerms((d) =>
+                          e.target.checked ? [...d, pc] : d.filter((x) => x !== pc),
+                        )
+                      }
+                    />
+                    {pc}
+                  </label>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                  disabled={sysCode.length < 2 || sysPerms.length === 0}
+                  onClick={() =>
+                    void (async () => {
+                      try {
+                        await apiFetch("/api/v1/roles", {
+                          method: "POST",
+                          body: JSON.stringify({
+                            code: sysCode,
+                            name_ru: sysName || sysCode,
+                            name_en: sysCode,
+                            permissions: sysPerms,
+                            is_system: true,
+                          }),
+                        });
+                        setMessage(`Системная роль «${sysCode}» добавлена`);
+                        setError(null);
+                        setSysCode("");
+                        setSysName("");
+                        setSysPerms([]);
+                        setShowSysEditor(false);
+                        await loadRoles();
+                      } catch (e) {
+                        setMessage(null);
+                        setError(e instanceof Error ? e.message : "ошибка");
+                      }
+                    })()
+                  }
+                >
+                  Создать
+                </button>
+                <button
+                  className="rounded-full border px-3 py-1 text-sm hover:bg-accent"
+                  onClick={() => setShowSysEditor(false)}
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          )}
+          {!showSysEditor && (
+            <button
+              className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
+              onClick={() => setShowSysEditor(true)}
+            >
+              Добавить системную роль
+            </button>
+          )}
+          <h2 className="mb-2 font-semibold pt-2">
             Группы (роли)
             <span
               className="ml-2 cursor-help text-xs text-muted-foreground"
@@ -432,12 +537,18 @@ export default function UsersPage() {
                 <span className="font-medium">{roleLabel(r.code, roles)}</span>
                 <span className="text-muted-foreground"> — {r.code}</span>
                 {r.is_system ? (
-                  <span
-                    className="text-xs text-muted-foreground"
-                    title="Системная роль RBAC-матрицы — удалить нельзя (защищает права доступа)"
+                  <button
+                    className="text-[18px] leading-none text-red-600 hover:text-red-800"
+                    title="Удалить системную роль (владелец). Осторожно: seed-сверка может восстановить роль при следующей миграции; удаление доступно только если роль никому не назначена"
+                    onClick={() =>
+                      setConfirm({
+                        title: `Удалить системную роль «${roleLabel(r.code, roles)}»?`,
+                        action: () => deleteRole(r.code),
+                      })
+                    }
                   >
-                    🔒 системная
-                  </span>
+                    ✕
+                  </button>
                 ) : (
                   <button
                     className="text-[18px] leading-none text-red-600 hover:text-red-800"

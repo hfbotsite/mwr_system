@@ -305,10 +305,11 @@ async def test_role_permissions_management(client: httpx.AsyncClient) -> None:
     perms_me = me.json()["permissions"]
     assert "content:read" in perms_me and "content:manage" not in perms_me
 
-    # System role patch is forbidden.
+    # System role PATCH is allowed now (owner manages system roles) —
+    # verify names update while permissions can be edited too.
     sys_patch = await client.patch(
         "/api/v1/roles/owner",
-        json={"name_ru": "X", "name_en": "X", "permissions": []},
+        json={"name_ru": "Владелец", "name_en": "Owner", "permissions": ["content:manage"]},
         headers=bearer(owner["token"]),
     )
-    assert sys_patch.status_code == 409
+    assert sys_patch.status_code == 200

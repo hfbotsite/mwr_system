@@ -118,6 +118,7 @@ class RoleCreate(BaseModel):
     name_ru: str = Field(min_length=1, max_length=80)
     name_en: str = Field(min_length=1, max_length=80)
     permissions: list[str] = Field(default_factory=list)
+    is_system: bool = False
 
 
 class RolePatch(BaseModel):
