@@ -240,7 +240,10 @@ async def list_users(
     )
     rows = await session.execute(
         select(User)
-        .options(selectinload(User.telegram_accounts))
+        .options(
+            selectinload(User.telegram_accounts),
+            selectinload(User.roles),
+        )
         .where(*filters)
         .order_by(User.id.desc())
         .limit(limit)
@@ -248,14 +251,23 @@ async def list_users(
     )
     items = []
     for u in rows.scalars().all():
-        item = UserListItem.model_validate(u)
-        item.telegram_username = next(
-            (
-                acc.username
-                for acc in u.telegram_accounts
-                if acc.username is not None
+        item = UserListItem(
+            id=u.id,
+            email=u.email,
+            telegram_username=next(
+                (
+                    acc.username
+                    for acc in u.telegram_accounts
+                    if acc.username is not None
+                ),
+                None,
             ),
-            None,
+            roles=[r.code for r in u.roles],
+            display_name=u.display_name,
+            locale=u.locale,
+            country_code=u.country_code,
+            status=u.status,
+            created_at=u.created_at,
         )
         items.append(item)
     return UserListOut(total=total or 0, items=items)

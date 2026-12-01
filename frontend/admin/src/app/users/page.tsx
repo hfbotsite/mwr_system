@@ -2,9 +2,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
-import { apiFetch, hasPermission, usePermission } from "@/lib/api";
+import { apiFetch, hasPermission as hasPermissionStatic, usePermission } from "@/lib/api";
 
 interface UserRow {
   id: number;
@@ -15,10 +15,30 @@ interface UserRow {
   country_code: string | null;
   status: string;
   created_at: string;
+  roles: string[];
 }
 
 interface Role {
   code: string;
+  name_ru: string | null;
+  name_en: string | null;
+}
+
+// System role display names (RBAC v7); custom groups use name_ru from the
+// roles reference.
+const ROLE_RU: Record<string, string> = {
+  owner: "Владелец",
+  team_manager: "Руководитель команды",
+  partner: "Партнёр",
+  sales_manager: "Менеджер по продажам",
+  content_manager: "Контент-менеджер",
+  analyst: "Аналитик",
+  viewer: "Наблюдатель",
+};
+
+function roleLabel(code: string, rolesRef: Role[]) {
+  const r = rolesRef.find((x) => x.code === code);
+  return r?.name_ru ?? ROLE_RU[code] ?? code;
 }
 
 export default function UsersPage() {
@@ -28,8 +48,32 @@ export default function UsersPage() {
   const [limit] = useState(50);
   const [offset, setOffset] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
 
-  async function load(offsetValue = offset, searchValue = search) {
+  // «Добавить группу» form (owner only).
+  const [showAddGroup, setShowAddGroup] = useState(false);
+  const [groupCode, setGroupCode] = useState("");
+  const [groupName, setGroupName] = useState("");
+
+  const canAssign = usePermission("roles:assign");
+
+  // Per-browser preference store (SSR-safe read).
+  const roleFilterStore = useSyncExternalStore(
+    (cb) => {
+      window.addEventListener("tgi_role_filter", cb);
+      return () => window.removeEventListener("tgi_role_filter", cb);
+    },
+    () => localStorage.getItem("tgi_role_filter") ?? "all",
+    () => "all",
+  );
+  const activeFilter = roleFilterStore;
+
+  function setRoleFilterPref(value: string) {
+    localStorage.setItem("tgi_role_filter", value);
+    window.dispatchEvent(new Event("tgi_role_filter"));
+  }
+
+  const load = useCallback(async (offsetValue = 0, searchValue = "") => {
     try {
       const params = new URLSearchParams({
         limit: String(limit),
@@ -42,24 +86,175 @@ export default function UsersPage() {
       setData(list);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "error");
+      setError(e instanceof Error ? e.message : "ошибка");
     }
-  }
+  }, [limit]);
+
+  const loadRoles = useCallback(async () => {
+    if (!hasPermissionStatic("roles:read")) return;
+    apiFetch<Role[]>("/api/v1/roles").then(setRoles).catch(() => setRoles([]));
+  }, []);
 
   useEffect(() => {
     void load(0, "");
-    if (hasPermission("roles:read")) {
-      apiFetch<Role[]>("/api/v1/roles").then(setRoles).catch(() => setRoles([]));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void loadRoles();
+  }, [load, loadRoles]);
 
-  const canAssign = usePermission("roles:assign");
+  async function assignRole(userId: number, roleCode: string) {
+    if (!roleCode) return;
+    try {
+      await apiFetch(`/api/v1/users/${userId}/roles`, {
+        method: "POST",
+        body: JSON.stringify({ role_code: roleCode }),
+      });
+      setMessage(`Роль «${roleLabel(roleCode, roles)}» назначена`);
+      setError(null);
+      await load(offset, search);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
+  async function revokeRole(userId: number, roleCode: string) {
+    try {
+      await apiFetch(`/api/v1/users/${userId}/roles/${roleCode}`, {
+        method: "DELETE",
+      });
+      setMessage(`Роль «${roleLabel(roleCode, roles)}» снята`);
+      setError(null);
+      await load(offset, search);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
+  async function addGroup() {
+    try {
+      await apiFetch("/api/v1/roles", {
+        method: "POST",
+        body: JSON.stringify({
+          code: groupCode,
+          name_ru: groupName,
+          name_en: groupName,
+        }),
+      });
+      setMessage(`Группа «${groupName}» добавлена`);
+      setError(null);
+      setGroupCode("");
+      setGroupName("");
+      setShowAddGroup(false);
+      await loadRoles();
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
+  // Group the loaded users by role. A user with several roles appears in
+  // each of them; users without roles go to «Без роли».
+  const groups: { label: string; code: string | null; users: UserRow[] }[] = [];
+  if (data) {
+    for (const r of roles) {
+      const users = data.items.filter((u) => (u.roles ?? []).includes(r.code));
+      if (users.length > 0 || activeFilter === r.code) {
+        groups.push({
+          label: roleLabel(r.code, roles),
+          code: r.code,
+          users,
+        });
+      }
+    }
+    const noRole = data.items.filter((u) => (u.roles ?? []).length === 0);
+    if (noRole.length > 0) {
+      groups.push({ label: "Без роли", code: null, users: noRole });
+    }
+  }
+  const visibleGroups =
+    activeFilter === "all"
+      ? groups
+      : groups.filter((g) => g.code === activeFilter || g.code === null);
+  const shownGroups =
+    activeFilter === "all" ? visibleGroups : visibleGroups.filter((g) => g.code === activeFilter || g.label === "Без роли");
+
+  function userTable(users: UserRow[]) {
+    return (
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b text-left text-muted-foreground">
+            <th className="py-2">ID</th>
+            <th className="py-2">Пользователь</th>
+            <th className="py-2">Статус</th>
+            <th className="py-2">Роли</th>
+            {canAssign && <th className="py-2">Назначить роль</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {users.map((u) => (
+            <tr key={u.id} className="border-b">
+              <td className="py-2">
+                <Link href={`/users/${u.id}`} className="underline">
+                  {u.id}
+                </Link>
+              </td>
+              <td className="py-2">
+                <div className="font-medium">
+                  {u.display_name ?? (u.telegram_username ? `@${u.telegram_username}` : (u.email ?? "—"))}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {u.telegram_username ? `@${u.telegram_username}` : (u.email ?? "")}
+                </div>
+              </td>
+              <td className="py-2">{u.status}</td>
+              <td className="py-2">
+                <div className="flex flex-wrap gap-1">
+                  {(u.roles ?? []).map((r) => (
+                    <span key={r} className="rounded bg-secondary px-2 py-0.5 text-xs">
+                      {roleLabel(r, roles)}
+                      {canAssign && (
+                        <button
+                          className="ml-1 text-destructive"
+                          title={`Снять роль «${roleLabel(r, roles)}»`}
+                          onClick={() => void revokeRole(u.id, r)}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </td>
+              {canAssign && (
+                <td className="py-2">
+                  <select
+                    className="rounded border px-2 py-1 text-xs"
+                    value=""
+                    title="Назначить роль"
+                    onChange={(e) => void assignRole(u.id, e.target.value)}
+                  >
+                    <option value="">— выберите —</option>
+                    {roles
+                      .filter((r) => !(u.roles ?? []).includes(r.code))
+                      .map((r) => (
+                        <option key={r.code} value={r.code}>
+                          {roleLabel(r.code, roles)}
+                        </option>
+                      ))}
+                  </select>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Пользователи и роли</h1>
-      <div className="flex gap-2">
+      <h1 className="text-xl font-semibold">Пользователи и группы</h1>
+      <div className="flex flex-wrap gap-2">
         <input
           className="w-72 rounded border px-3 py-1 text-sm"
           placeholder="Поиск (email / имя)"
@@ -77,36 +272,54 @@ export default function UsersPage() {
         </button>
       </div>
       {error && <div className="text-destructive">{error}</div>}
+      {message && <div className="text-sm text-green-600">{message}</div>}
       {data && (
         <>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-muted-foreground">
-                <th className="py-2">ID</th>
-                <th className="py-2">Email</th>
-                <th className="py-2">Имя</th>
-                <th className="py-2">Язык</th>
-                <th className="py-2">Страна</th>
-                <th className="py-2">Статус</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((u) => (
-                <tr key={u.id} className="border-b">
-                  <td className="py-2">
-                    <Link href={`/users/${u.id}`} className="underline">
-                      {u.id}
-                    </Link>
-                  </td>
-                  <td className="py-2">{u.telegram_username ? `@${u.telegram_username}` : (u.email ?? "—")}</td>
-                  <td className="py-2">{u.display_name ?? "—"}</td>
-                  <td className="py-2">{u.locale}</td>
-                  <td className="py-2">{u.country_code ?? "—"}</td>
-                  <td className="py-2">{u.status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {/* Фильтр по группам */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              className={`rounded-full px-3 py-1 text-sm ${
+                activeFilter === "all"
+                  ? "bg-primary text-primary-foreground"
+                  : "border hover:bg-accent"
+              }`}
+              onClick={() => setRoleFilterPref("all")}
+            >
+              Все ({data.total})
+            </button>
+            {roles.map((r) => {
+              const n = data.items.filter((u) => (u.roles ?? []).includes(r.code)).length;
+              return (
+                <button
+                  key={r.code}
+                  className={`rounded-full px-3 py-1 text-sm ${
+                    activeFilter === r.code
+                      ? "bg-primary text-primary-foreground"
+                      : "border hover:bg-accent"
+                  }`}
+                  onClick={() => setRoleFilterPref(r.code)}
+                >
+                  {roleLabel(r.code, roles)} ({n})
+                </button>
+              );
+            })}
+          </div>
+
+          {shownGroups.map((g) => (
+            <section
+              key={g.code ?? "none"}
+              className="rounded-lg border bg-card p-4 shadow-sm"
+            >
+              <h2 className="mb-2 font-semibold">
+                {g.label}{" "}
+                <span className="text-sm font-normal text-muted-foreground">
+                  ({g.users.length})
+                </span>
+              </h2>
+              {userTable(g.users)}
+            </section>
+          ))}
+
           <div className="flex items-center gap-3 text-sm">
             <span>Всего: {data.total}</span>
             <button
@@ -134,10 +347,69 @@ export default function UsersPage() {
           </div>
         </>
       )}
-      {canAssign && roles.length > 0 && (
-        <div className="text-xs text-muted-foreground">
-          Назначение ролей — в карточке пользователя ({roles.length} ролей в справочнике).
-        </div>
+
+      {canAssign && (
+        <section className="rounded-lg border bg-card p-4 shadow-sm">
+          <h2 className="mb-2 font-semibold">
+            Группы (роли)
+            <span
+              className="ml-2 cursor-help text-xs text-muted-foreground"
+              title="Группы — это роли пользователей. Системные группы (owner, partner…) имеют права по RBAC-матрице. Новые группы создаются без прав — для организации пользователей. Добавить права — через справочник ролей."
+            >
+              ⓘ
+            </span>
+          </h2>
+          <ul className="mb-3 text-sm">
+            {roles.map((r) => (
+              <li key={r.code}>
+                <span className="font-medium">{roleLabel(r.code, roles)}</span>
+                <span className="text-muted-foreground"> — {r.code}</span>
+              </li>
+            ))}
+          </ul>
+          {!showAddGroup ? (
+            <button
+              className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
+              onClick={() => setShowAddGroup(true)}
+            >
+              Добавить группу
+            </button>
+          ) : (
+            <div className="space-y-2 rounded border p-3">
+              <input
+                className="w-64 rounded border px-2 py-1 text-sm"
+                placeholder="Код группы (латиница, напр. regional-manager)"
+                value={groupCode}
+                onChange={(e) => setGroupCode(e.target.value)}
+              />
+              <input
+                className="w-64 rounded border px-2 py-1 text-sm"
+                placeholder="Название (напр. Региональный менеджер)"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+              />
+              <div className="flex gap-2">
+                <button
+                  className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                  disabled={groupCode.length < 2 || groupName.length < 1}
+                  onClick={() => void addGroup()}
+                >
+                  Создать группу
+                </button>
+                <button
+                  className="rounded-full border px-3 py-1 text-sm hover:bg-accent"
+                  onClick={() => setShowAddGroup(false)}
+                >
+                  Отмена
+                </button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Новая группа не имеет прав доступа — это организационная
+                группа. Права системных групп фиксированы RBAC-матрицей.
+              </p>
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

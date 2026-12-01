@@ -17,6 +17,7 @@ class UserListItem(BaseModel):
     # Telegram @nickname (without @) when the user is linked via the bot —
     # the public identifier; email stays the staff/CRM identifier.
     telegram_username: str | None = None
+    roles: list[str] = []
     display_name: str | None = None
     locale: str
     country_code: str | None = None

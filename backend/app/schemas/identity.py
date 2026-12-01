@@ -105,3 +105,11 @@ class UserOut(BaseModel):
     telegram_accounts: list[TelegramAccountOut] = []
     roles: list[str] = []
     interests: list[str] = []
+
+
+class RoleCreate(BaseModel):
+    """Organizational role/group (MVP UI). No permissions attached."""
+
+    code: str = Field(min_length=2, max_length=32, pattern=r"^[a-z][a-z0-9_-]{1,31}$")
+    name_ru: str = Field(min_length=1, max_length=80)
+    name_en: str = Field(min_length=1, max_length=80)

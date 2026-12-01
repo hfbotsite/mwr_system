@@ -2,6 +2,8 @@
 
 import httpx
 
+from conftest import bearer, make_user
+
 from app.core.config import get_settings
 from app.models.identity import Interest
 
@@ -171,3 +173,36 @@ async def test_create_user_email_stored_lowercase(
     )
     assert response.status_code == 201, response.text
     assert response.json()["email"] == "user@x.com"
+
+
+async def test_create_role_and_list(client: httpx.AsyncClient) -> None:
+    """Owner request: create an organizational role/group (owner only,
+    no permissions attached) and see it in the roles list."""
+    owner = await make_user(client, "owner-cr@example.com", role_codes=["owner"])
+    created = await client.post(
+        "/api/v1/roles",
+        json={"code": "regional-manager", "name_ru": "Региональный менеджер",
+              "name_en": "Regional manager"},
+        headers=bearer(owner["token"]),
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["code"] == "regional-manager"
+
+    dup = await client.post(
+        "/api/v1/roles",
+        json={"code": "regional-manager", "name_ru": "Дубль",
+              "name_en": "Dup"},
+        headers=bearer(owner["token"]),
+    )
+    assert dup.status_code == 409
+
+    partner = await make_user(client, "p-cr@example.com", role_codes=["partner"])
+    denied = await client.post(
+        "/api/v1/roles",
+        json={"code": "another-group", "name_ru": "X", "name_en": "X"},
+        headers=bearer(partner["token"]),
+    )
+    assert denied.status_code == 403
+
+    lst = await client.get("/api/v1/roles", headers=bearer(owner["token"]))
+    assert any(r["code"] == "regional-manager" for r in lst.json())
