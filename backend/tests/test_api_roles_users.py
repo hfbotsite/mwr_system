@@ -246,3 +246,69 @@ async def test_delete_role(client: httpx.AsyncClient) -> None:
     assert ok.status_code == 200
     lst = await client.get("/api/v1/roles", headers=bearer(owner["token"]))
     assert all(r["code"] != "temp-group" for r in lst.json())
+
+
+async def test_role_permissions_management(client: httpx.AsyncClient) -> None:
+    """Owner request: custom groups can carry permissions (create with
+    permissions, edit the set later); system roles are protected."""
+    owner = await make_user(client, "owner-perm@example.com", role_codes=["owner"])
+    perms = await client.get("/api/v1/permissions", headers=bearer(owner["token"]))
+    assert perms.status_code == 200
+    assert "content:manage" in perms.json()
+
+    created = await client.post(
+        "/api/v1/roles",
+        json={
+            "code": "regional-manager",
+            "name_ru": "Региональный менеджер",
+            "name_en": "Regional manager",
+            "permissions": ["content:read", "content:manage"],
+        },
+        headers=bearer(owner["token"]),
+    )
+    assert created.status_code == 201
+
+    unknown = await client.post(
+        "/api/v1/roles",
+        json={"code": "bad-perm", "name_ru": "X", "name_en": "X",
+              "permissions": ["nope:nope"]},
+        headers=bearer(owner["token"]),
+    )
+    assert unknown.status_code == 422
+
+    # Update the permission set of a custom role.
+    patched = await client.patch(
+        "/api/v1/roles/regional-manager",
+        json={"name_ru": "Региональный менеджер", "name_en": "Regional manager",
+              "permissions": ["content:read"]},
+        headers=bearer(owner["token"]),
+    )
+    assert patched.status_code == 200
+
+    # User with this role gets exactly the attached permissions.
+    user = await client.post(
+        "/api/v1/users",
+        json={"email": "rm@example.com", "display_name": "RM",
+              "password": "demo-password-1",
+              "role_codes": ["regional-manager"]},
+        headers=PROTECTED,
+    )
+    assert user.status_code == 201
+    tok = (
+        await client.post(
+            "/api/v1/auth/login",
+            json={"email": "rm@example.com", "password": "demo-password-1"},
+        )
+    ).json()["access_token"]
+    me = await client.get("/api/v1/auth/me", headers=bearer(tok))
+    assert "regional-manager" in me.json()["roles"]
+    perms_me = me.json()["permissions"]
+    assert "content:read" in perms_me and "content:manage" not in perms_me
+
+    # System role patch is forbidden.
+    sys_patch = await client.patch(
+        "/api/v1/roles/owner",
+        json={"name_ru": "X", "name_en": "X", "permissions": []},
+        headers=bearer(owner["token"]),
+    )
+    assert sys_patch.status_code == 409

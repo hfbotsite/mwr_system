@@ -24,6 +24,7 @@ interface Role {
   name_en: string | null;
   is_system?: boolean;
   users_count?: number;
+  permissions?: string[];
 }
 
 // System role display names (RBAC v7); custom groups use name_ru from the
@@ -52,6 +53,9 @@ export default function UsersPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
+  const [allPerms, setAllPerms] = useState<string[]>([]);
+  const [editingRole, setEditingRole] = useState<string | null>(null);
+  const [draftPerms, setDraftPerms] = useState<string[]>([]);
   // Подтверждение удаления (Да/Нет) — для ролей и групп.
   const [confirm, setConfirm] = useState<{
     title: string;
@@ -62,6 +66,7 @@ export default function UsersPage() {
   const [showAddGroup, setShowAddGroup] = useState(false);
   const [groupCode, setGroupCode] = useState("");
   const [groupName, setGroupName] = useState("");
+  const [groupPerms, setGroupPerms] = useState<string[]>([]);
 
   const canAssign = usePermission("roles:assign");
 
@@ -75,6 +80,26 @@ export default function UsersPage() {
     () => "all",
   );
   const activeFilter = roleFilterStore;
+
+  async function savePermissions(code: string) {
+    try {
+      await apiFetch(`/api/v1/roles/${code}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name_ru: roleLabel(code, roles),
+          name_en: code,
+          permissions: draftPerms,
+        }),
+      });
+      setMessage(`Права группы «${code}» обновлены`);
+      setError(null);
+      setEditingRole(null);
+      await loadRoles();
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
 
   async function deleteGroup(code: string) {
     try {
@@ -113,6 +138,7 @@ export default function UsersPage() {
   const loadRoles = useCallback(async () => {
     if (!hasPermissionStatic("roles:read")) return;
     apiFetch<Role[]>("/api/v1/roles").then(setRoles).catch(() => setRoles([]));
+    apiFetch<string[]>("/api/v1/permissions").then(setAllPerms).catch(() => setAllPerms([]));
   }, []);
 
   useEffect(() => {
@@ -175,12 +201,14 @@ export default function UsersPage() {
           code: groupCode,
           name_ru: groupName,
           name_en: groupName,
+          permissions: groupPerms,
         }),
       });
       setMessage(`Группа «${groupName}» добавлена`);
       setError(null);
       setGroupCode("");
       setGroupName("");
+      setGroupPerms([]);
       setShowAddGroup(false);
       await loadRoles();
     } catch (e) {
@@ -410,13 +438,6 @@ export default function UsersPage() {
                   >
                     🔒 системная
                   </span>
-                ) : (r.users_count ?? 0) > 0 ? (
-                  <span
-                    className="text-xs text-muted-foreground"
-                    title="Роль назначена пользователям — сначала снимите её у них"
-                  >
-                    назначена: {r.users_count}
-                  </span>
                 ) : (
                   <button
                     className="text-[18px] leading-none text-red-600 hover:text-red-800"
@@ -434,6 +455,43 @@ export default function UsersPage() {
               </li>
             ))}
           </ul>
+          {editingRole && (
+            <div className="mb-3 space-y-2 rounded border p-3">
+              <div className="text-sm font-medium">
+                Права группы «{editingRole}»
+              </div>
+              <div className="flex flex-wrap gap-3 text-sm">
+                {allPerms.map((pc) => (
+                  <label key={pc} className="flex items-center gap-1">
+                    <input
+                      type="checkbox"
+                      checked={draftPerms.includes(pc)}
+                      onChange={(e) =>
+                        setDraftPerms((d) =>
+                          e.target.checked ? [...d, pc] : d.filter((x) => x !== pc),
+                        )
+                      }
+                    />
+                    {pc}
+                  </label>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
+                  onClick={() => void savePermissions(editingRole)}
+                >
+                  Сохранить права
+                </button>
+                <button
+                  className="rounded-full border px-3 py-1 text-sm hover:bg-accent"
+                  onClick={() => setEditingRole(null)}
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          )}
           {!showAddGroup ? (
             <button
               className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
@@ -455,6 +513,22 @@ export default function UsersPage() {
                 value={groupName}
                 onChange={(e) => setGroupName(e.target.value)}
               />
+              <div className="flex flex-wrap gap-3 text-sm">
+                {allPerms.map((pc) => (
+                  <label key={pc} className="flex items-center gap-1">
+                    <input
+                      type="checkbox"
+                      checked={groupPerms.includes(pc)}
+                      onChange={(e) =>
+                        setGroupPerms((d) =>
+                          e.target.checked ? [...d, pc] : d.filter((x) => x !== pc),
+                        )
+                      }
+                    />
+                    {pc}
+                  </label>
+                ))}
+              </div>
               <div className="flex gap-2">
                 <button
                   className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"

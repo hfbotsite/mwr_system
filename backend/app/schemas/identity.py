@@ -94,6 +94,7 @@ class RoleOut(BaseModel):
     name_ru: Optional[str]
     is_system: bool = True
     users_count: int = 0
+    permissions: list[str] = []
 
 
 class UserOut(BaseModel):
@@ -110,8 +111,16 @@ class UserOut(BaseModel):
 
 
 class RoleCreate(BaseModel):
-    """Organizational role/group (MVP UI). No permissions attached."""
+    """Organizational role/group (MVP UI). Permissions optional — an empty
+    set makes it a pure organizational group."""
 
     code: str = Field(min_length=2, max_length=32, pattern=r"^[a-z][a-z0-9_-]{1,31}$")
     name_ru: str = Field(min_length=1, max_length=80)
     name_en: str = Field(min_length=1, max_length=80)
+    permissions: list[str] = Field(default_factory=list)
+
+
+class RolePatch(BaseModel):
+    name_ru: str = Field(min_length=1, max_length=80)
+    name_en: str = Field(min_length=1, max_length=80)
+    permissions: list[str]

@@ -7,7 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import require_permission
 from app.core.db import get_session
 from app.models.identity import Role, UserRole, UserRole
-from app.schemas.identity import RoleCreate, RoleOut
+from app.models.identity import Permission, Role, UserRole
+from app.schemas.identity import RoleCreate, RoleOut, RolePatch
 
 router = APIRouter()
 
@@ -33,6 +34,7 @@ async def list_roles(
             name_ru=r.name_ru,
             is_system=r.is_system,
             users_count=count,
+            permissions=[p.code for p in r.permissions],
         )
         for r, count in result.all()
     ]
@@ -53,11 +55,29 @@ async def create_role(
     New roles carry NO permissions — they are organizational groups for
     grouping users; permission-bearing roles come from the RBAC matrix
     (seed, is_system=True)."""
+    known = {
+        c
+        for (c,) in (
+            await session.execute(select(Permission.code))
+        ).all()
+    }
+    unknown = set(payload.permissions) - known
+    if unknown:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Unknown permissions: {sorted(unknown)}",
+        )
+    perms = (
+        await session.execute(
+            select(Permission).where(Permission.code.in_(payload.permissions))
+        )
+    ).scalars().all()
     role = Role(
         code=payload.code,
         name_en=payload.name_en,
         name_ru=payload.name_ru,
         is_system=False,
+        permissions=perms,
     )
     session.add(role)
     try:
@@ -69,6 +89,67 @@ async def create_role(
         )
     await session.refresh(role)
     return RoleOut(code=role.code, name_en=role.name_en, name_ru=role.name_ru)
+
+
+@router.patch(
+    "/roles/{role_code}",
+    response_model=RoleOut,
+    dependencies=[Depends(require_permission("roles:assign"))],
+)
+async def patch_role(
+    role_code: str,
+    payload: RolePatch,
+    session: AsyncSession = Depends(get_session),
+) -> RoleOut:
+    """Update a CUSTOM role: names and permission set. System roles of the
+    RBAC matrix are managed in code (seed) and protected here."""
+    role = (
+        await session.execute(select(Role).where(Role.code == role_code))
+    ).scalar_one_or_none()
+    if role is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Role not found")
+    if role.is_system:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Системную роль изменить нельзя — она управляется кодом проекта",
+        )
+    known = {
+        c
+        for (c,) in (
+            await session.execute(select(Permission.code))
+        ).all()
+    }
+    unknown = set(payload.permissions) - known
+    if unknown:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Unknown permissions: {sorted(unknown)}",
+        )
+    role.name_ru = payload.name_ru
+    role.name_en = payload.name_en
+    perms = (
+        await session.execute(
+            select(Permission).where(Permission.code.in_(payload.permissions))
+        )
+    ).scalars().all()
+    role.permissions = list(perms)
+    await session.commit()
+    await session.refresh(role)
+    return RoleOut(
+        code=role.code, name_en=role.name_en, name_ru=role.name_ru
+    )
+
+
+@router.get(
+    "/permissions",
+    response_model=list[str],
+    dependencies=[Depends(require_permission("roles:read"))],
+)
+async def list_permissions(
+    session: AsyncSession = Depends(get_session),
+) -> list[str]:
+    result = await session.execute(select(Permission.code).order_by(Permission.code))
+    return [code for (code,) in result.all()]
 
 
 @router.delete(
