@@ -168,6 +168,16 @@ export default function UsersPage() {
   }
 
   async function addGroup() {
+    if (!/^[a-z][a-z0-9_-]{1,31}$/.test(groupCode)) {
+      setError(
+        "Код группы: только строчные латинские буквы, цифры, дефис и подчёркивание (начинается с буквы)",
+      );
+      return;
+    }
+    if (groupName.length < 1) {
+      setError("Введите название группы");
+      return;
+    }
     try {
       await apiFetch("/api/v1/roles", {
         method: "POST",

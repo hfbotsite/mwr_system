@@ -95,8 +95,17 @@ export async function apiFetch<T>(
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
     try {
-      const body = (await resp.json()) as { detail?: string };
-      if (body?.detail) detail = body.detail;
+      const body = (await resp.json()) as { detail?: string | { msg?: string }[] };
+      if (typeof body?.detail === "string") {
+        detail = body.detail;
+      } else if (Array.isArray(body?.detail)) {
+        detail = body.detail
+          .map((d) => d?.msg ?? "")
+          .filter(Boolean)
+          .join("; ");
+      } else if (body?.detail) {
+        detail = body.detail;
+      }
     } catch {
       /* non-JSON error body */
     }
