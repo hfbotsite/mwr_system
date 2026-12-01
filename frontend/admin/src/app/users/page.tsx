@@ -261,14 +261,16 @@ export default function UsersPage() {
 
   function userTable(users: UserRow[]) {
     return (
-      <table className="w-full text-sm">
+      // table-fixed + explicit column widths: identical geometry across
+      // every group table (owner request — ровные колонки)
+      <table className="w-full table-fixed text-sm">
         <thead>
           <tr className="border-b text-left text-muted-foreground">
-            <th className="py-2">ID</th>
-            <th className="py-2">Пользователь</th>
-            <th className="py-2">Статус</th>
-            <th className="py-2">Роли</th>
-            {canAssign && <th className="py-2">Назначить роль</th>}
+            <th className="w-12 py-2">ID</th>
+            <th className="w-1/3 py-2">Пользователь</th>
+            <th className="w-24 py-2">Статус</th>
+            <th className="w-1/3 py-2">Роли</th>
+            {canAssign && <th className="w-1/4 py-2">Назначить роль</th>}
           </tr>
         </thead>
         <tbody>
