@@ -22,7 +22,10 @@ async def list_roles(
 ) -> list[RoleOut]:
     result = await session.execute(select(Role).order_by(Role.id))
     roles = result.scalars().all()
-    return [RoleOut(code=r.code, name_en=r.name_en, name_ru=r.name_ru) for r in roles]
+    return [
+        RoleOut(code=r.code, name_en=r.name_en, name_ru=r.name_ru, is_system=r.is_system)
+        for r in roles
+    ]
 
 
 @router.post(
