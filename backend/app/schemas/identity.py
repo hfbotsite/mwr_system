@@ -92,6 +92,8 @@ class RoleOut(BaseModel):
     code: str
     name_en: Optional[str]
     name_ru: Optional[str]
+    is_system: bool = True
+    users_count: int = 0
 
 
 class UserOut(BaseModel):

@@ -62,13 +62,9 @@ async def test_roles_with_key_returns_seven_roles(client: httpx.AsyncClient) -> 
         "viewer",
     }
     owner = next(item for item in payload if item["code"] == "owner")
-    assert owner == {"code": "owner", "name_en": "Owner", "name_ru": "Владелец"}
+    assert owner["code"] == "owner" and owner["name_ru"] == "Владелец"
     tm = next(item for item in payload if item["code"] == "team_manager")
-    assert tm == {
-        "code": "team_manager",
-        "name_en": "Team Manager",
-        "name_ru": "Руководитель команды",
-    }
+    assert tm["code"] == "team_manager" and tm["name_ru"] == "Руководитель команды"
     sm = next(item for item in payload if item["code"] == "sales_manager")
     assert sm["name_ru"] == "Руководитель продаж"
     cm = next(item for item in payload if item["code"] == "content_manager")

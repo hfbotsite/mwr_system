@@ -1,12 +1,12 @@
 """Role reference endpoints."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_permission
 from app.core.db import get_session
-from app.models.identity import Role, UserRole
+from app.models.identity import Role, UserRole, UserRole
 from app.schemas.identity import RoleCreate, RoleOut
 
 router = APIRouter()
@@ -20,11 +20,21 @@ router = APIRouter()
 async def list_roles(
     session: AsyncSession = Depends(get_session),
 ) -> list[RoleOut]:
-    result = await session.execute(select(Role).order_by(Role.id))
-    roles = result.scalars().all()
+    result = await session.execute(
+        select(Role, func.count(UserRole.user_id))
+        .outerjoin(UserRole, UserRole.role_id == Role.id)
+        .group_by(Role.id)
+        .order_by(Role.id)
+    )
     return [
-        RoleOut(code=r.code, name_en=r.name_en, name_ru=r.name_ru, is_system=r.is_system)
-        for r in roles
+        RoleOut(
+            code=r.code,
+            name_en=r.name_en,
+            name_ru=r.name_ru,
+            is_system=r.is_system,
+            users_count=count,
+        )
+        for r, count in result.all()
     ]
 
 

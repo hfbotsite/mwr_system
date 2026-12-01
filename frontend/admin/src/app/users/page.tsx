@@ -22,6 +22,8 @@ interface Role {
   code: string;
   name_ru: string | null;
   name_en: string | null;
+  is_system?: boolean;
+  users_count?: number;
 }
 
 // System role display names (RBAC v7); custom groups use name_ru from the
@@ -73,18 +75,6 @@ export default function UsersPage() {
     () => "all",
   );
   const activeFilter = roleFilterStore;
-
-  function isSystemRole(code: string) {
-    return [
-      "owner",
-      "team_manager",
-      "partner",
-      "sales_manager",
-      "content_manager",
-      "analyst",
-      "viewer",
-    ].includes(code);
-  }
 
   async function deleteGroup(code: string) {
     try {
@@ -413,7 +403,21 @@ export default function UsersPage() {
               <li key={r.code} className="flex items-center gap-2">
                 <span className="font-medium">{roleLabel(r.code, roles)}</span>
                 <span className="text-muted-foreground"> — {r.code}</span>
-                {!isSystemRole(r.code) && (
+                {r.is_system ? (
+                  <span
+                    className="text-xs text-muted-foreground"
+                    title="Системная роль RBAC-матрицы — удалить нельзя (защищает права доступа)"
+                  >
+                    🔒 системная
+                  </span>
+                ) : (r.users_count ?? 0) > 0 ? (
+                  <span
+                    className="text-xs text-muted-foreground"
+                    title="Роль назначена пользователям — сначала снимите её у них"
+                  >
+                    назначена: {r.users_count}
+                  </span>
+                ) : (
                   <button
                     className="text-[18px] leading-none text-red-600 hover:text-red-800"
                     title="Удалить группу (доступно, если она не назначена пользователям)"
