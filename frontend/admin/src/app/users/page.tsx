@@ -50,6 +50,12 @@ export default function UsersPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
+  // Подтверждение удаления (Да/Нет) — для ролей и групп.
+  const [confirm, setConfirm] = useState<{
+    title: string;
+    action: () => Promise<void>;
+  } | null>(null);
+
   // «Добавить группу» form (owner only).
   const [showAddGroup, setShowAddGroup] = useState(false);
   const [groupCode, setGroupCode] = useState("");
@@ -67,6 +73,30 @@ export default function UsersPage() {
     () => "all",
   );
   const activeFilter = roleFilterStore;
+
+  function isSystemRole(code: string) {
+    return [
+      "owner",
+      "team_manager",
+      "partner",
+      "sales_manager",
+      "content_manager",
+      "analyst",
+      "viewer",
+    ].includes(code);
+  }
+
+  async function deleteGroup(code: string) {
+    try {
+      await apiFetch(`/api/v1/roles/${code}`, { method: "DELETE" });
+      setMessage(`Группа «${code}» удалена`);
+      setError(null);
+      await loadRoles();
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
 
   function setRoleFilterPref(value: string) {
     localStorage.setItem("tgi_role_filter", value);
@@ -114,6 +144,13 @@ export default function UsersPage() {
       setMessage(null);
       setError(e instanceof Error ? e.message : "ошибка");
     }
+  }
+
+  function confirmRevokeRole(userId: number, roleCode: string, label: string) {
+    setConfirm({
+      title: `Снять роль «${label}» у этого пользователя?`,
+      action: () => revokeRole(userId, roleCode),
+    });
   }
 
   async function revokeRole(userId: number, roleCode: string) {
@@ -216,7 +253,9 @@ export default function UsersPage() {
                         <button
                           className="ml-1 text-destructive"
                           title={`Снять роль «${roleLabel(r, roles)}»`}
-                          onClick={() => void revokeRole(u.id, r)}
+                          onClick={() =>
+                            confirmRevokeRole(u.id, r, roleLabel(r, roles))
+                          }
                         >
                           ✕
                         </button>
@@ -361,9 +400,23 @@ export default function UsersPage() {
           </h2>
           <ul className="mb-3 text-sm">
             {roles.map((r) => (
-              <li key={r.code}>
+              <li key={r.code} className="flex items-center gap-2">
                 <span className="font-medium">{roleLabel(r.code, roles)}</span>
                 <span className="text-muted-foreground"> — {r.code}</span>
+                {!isSystemRole(r.code) && (
+                  <button
+                    className="text-[18px] leading-none text-red-600 hover:text-red-800"
+                    title="Удалить группу (доступно, если она не назначена пользователям)"
+                    onClick={() =>
+                      setConfirm({
+                        title: `Удалить группу «${roleLabel(r.code, roles)}»?`,
+                        action: () => deleteGroup(r.code),
+                      })
+                    }
+                  >
+                    ✕
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -411,6 +464,39 @@ export default function UsersPage() {
           )}
         </section>
       )}
+      {confirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setConfirm(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-lg bg-card p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            data-testid="delete-confirm"
+          >
+            <div className="text-sm font-medium">{confirm.title}</div>
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                className="rounded-full border px-3 py-1 text-sm hover:bg-accent"
+                onClick={() => setConfirm(null)}
+              >
+                Нет
+              </button>
+              <button
+                className="rounded-full bg-destructive px-3 py-1 text-sm text-white hover:opacity-90"
+                onClick={() => {
+                  const action = confirm.action;
+                  setConfirm(null);
+                  void action();
+                }}
+              >
+                Да
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }

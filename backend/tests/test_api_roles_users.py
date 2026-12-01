@@ -206,3 +206,47 @@ async def test_create_role_and_list(client: httpx.AsyncClient) -> None:
 
     lst = await client.get("/api/v1/roles", headers=bearer(owner["token"]))
     assert any(r["code"] == "regional-manager" for r in lst.json())
+
+
+async def test_delete_role(client: httpx.AsyncClient) -> None:
+    """Owner request: custom groups can be deleted; system roles and roles
+    assigned to users are protected."""
+    owner = await make_user(client, "owner-del@example.com", role_codes=["owner"])
+    created = await client.post(
+        "/api/v1/roles",
+        json={"code": "temp-group", "name_ru": "Временная группа",
+              "name_en": "Temp group"},
+        headers=bearer(owner["token"]),
+    )
+    assert created.status_code == 201
+
+    # System role is protected.
+    sys_del = await client.delete(
+        "/api/v1/roles/owner", headers=bearer(owner["token"])
+    )
+    assert sys_del.status_code == 409
+
+    # Role assigned to a user is protected.
+    user = await client.post(
+        "/api/v1/users",
+        json={"email": "u-del@example.com", "display_name": "U",
+              "role_codes": ["temp-group"]},
+        headers=PROTECTED,
+    )
+    assert user.status_code == 201
+    assigned_del = await client.delete(
+        "/api/v1/roles/temp-group", headers=bearer(owner["token"])
+    )
+    assert assigned_del.status_code == 409
+
+    # Remove the role from the user -> deletion works.
+    await client.delete(
+        f"/api/v1/users/{user.json()['id']}/roles/temp-group",
+        headers=bearer(owner["token"]),
+    )
+    ok = await client.delete(
+        "/api/v1/roles/temp-group", headers=bearer(owner["token"])
+    )
+    assert ok.status_code == 200
+    lst = await client.get("/api/v1/roles", headers=bearer(owner["token"]))
+    assert all(r["code"] != "temp-group" for r in lst.json())

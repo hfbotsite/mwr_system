@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import require_permission
 from app.core.db import get_session
-from app.models.identity import Role
+from app.models.identity import Role, UserRole
 from app.schemas.identity import RoleCreate, RoleOut
 
 router = APIRouter()
@@ -56,3 +56,38 @@ async def create_role(
         )
     await session.refresh(role)
     return RoleOut(code=role.code, name_en=role.name_en, name_ru=role.name_ru)
+
+
+@router.delete(
+    "/roles/{role_code}",
+    dependencies=[Depends(require_permission("roles:assign"))],
+)
+async def delete_role(
+    role_code: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Delete a custom (non-system) organizational group. System roles of
+    the RBAC matrix and roles assigned to users are protected."""
+    role = (
+        await session.execute(select(Role).where(Role.code == role_code))
+    ).scalar_one_or_none()
+    if role is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Role not found")
+    if role.is_system:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Системную роль RBAC-матрицы удалить нельзя",
+        )
+    assigned = (
+        await session.execute(
+            select(UserRole).where(UserRole.role_id == role.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if assigned is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Роль назначена пользователям — сначала снимите её",
+        )
+    await session.delete(role)
+    await session.commit()
+    return {"deleted": role_code}
