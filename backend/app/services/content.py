@@ -149,14 +149,14 @@ async def generate_mix_reminders(
     * uncategorized share above MIX_REMINDER_UNCAT_PCT — ask to classify
       materials in the Studio (the mix depends on classifier topics).
 
-    Dedupe: at most ONE task per rule marker per day (even a done task
-    blocks re-creation — one reminder per rule per day). The day's reminder
-    set is frozen by the FIRST fetch that created tasks: later fetches with
-    different windows/languages only see the dedupe and add nothing. Tasks go to the
-    OWNER ROLE (all owner users see them in «Задачи мне»); the created_by
-    audit field records the principal whose dashboard fetch created the
-    task. The task_date uses the server-local date (UTC on the stand)."""
-    from app.models.content import SchedulerTask
+    Dedupe and task shape live in app.services.reminders
+    (ensure_owner_task_once): at most ONE task per rule marker per day
+    (even a done task blocks re-creation). The day's reminder set is frozen
+    by the FIRST fetch that created tasks. Tasks go to the OWNER ROLE (all
+    owner users see them in «Задачи мне»); the created_by audit field
+    records the principal whose dashboard fetch created the task. The
+    task_date uses the server-local date (UTC on the stand)."""
+    from app.services.reminders import ensure_owner_task_once
 
     today = today or date.today()
     total = mix.get("total") or 0
@@ -187,28 +187,18 @@ async def generate_mix_reminders(
                 f"Контентная модель: «{row.get('label_ru')}» ниже цели — "
                 f"{actual}% при цели {target}%"
             )
-        exists = await session.scalar(
-            select(SchedulerTask.id).where(
-                SchedulerTask.task_date == today,
-                SchedulerTask.assignee_role_code == "owner",
-                SchedulerTask.note.like(f"%{marker}%"),
-            )
-        )
-        if exists is not None:
-            continue
-        task = SchedulerTask(
-            title=title[:200],
-            note=(f"{marker} | Создано автоматически по контентной модели "
-                  f"канала (D-035 §4). Окно: {mix.get('window_days')} дн., "
+        task = await ensure_owner_task_once(
+            session,
+            marker=marker,
+            title=title,
+            note=(f"Создано автоматически по контентной модели канала "
+                  f"(D-035 §4). Окно: {mix.get('window_days')} дн., "
                   f"публикаций: {total}."),
-            task_date=today,
-            assignee_role_code="owner",
-            created_by=actor_id,
+            actor_id=actor_id,
+            today=today,
         )
-        session.add(task)
-        created.append(task)
-    if created:
-        await session.commit()
+        if task is not None:
+            created.append(task)
     return created
 
 CLASSIFICATION_MIN_MATCHES = 1

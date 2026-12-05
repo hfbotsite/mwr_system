@@ -283,7 +283,7 @@ async def test_stats_owner_global(client: httpx.AsyncClient) -> None:
     data = resp.json()
     assert data["scope"] == "global"
     assert data["users_total"] >= 2
-    assert data["users_new_7d"] >= 2
+    assert data["users_new"] >= 2
     assert data["leads_personal"] >= 1
     assert data["leads_central"] >= 1
     assert data["leads_central_unassigned"] >= 1

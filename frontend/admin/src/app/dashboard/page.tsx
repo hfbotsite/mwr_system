@@ -9,15 +9,26 @@ import { CHANNEL_ICONS } from "@/lib/socialIcons";
 
 interface Stats {
   scope: string;
+  period_days: number;
   users_total: number;
-  users_new_7d: number;
+  users_new: number;
   leads_personal: number;
   leads_central: number;
   leads_central_unassigned: number | null;
   teams_total: number;
   share_links_active: number;
+  bot_returns: number;
   consultations_total: number;
+  consultations_new: number;
+  consultations_pending: number;
 }
+
+type Period = 7 | 30 | 0;
+const PERIODS: { value: Period; label: string; hint: string }[] = [
+  { value: 7, label: "7 дней", hint: "за 7 дней" },
+  { value: 30, label: "30 дней", hint: "за 30 дней" },
+  { value: 0, label: "за всё время", hint: "за всё время" },
+];
 
 interface GeoCounts {
   country_code: string;
@@ -94,6 +105,18 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState<SchedulerSummary | null>(null);
   // Audience categories (D-035): null = unavailable — the block hides.
   const [audience, setAudience] = useState<AudienceSummary | null>(null);
+  // Display period of every counted element of the dashboard (D-038):
+  // «Период отображения» + 7 дней / 30 дней / за всё время.
+  const [period, setPeriod] = useState<Period>(7);
+  // Team names for the «Команды» tile (owner request 05.12.2026); hidden
+  // without teams:read.
+  const [teamNames, setTeamNames] = useState<string[] | null>(null);
+  // My overdue tasks for the second half of the «Задачи мне» block
+  // (owner request 05.12.2026): brief list + deep link to the organizer
+  // at the task's date.
+  const [overdueTasks, setOverdueTasks] = useState<
+    { id: number; title: string; task_date: string }[]
+  >([]);
   // Content mix (D-035 Этап D): null = hidden (no analytics:read / no data).
   const [contentMix, setContentMix] = useState<ContentMix | null>(null);
   const leadsChartRef = useRef<HTMLDivElement | null>(null);
@@ -101,8 +124,72 @@ export default function DashboardPage() {
   const audienceChartRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    apiFetch<{ id: number; name: string }[]>("/api/v1/teams")
+      .then((rows) => setTeamNames(rows.map((t) => t.name)))
+      .catch(() => setTeamNames(null));
+  }, []);
+
+  // My overdue tasks (is_done=false, task_date < today, assigned to me
+  // directly or via one of my roles — same rule as the summary counter).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await apiFetch<{ id: number; roles: string[] }>(
+          "/api/v1/auth/me",
+        );
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const rows = await apiFetch<
+          {
+            id: number;
+            title: string;
+            task_date: string;
+            is_done: boolean;
+            assignee_user_id: number | null;
+            assignee_role_code: string | null;
+            created_by: number | null;
+          }[]
+        >(`/api/v1/content/scheduler/tasks?to=${todayIso}`);
+        if (cancelled) return;
+        setOverdueTasks(
+          rows
+            .filter(
+              (t) =>
+                !t.is_done &&
+                t.task_date < todayIso &&
+                (t.assignee_user_id === me.id ||
+                  t.created_by === me.id ||
+                  (t.assignee_role_code !== null &&
+                    me.roles.includes(t.assignee_role_code))),
+            )
+            .sort((a, b) => a.task_date.localeCompare(b.task_date))
+            .slice(0, 3),
+        );
+      } catch {
+        if (!cancelled) setOverdueTasks([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Stats refetch when the period changes (D-038).
+  useEffect(() => {
+    apiFetch<Stats>(`/api/v1/admin/stats?period=${period}`)
+      .then((resp) => {
+        // Race guard: a late response for the previous period is ignored
+        // (period_days echoes the server-computed window).
+        if (resp.period_days === period) {
+          setStats(resp);
+          setError(null);
+        }
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "ошибка"));
+  }, [period]);
+
+  useEffect(() => {
     Promise.all([
-      apiFetch<Stats>("/api/v1/admin/stats"),
       apiFetch<{ countries: GeoCounts[] }>("/api/v1/analytics/geo").catch(() => ({
         countries: [],
       })),
@@ -116,8 +203,7 @@ export default function DashboardPage() {
       // Content mix vs target shares (D-035 Этап D); without access — hidden.
       apiFetch<ContentMix>("/api/v1/analytics/content-mix?days=30").catch(() => null),
     ])
-      .then(([statsResp, geoResp, countries, summaryResp, audienceResp, mixResp]) => {
-        setStats(statsResp);
+      .then(([geoResp, countries, summaryResp, audienceResp, mixResp]) => {
         setGeo(geoResp.countries);
         setCountryNames(
           Object.fromEntries(countries.map((c) => [c.code, c.name_ru])),
@@ -250,28 +336,66 @@ export default function DashboardPage() {
   if (error) return <div className="text-destructive">{error}</div>;
   if (!stats) return <div className="text-muted-foreground">Загрузка…</div>;
 
-  const statCards: { label: string; value: string | number; hint: string }[] = [
-    { label: "Пользователи", value: stats.users_total, hint: "всего в системе" },
-    { label: "Новые пользователи", value: stats.users_new_7d, hint: "за последние 7 дней" },
+  const isTeam = stats.scope === "team";
+  const periodHint = PERIODS.find((x) => x.value === period)?.hint ?? `за ${period} дн.`;
+  const statCards: {
+    label: string;
+    value: string | number;
+    hint: string;
+    secondary?: string;
+    href?: string;
+    title?: string;
+    alarm?: boolean;
+  }[] = [
+    { label: "Пользователи", value: stats.users_total, hint: isTeam ? "в ваших командах" : "всего в системе" },
+    { label: "Новые пользователи", value: stats.users_new, hint: periodHint },
     { label: "Personal-лиды", value: stats.leads_personal, hint: "закреплены за партнёрами" },
     { label: "Central-лиды", value: stats.leads_central, hint: "общий пул" },
     {
       label: "Central-пул",
       value: stats.leads_central_unassigned ?? "—",
       hint: "не распределено",
+      href: "/leads?pool=central-unassigned",
+      title: "Открыть лиды с фильтром «нераспределённые»",
+      alarm: (stats.leads_central_unassigned ?? 0) > 0,
     },
-    { label: "Команды", value: stats.teams_total, hint: "всего" },
+    {
+      label: "Консультации",
+      value: stats.consultations_new,
+      hint: periodHint,
+      secondary: `ждут подтверждения: ${stats.consultations_pending}`,
+      href: "/users?verification=awaiting_confirmation",
+      title: "Открыть пользователей с фильтром «ожидают подтверждения»",
+    },
     { label: "Активные ссылки", value: stats.share_links_active, hint: "share links" },
-    { label: "Консультации", value: stats.consultations_total, hint: "всего" },
+    {
+      label: "Возвратов в бота",
+      value: stats.bot_returns,
+      hint: periodHint,
+      title: "Переходы в бота по share-ссылкам за период (D-015)",
+    },
+    // «Команды» lives outside this grid: the owner placed it right after
+    // the «Задачи подчиненных» organizer block (and it returns here only
+    // when the organizer block is hidden for the role).
+    ...(summary
+      ? []
+      : [
+          {
+            label: "Команды",
+            value: stats.teams_total,
+            hint: isTeam ? "ваши команды" : "всего",
+          },
+        ]),
   ];
 
   return (
     <div className="space-y-5">
       {/* Organizer blocks (D-034): tasks assigned to me (left) and to the
           subordinates (right, hidden without managed teams) — both link to
-          the scheduler organizer. */}
+          the scheduler organizer. D-038 (owner request): «Команды» takes
+          half of the subordinates block's width in the same row. */}
       {summary && (
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <Link
             href="/scheduler"
             className="rounded-lg border bg-card p-4 shadow-sm transition-colors hover:border-primary"
@@ -298,6 +422,38 @@ export default function DashboardPage() {
                 <div className="text-xs text-muted-foreground">просрочено</div>
               </div>
             </div>
+            <div className="mt-2 text-xs text-muted-foreground">
+              органайзер планировщика →
+            </div>
+          </Link>
+          {/* Second half of «Задачи мне» (owner request): brief overdue
+              tasks; click opens the organizer at the earliest task's date. */}
+          <Link
+            href={
+              overdueTasks.length > 0
+                ? `/scheduler?date=${overdueTasks[0].task_date}`
+                : "/scheduler"
+            }
+            className="rounded-lg border bg-card p-4 shadow-sm transition-colors hover:border-primary"
+            title="Просроченные задачи — открыть в органайзере"
+          >
+            <h2 className="mb-2 font-semibold">Просроченные</h2>
+            {overdueTasks.length > 0 ? (
+              <ul className="space-y-1">
+                {overdueTasks.map((t) => (
+                  <li key={t.id} className="truncate text-xs" title={t.title}>
+                    <span className="font-medium text-destructive">
+                      {t.task_date.slice(5)}
+                    </span>{" "}
+                    <span className="text-foreground">{t.title}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="text-sm text-muted-foreground">
+                просроченных нет
+              </div>
+            )}
             <div className="mt-2 text-xs text-muted-foreground">
               органайзер планировщика →
             </div>
@@ -334,19 +490,103 @@ export default function DashboardPage() {
               </div>
             </Link>
           )}
+          {/* «Команды» (owner request 05.12.2026): same row as the
+              organizer blocks, half of the subordinates block's width;
+              right side — team names and a link to the Teams page. */}
+          <div
+            className="flex items-center justify-between gap-3 rounded-lg border bg-card p-4 shadow-sm"
+          >
+            <div className="shrink-0">
+              <div className="text-3xl font-bold text-foreground">
+                {stats.teams_total}
+              </div>
+              <div className="mt-1 text-sm font-medium text-foreground">Команды</div>
+              <div className="text-xs text-muted-foreground">
+                {stats.scope === "team" ? "ваши команды" : "всего"}
+              </div>
+            </div>
+            <div className="min-w-0 flex-1 text-right">
+              {teamNames && teamNames.length > 0 ? (
+                <div
+                  className="truncate text-xs text-muted-foreground"
+                  title={teamNames.join(", ")}
+                >
+                  {teamNames.slice(0, 3).join(", ")}
+                  {teamNames.length > 3 && ` +${teamNames.length - 3}`}
+                </div>
+              ) : (
+                teamNames !== null && (
+                  <div className="text-xs text-muted-foreground">команд пока нет</div>
+                )
+              )}
+              <Link
+                href="/teams"
+                className="mt-1 inline-block text-xs font-medium text-primary hover:underline"
+                title="Перейти на страницу Команды"
+              >
+                Команды →
+              </Link>
+            </div>
+          </div>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        {statCards.map((card) => (
-          <div
-            key={card.label}
-            className="rounded-lg border bg-card p-4 shadow-sm"
+      {/* Period selector (D-038): «Период отображения» + blue period
+          buttons, left in the dashboard header row. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium text-muted-foreground">
+          Период отображения:
+        </span>
+        {PERIODS.map((p) => (
+          <button
+            key={p.value}
+            onClick={() => setPeriod(p.value)}
+            className={
+              period === p.value
+                ? "rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground"
+                : "rounded-full bg-primary/10 px-3 py-1 text-sm text-primary hover:bg-primary/20"
+            }
+            aria-pressed={period === p.value}
           >
-            <div className="text-3xl font-bold text-foreground">{card.value}</div>
-            <div className="mt-1 text-sm font-medium text-foreground">{card.label}</div>
-            <div className="text-xs text-muted-foreground">{card.hint}</div>
-          </div>
+            {p.label}
+          </button>
         ))}
+      </div>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {statCards.map((card) => {
+          const body = (
+            <>
+              <div
+                className={`text-3xl font-bold ${card.alarm ? "text-destructive" : "text-foreground"}`}
+              >
+                {card.value}
+              </div>
+              <div className="mt-1 text-sm font-medium text-foreground">{card.label}</div>
+              <div className="text-xs text-muted-foreground">{card.hint}</div>
+              {card.secondary && (
+                <div className="mt-1 text-xs font-medium text-primary">
+                  {card.secondary}
+                </div>
+              )}
+              {card.alarm && (
+                <div className="mt-1 text-xs font-medium text-destructive">
+                  требует распределения →
+                </div>
+              )}
+            </>
+          );
+          const cls = `rounded-lg border bg-card p-4 shadow-sm${
+            card.alarm ? " border-destructive" : ""
+          }${card.href ? " cursor-pointer transition-colors hover:border-primary" : ""}`;
+          return card.href ? (
+            <Link key={card.label} href={card.href} className={cls} title={card.title}>
+              {body}
+            </Link>
+          ) : (
+            <div key={card.label} className={cls} title={card.title}>
+              {body}
+            </div>
+          );
+        })}
       </div>
 
       {/* Audience categories (D-035): Channel Audience (live Telegram
@@ -359,33 +599,36 @@ export default function DashboardPage() {
               {audience.telegram_error}
             </div>
           )}
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b text-left text-muted-foreground">
-                <th className="py-2">Канал</th>
-                <th className="py-2 text-right">Аудитория канала</th>
-              </tr>
-            </thead>
-            <tbody>
-              {audience.channels.map((c) => (
-                <tr key={c.channel_id} className="border-b">
-                  <td className="py-2 font-medium">
-                    {c.code}
-                    {c.language && (
-                      <span className="ml-1 text-xs text-muted-foreground">
-                        ({c.language})
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 text-right">
-                    {c.subscribers === null ? "н/д" : c.subscribers}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="mt-3 grid grid-cols-2 gap-4">
-            <div className="rounded-lg border p-3">
+          {/* D-038: channels / Bot Users / Qualified Leads — one row. */}
+          <div className="flex flex-wrap items-stretch gap-4">
+            <div className="min-w-56 flex-1 rounded-lg border p-3">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2">Канал</th>
+                    <th className="py-2 text-right">Аудитория канала</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {audience.channels.map((c) => (
+                    <tr key={c.channel_id} className="border-b">
+                      <td className="py-2 font-medium">
+                        {c.code}
+                        {c.language && (
+                          <span className="ml-1 text-xs text-muted-foreground">
+                            ({c.language})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 text-right">
+                        {c.subscribers === null ? "н/д" : c.subscribers}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="min-w-44 flex-1 rounded-lg border p-3">
               <div className="text-3xl font-bold text-primary">
                 {audience.bot_users}
               </div>
@@ -393,7 +636,7 @@ export default function DashboardPage() {
                 Bot Users — запустили бота
               </div>
             </div>
-            <div className="rounded-lg border p-3">
+            <div className="min-w-44 flex-1 rounded-lg border p-3">
               <div className="text-3xl font-bold text-primary">
                 {audience.qualified_leads}
               </div>
