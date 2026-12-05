@@ -19,9 +19,10 @@ from sqlalchemy import func, select
 from app.core.config import Settings, get_settings
 from app.main import app
 from app.models.geo import Country
-from app.models.identity import Session, TelegramAccount
+from app.models.identity import Session, TelegramAccount, User
 from app.models.operations import Notification
 from app.models.security import Consent
+from app.services.miniapp import INVALID_INIT_DATA_DETAIL
 
 from conftest import PROTECTED, bearer, make_user
 
@@ -111,6 +112,41 @@ async def test_miniapp_auth_valid_init_data(miniapp_client: httpx.AsyncClient) -
     assert profile.status_code == 200, profile.text
     assert profile.json()["id"] == body["user"]["id"]
     assert profile.json()["registration_summary"]["current_status"] == "not_started"
+
+
+async def test_miniapp_auth_blocked_account_401(
+    miniapp_client: httpx.AsyncClient, session_factory
+) -> None:
+    """D-030: a blocked / archived account gets no Mini App session — the
+    same refusal as the Web Admin login; the session issued before the
+    block is dead; setting the status back restores access."""
+    first = await miniapp_auth(miniapp_client, build_init_data())
+    assert first.status_code == 200, first.text
+    user_id = first.json()["user"]["id"]
+
+    for value in ("blocked", "archived"):
+        async with session_factory() as db:
+            user = await db.get(User, user_id)
+            user.status = value
+            await db.commit()
+
+        response = await miniapp_auth(miniapp_client, build_init_data())
+        assert response.status_code == 401, response.text
+        # Same detail as for a tampered initData — the account state is not
+        # revealed — and no session is issued.
+        assert response.json()["detail"] == INVALID_INIT_DATA_DETAIL
+        assert "access_token" not in response.json()
+        profile = await miniapp_client.get(
+            "/api/v1/me/profile", headers=bearer(first.json()["access_token"])
+        )
+        assert profile.status_code == 401
+
+    async with session_factory() as db:
+        user = await db.get(User, user_id)
+        user.status = "active"
+        await db.commit()
+    restored = await miniapp_auth(miniapp_client, build_init_data())
+    assert restored.status_code == 200, restored.text
 
 
 async def test_miniapp_auth_tampered_hash_401(miniapp_client: httpx.AsyncClient) -> None:

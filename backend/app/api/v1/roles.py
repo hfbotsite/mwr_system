@@ -9,6 +9,7 @@ from app.core.db import get_session
 from app.models.identity import Role, UserRole, UserRole
 from app.models.identity import Permission, Role, UserRole
 from app.schemas.identity import RoleCreate, RoleOut, RolePatch
+from app.services.identity import OWNER_ROLE_CODE
 
 router = APIRouter()
 
@@ -50,11 +51,8 @@ async def create_role(
     payload: RoleCreate,
     session: AsyncSession = Depends(get_session),
 ) -> RoleOut:
-    """Create an organizational role/group (owner request 01.12.2026).
-
-    New roles carry NO permissions — they are organizational groups for
-    grouping users; permission-bearing roles come from the RBAC matrix
-    (seed, is_system=True)."""
+    """Create a role — an organizational group or a system role, with an
+    optional permission set (owner request 01.12.2026, D-032)."""
     known = {
         c
         for (c,) in (
@@ -87,8 +85,27 @@ async def create_role(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Role with this code already exists"
         )
-    await session.refresh(role)
-    return RoleOut(code=role.code, name_en=role.name_en, name_ru=role.name_ru)
+    # The response carries the stored state, not schema defaults (the
+    # session keeps attributes after commit: expire_on_commit=False).
+    return RoleOut(
+        code=role.code,
+        name_en=role.name_en,
+        name_ru=role.name_ru,
+        is_system=role.is_system,
+        permissions=[p.code for p in role.permissions],
+    )
+
+
+# The owner role guarantees access to the system: it can be neither deleted
+# nor stripped of a permission it holds (D-032). Without ``roles:assign`` on
+# it no user could restore the matrix through the API (only the service
+# principal or a matrix migration would).
+OWNER_ROLE_PERMISSIONS_LOCKED = (
+    "С роли владельца нельзя снять права — она обеспечивает доступ к системе"
+)
+OWNER_ROLE_DELETE_LOCKED = (
+    "Роль владельца удалить нельзя — она обеспечивает доступ к системе"
+)
 
 
 @router.patch(
@@ -101,8 +118,12 @@ async def patch_role(
     payload: RolePatch,
     session: AsyncSession = Depends(get_session),
 ) -> RoleOut:
-    """Update a CUSTOM role: names and permission set. System roles of the
-    RBAC matrix are managed in code (seed) and protected here."""
+    """Update a role — names and permission set; custom groups and system
+    roles alike (owner request 01.12.2026, D-032).
+
+    Protected: the ``owner`` role may not lose a permission it holds
+    (409). Renaming it, or a set that keeps every held permission, is fine.
+    """
     role = (
         await session.execute(select(Role).where(Role.code == role_code))
     ).scalar_one_or_none()
@@ -120,6 +141,12 @@ async def patch_role(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"Unknown permissions: {sorted(unknown)}",
         )
+    if role.code == OWNER_ROLE_CODE:
+        removed = {p.code for p in role.permissions} - set(payload.permissions)
+        if removed:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, OWNER_ROLE_PERMISSIONS_LOCKED
+            )
     role.name_ru = payload.name_ru
     role.name_en = payload.name_en
     perms = (
@@ -129,9 +156,14 @@ async def patch_role(
     ).scalars().all()
     role.permissions = list(perms)
     await session.commit()
-    await session.refresh(role)
+    # The response carries the stored state, not schema defaults (the
+    # session keeps attributes after commit: expire_on_commit=False).
     return RoleOut(
-        code=role.code, name_en=role.name_en, name_ru=role.name_ru
+        code=role.code,
+        name_en=role.name_en,
+        name_ru=role.name_ru,
+        is_system=role.is_system,
+        permissions=[p.code for p in role.permissions],
     )
 
 
@@ -155,19 +187,16 @@ async def delete_role(
     role_code: str,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Delete a custom (non-system) organizational group. Protected: the
-    owner role (system access), system roles of the RBAC matrix, and roles
-    assigned to users."""
+    """Delete a role that is not assigned to users — custom groups and
+    system roles alike (owner request 01.12.2026, D-032). Protected: the
+    owner role (system access) and roles assigned to users."""
     role = (
         await session.execute(select(Role).where(Role.code == role_code))
     ).scalar_one_or_none()
     if role is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Role not found")
-    if role.code == "owner":
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Роль владельца удалить нельзя — она обеспечивает доступ к системе",
-        )
+    if role.code == OWNER_ROLE_CODE:
+        raise HTTPException(status.HTTP_409_CONFLICT, OWNER_ROLE_DELETE_LOCKED)
     assigned = (
         await session.execute(
             select(UserRole).where(UserRole.role_id == role.id).limit(1)

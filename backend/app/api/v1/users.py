@@ -1,9 +1,10 @@
 """User management endpoints (identity module)."""
 
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -16,6 +17,7 @@ from app.models.audience import Intent, UserIntent
 from app.models.identity import (
     Interest,
     Role,
+    Session,
     TelegramAccount,
     User,
     UserInterest,
@@ -29,7 +31,7 @@ from app.schemas.admin import (
     UserListItem,
     UserListOut,
 )
-from app.schemas.identity import UserCreate, UserOut
+from app.schemas.identity import UserCreate, UserOut, UserStatusIn, UserStatusOut
 from app.services.access import (
     ensure_user_profile_access,
     visible_user_ids,
@@ -437,3 +439,55 @@ async def revoke_role(
     await session.commit()
     remaining = [r.code for r in user.roles if r.code != role_code]
     return {"user_id": user_id, "roles": remaining}
+
+
+@router.patch(
+    "/users/{user_id}/status",
+    response_model=UserStatusOut,
+    dependencies=[Depends(require_permission("users:write"))],
+)
+async def set_user_status(
+    user_id: int,
+    payload: UserStatusIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> UserStatusOut:
+    """Account status: active / blocked / archived (D-030, owner decision
+    2026-12-01). A non-active account fails login (auth.py), Mini App auth
+    (services/miniapp.py) and session resolution (core/auth.py) on the
+    next request; leaving ``active`` also revokes the live sessions here,
+    so a token issued before the block never becomes valid again.
+
+    Guards: nobody can block or archive his own account (lockout — same
+    convention as the own-owner-role guard in revoke_role); a non-owner
+    holding ``users:write`` is limited to the D-018 profile scope.
+    """
+    if (
+        not isinstance(principal, ServicePrincipal)
+        and principal.user.id == user_id
+        and payload.status != "active"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="cannot block or archive own account",
+        )
+    await ensure_user_profile_access(principal, session, user_id)
+    user = await _get_user(session, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+    user.status = payload.status
+    if payload.status != "active":
+        # End the account's live sessions for good (gate review D-030):
+        # resolution only checks the current status, so a token issued
+        # before the block would become valid again once the status
+        # returns to active.
+        await session.execute(
+            update(Session)
+            .where(Session.user_id == user_id, Session.revoked_at.is_(None))
+            .values(revoked_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)
+        )
+    await session.commit()
+    return UserStatusOut(user_id=user_id, status=payload.status)

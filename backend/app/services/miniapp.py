@@ -281,6 +281,13 @@ async def authenticate(
     ensure_init_data_freshness(identity.auth_date, settings)
     user, is_new = await find_or_create_telegram_user(session, identity)
 
+    # A blocked / archived account gets no Mini App session (D-030) — the
+    # same refusal as the Web Admin login. Without this check the token was
+    # issued and every /me/* request failed with 401. The detail stays
+    # uniform so the response reveals nothing about the account state.
+    if user.status != "active":
+        raise MiniAppAuthError(INVALID_INIT_DATA_DETAIL)
+
     raw_token = generate_session_token()
     expires_at = datetime.now(timezone.utc) + timedelta(
         days=settings.session_ttl_days

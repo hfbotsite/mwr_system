@@ -1,11 +1,17 @@
 """Pydantic v2 schemas for the identity module."""
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 INTEREST_SOURCES = ("bot", "mini_app", "admin")
+
+# Account status (owner decision 2026-12-01, D-030). A non-active account
+# cannot sign in and its sessions stop resolving on the next request —
+# enforced in api/v1/auth.py, services/miniapp.py and core/auth.py;
+# PATCH /users/{id}/status revokes the live sessions when it leaves "active".
+UserStatus = Literal["active", "blocked", "archived"]
 
 
 class TelegramAccountIn(BaseModel):
@@ -111,17 +117,29 @@ class UserOut(BaseModel):
 
 
 class RoleCreate(BaseModel):
-    """Organizational role/group (MVP UI). Permissions optional — an empty
-    set makes it a pure organizational group."""
+    """Role — an organizational group or a system role; permissions are
+    optional (D-032). Name limits match ``roles.name_ru`` / ``name_en``
+    (String(64)): a longer value fails on PostgreSQL, but not on SQLite."""
 
     code: str = Field(min_length=2, max_length=32, pattern=r"^[a-z][a-z0-9_-]{1,31}$")
-    name_ru: str = Field(min_length=1, max_length=80)
-    name_en: str = Field(min_length=1, max_length=80)
-    permissions: list[str] = Field(default_factory=list)
+    name_ru: str = Field(min_length=1, max_length=64)
+    name_en: str = Field(min_length=1, max_length=64)
+    permissions: list[str] = Field(default_factory=list, max_length=64)
     is_system: bool = False
 
 
 class RolePatch(BaseModel):
-    name_ru: str = Field(min_length=1, max_length=80)
-    name_en: str = Field(min_length=1, max_length=80)
-    permissions: list[str]
+    name_ru: str = Field(min_length=1, max_length=64)
+    name_en: str = Field(min_length=1, max_length=64)
+    permissions: list[str] = Field(max_length=64)
+
+
+class UserStatusIn(BaseModel):
+    """PATCH /users/{id}/status payload (D-030)."""
+
+    status: UserStatus
+
+
+class UserStatusOut(BaseModel):
+    user_id: int
+    status: UserStatus

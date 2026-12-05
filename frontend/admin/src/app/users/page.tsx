@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { apiFetch, hasPermission as hasPermissionStatic, usePermission } from "@/lib/api";
+import { USER_STATUSES, USER_STATUS_RU, userStatusClass, userStatusLabel } from "@/lib/userStatus";
 
 interface UserRow {
   id: number;
@@ -44,6 +45,16 @@ function roleLabel(code: string, rolesRef: Role[]) {
   return r?.name_ru ?? ROLE_RU[code] ?? code;
 }
 
+// Permissions that make a role nearly owner-level (DECISION_LOG тех.п.16/18):
+// every permission picker warns before they are granted.
+const PRIVILEGED_PERMS = ["users:write", "roles:assign"];
+
+function privilegedWarning(perms: string[]): string | null {
+  const granted = PRIVILEGED_PERMS.filter((p) => perms.includes(p));
+  if (granted.length === 0) return null;
+  return `Осторожно: ${granted.join(", ")} даёт роли возможности уровня владельца (создать пользователя-владельца, назначить роль owner). Выдавайте только тем, кому полностью доверяете.`;
+}
+
 export default function UsersPage() {
   const [data, setData] = useState<{ total: number; items: UserRow[] } | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -73,6 +84,10 @@ export default function UsersPage() {
   const [groupPerms, setGroupPerms] = useState<string[]>([]);
 
   const canAssign = usePermission("roles:assign");
+  const canEditStatus = usePermission("users:write");
+  // Own account id: the status select is locked on the own row (lockout guard).
+  const [ownId, setOwnId] = useState<number | null>(null);
+  const [statusBusy, setStatusBusy] = useState<Set<number>>(() => new Set());
 
   // Per-browser preference store (SSR-safe read).
   const roleFilterStore = useSyncExternalStore(
@@ -87,15 +102,18 @@ export default function UsersPage() {
 
   async function savePermissions(code: string) {
     try {
+      // The editor changes rights only — the stored names go back unchanged
+      // (sending the code as name_en used to erase the English name).
+      const stored = roles.find((x) => x.code === code);
       await apiFetch(`/api/v1/roles/${code}`, {
         method: "PATCH",
         body: JSON.stringify({
-          name_ru: roleLabel(code, roles),
-          name_en: code,
+          name_ru: stored?.name_ru ?? roleLabel(code, roles),
+          name_en: stored?.name_en ?? code,
           permissions: draftPerms,
         }),
       });
-      setMessage(`Права группы «${code}» обновлены`);
+      setMessage(`Права роли «${roleLabel(code, roles)}» обновлены`);
       setError(null);
       setEditingRole(null);
       await loadRoles();
@@ -162,6 +180,13 @@ export default function UsersPage() {
     void loadRoles();
   }, [load, loadRoles]);
 
+  useEffect(() => {
+    if (!canEditStatus) return;
+    apiFetch<{ id: number }>("/api/v1/auth/me")
+      .then((me) => setOwnId(me.id))
+      .catch(() => setOwnId(null));
+  }, [canEditStatus]);
+
   async function assignRole(userId: number, roleCode: string) {
     if (!roleCode) return;
     try {
@@ -196,6 +221,42 @@ export default function UsersPage() {
     } catch (e) {
       setMessage(null);
       setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
+  // Статус аккаунта (D-030): выбор в выпадающем списке колонки «Статус»
+  // применяется сразу, без подтверждения (запрос владельца).
+  async function setUserStatus(userId: number, next: string) {
+    if (!USER_STATUSES.includes(next)) return;
+    // A set, not a single id: overlapping changes for different users must
+    // not re-enable each other's select.
+    setStatusBusy((prev) => new Set(prev).add(userId));
+    try {
+      await apiFetch(`/api/v1/users/${userId}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: next }),
+      });
+      // A user with several roles is rendered in several group tables —
+      // update every row with this id.
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((u) => (u.id === userId ? { ...u, status: next } : u)),
+            }
+          : prev,
+      );
+      setMessage(`Статус изменён: ${USER_STATUS_RU[next]}`);
+      setError(null);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setStatusBusy((prev) => {
+        const pending = new Set(prev);
+        pending.delete(userId);
+        return pending;
+      });
     }
   }
 
@@ -262,13 +323,15 @@ export default function UsersPage() {
   function userTable(users: UserRow[]) {
     return (
       // table-fixed + explicit column widths: identical geometry across
-      // every group table (owner request — ровные колонки)
+      // every group table (owner request — ровные колонки). «Статус»:
+      // 153px of content (w-36 at the 17px root) + the 40px right gap the
+      // owner asked for, so the select never touches «Роли».
       <table className="w-full table-fixed text-sm">
         <thead>
           <tr className="border-b text-left text-muted-foreground">
             <th className="w-12 py-2">ID</th>
             <th className="w-1/3 py-2">Пользователь</th>
-            <th className="w-24 py-2">Статус</th>
+            <th className="w-[193px] py-2 pr-[40px]">Статус</th>
             <th className="w-1/3 py-2">Роли</th>
             {canAssign && <th className="w-1/4 py-2">Назначить роль</th>}
           </tr>
@@ -289,7 +352,29 @@ export default function UsersPage() {
                   {u.telegram_username ? `@${u.telegram_username}` : (u.email ?? "")}
                 </div>
               </td>
-              <td className="py-2">{u.status}</td>
+              <td className="py-2 pr-[40px]">
+                {canEditStatus && USER_STATUSES.includes(u.status) ? (
+                  <select
+                    className={`w-full rounded border px-2 py-1 text-xs disabled:opacity-60 ${userStatusClass(u.status)}`}
+                    value={u.status}
+                    disabled={u.id === ownId || statusBusy.has(u.id)}
+                    title={
+                      u.id === ownId
+                        ? "Свой аккаунт нельзя заблокировать или заархивировать"
+                        : "Статус аккаунта — выбор применяется сразу"
+                    }
+                    onChange={(e) => void setUserStatus(u.id, e.target.value)}
+                  >
+                    {USER_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {USER_STATUS_RU[s]}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className={userStatusClass(u.status)}>{userStatusLabel(u.status)}</span>
+                )}
+              </td>
               <td className="py-2">
                 <div className="flex flex-wrap gap-1">
                   {(u.roles ?? []).map((r) => (
@@ -439,7 +524,7 @@ export default function UsersPage() {
             Управление системными ролями
             <span
               className="ml-2 cursor-help text-xs font-normal text-muted-foreground"
-              title="Системные роли — часть RBAC-матрицы. Изменение прав влияет на доступ всех пользователей с этой ролью. Удаление доступно, только если роль никому не назначена. Осторожно: seed-сверка может восстановить удалённую системную роль при следующей миграции."
+              title="Системные роли — часть RBAC-матрицы. Изменение прав влияет на доступ всех пользователей с этой ролью. Удаление доступно, только если роль никому не назначена. Роль владельца защищена — её права менять и удалять её нельзя. Осторожно: при миграции, пересчитывающей матрицу, seed-сверка восстанавливает удалённую системную роль и возвращает системным ролям права из матрицы кода."
             >
               ⓘ
             </span>
@@ -474,6 +559,11 @@ export default function UsersPage() {
                   </label>
                 ))}
               </div>
+              {privilegedWarning(sysPerms) && (
+                <div className="text-xs text-destructive">
+                  {privilegedWarning(sysPerms)}
+                </div>
+              )}
               <div className="flex gap-2">
                 <button
                   className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
@@ -528,7 +618,7 @@ export default function UsersPage() {
             Группы (роли)
             <span
               className="ml-2 cursor-help text-xs text-muted-foreground"
-              title="Группы — это роли пользователей. Системные группы (owner, partner…) имеют права по RBAC-матрице. Новые группы создаются без прав — для организации пользователей. Добавить права — через справочник ролей."
+              title="Группы — это роли пользователей. Права роли меняет владелец — «Изменить права» рядом с ролью; новые группы можно создавать сразу с правами. Роль владельца защищена. При миграции, пересчитывающей матрицу, сид-сверка снимает права с ролей, которых нет в матрице кода."
             >
               ⓘ
             </span>
@@ -541,36 +631,46 @@ export default function UsersPage() {
                 {r.code === "owner" ? (
                   <span
                     className="text-xs text-muted-foreground"
-                    title="Роль владельца — удалить нельзя (обеспечивает доступ к системе)"
+                    title="Роль владельца защищена: её нельзя удалить и с неё нельзя снять права — она обеспечивает доступ к системе"
                   >
                     🔒 обязательная
                   </span>
-                ) : r.is_system ? (
-                  <button
-                    className="text-[18px] leading-none text-red-600 hover:text-red-800"
-                    title="Удалить системную роль (владелец). Осторожно: seed-сверка может восстановить роль при следующей миграции; удаление доступно только если роль никому не назначена"
-                    onClick={() =>
-                      setConfirm({
-                        title: `Удалить системную роль «${roleLabel(r.code, roles)}»?`,
-                        action: () => deleteRole(r.code),
-                      })
-                    }
-                  >
-                    ✕
-                  </button>
                 ) : (
-                  <button
-                    className="text-[18px] leading-none text-red-600 hover:text-red-800"
-                    title="Удалить группу (доступно, если она не назначена пользователям)"
-                    onClick={() =>
-                      setConfirm({
-                        title: `Удалить группу «${roleLabel(r.code, roles)}»?`,
-                        action: () => deleteGroup(r.code),
-                      })
-                    }
-                  >
-                    ✕
-                  </button>
+                  <>
+                    <button
+                      className="text-xs text-primary underline"
+                      title="Изменить права роли (владелец)"
+                      onClick={() => {
+                        setDraftPerms(r.permissions ?? []);
+                        setEditingRole(r.code);
+                      }}
+                    >
+                      Изменить права
+                    </button>
+                    <button
+                      className="text-[18px] leading-none text-red-600 hover:text-red-800"
+                      title={
+                        r.is_system
+                          ? "Удалить системную роль (владелец). Осторожно: seed-сверка может восстановить роль при следующей миграции; удаление доступно только если роль никому не назначена"
+                          : "Удалить группу (доступно, если она не назначена пользователям)"
+                      }
+                      onClick={() =>
+                        setConfirm(
+                          r.is_system
+                            ? {
+                                title: `Удалить системную роль «${roleLabel(r.code, roles)}»?`,
+                                action: () => deleteRole(r.code),
+                              }
+                            : {
+                                title: `Удалить группу «${roleLabel(r.code, roles)}»?`,
+                                action: () => deleteGroup(r.code),
+                              },
+                        )
+                      }
+                    >
+                      ✕
+                    </button>
+                  </>
                 )}
               </li>
             ))}
@@ -578,7 +678,7 @@ export default function UsersPage() {
           {editingRole && (
             <div className="mb-3 space-y-2 rounded border p-3">
               <div className="text-sm font-medium">
-                Права группы «{editingRole}»
+                Права роли «{roleLabel(editingRole, roles)}»
               </div>
               <div className="flex flex-wrap gap-3 text-sm">
                 {allPerms.map((pc) => (
@@ -596,6 +696,11 @@ export default function UsersPage() {
                   </label>
                 ))}
               </div>
+              {privilegedWarning(draftPerms) && (
+                <div className="text-xs text-destructive">
+                  {privilegedWarning(draftPerms)}
+                </div>
+              )}
               <div className="flex gap-2">
                 <button
                   className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
@@ -649,6 +754,11 @@ export default function UsersPage() {
                   </label>
                 ))}
               </div>
+              {privilegedWarning(groupPerms) && (
+                <div className="text-xs text-destructive">
+                  {privilegedWarning(groupPerms)}
+                </div>
+              )}
               <div className="flex gap-2">
                 <button
                   className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
@@ -665,8 +775,10 @@ export default function UsersPage() {
                 </button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Новая группа не имеет прав доступа — это организационная
-                группа. Права системных групп фиксированы RBAC-матрицей.
+                Группу можно создать сразу с правами; позже права меняются
+                кнопкой «Изменить права». При миграции, пересчитывающей
+                матрицу, сид-сверка снимает права с ролей, которых нет в
+                матрице кода.
               </p>
             </div>
           )}

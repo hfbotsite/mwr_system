@@ -205,8 +205,8 @@ async def test_create_role_and_list(client: httpx.AsyncClient) -> None:
 
 
 async def test_delete_role(client: httpx.AsyncClient) -> None:
-    """Owner request: custom groups can be deleted; system roles and roles
-    assigned to users are protected."""
+    """Owner request: custom groups and system roles can be deleted; the
+    owner role and roles assigned to users are protected."""
     owner = await make_user(client, "owner-del@example.com", role_codes=["owner"])
     created = await client.post(
         "/api/v1/roles",
@@ -250,7 +250,7 @@ async def test_delete_role(client: httpx.AsyncClient) -> None:
 
 async def test_role_permissions_management(client: httpx.AsyncClient) -> None:
     """Owner request: custom groups can carry permissions (create with
-    permissions, edit the set later); system roles are protected."""
+    permissions, edit the set later); system roles are editable too."""
     owner = await make_user(client, "owner-perm@example.com", role_codes=["owner"])
     perms = await client.get("/api/v1/permissions", headers=bearer(owner["token"]))
     assert perms.status_code == 200
@@ -283,7 +283,9 @@ async def test_role_permissions_management(client: httpx.AsyncClient) -> None:
               "permissions": ["content:read"]},
         headers=bearer(owner["token"]),
     )
-    assert patched.status_code == 200
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["is_system"] is False
+    assert patched.json()["permissions"] == ["content:read"]
 
     # User with this role gets exactly the attached permissions.
     user = await client.post(
@@ -305,11 +307,231 @@ async def test_role_permissions_management(client: httpx.AsyncClient) -> None:
     perms_me = me.json()["permissions"]
     assert "content:read" in perms_me and "content:manage" not in perms_me
 
-    # System role PATCH is allowed now (owner manages system roles) —
-    # verify names update while permissions can be edited too.
+    # System roles stay editable for the owner (D-032) — except `owner`,
+    # which is covered by test_owner_role_permissions_are_protected.
     sys_patch = await client.patch(
-        "/api/v1/roles/owner",
-        json={"name_ru": "Владелец", "name_en": "Owner", "permissions": ["content:manage"]},
+        "/api/v1/roles/viewer",
+        json={
+            "name_ru": "Наблюдатель",
+            "name_en": "Viewer",
+            "permissions": ["content:read"],
+        },
         headers=bearer(owner["token"]),
     )
-    assert sys_patch.status_code == 200
+    assert sys_patch.status_code == 200, sys_patch.text
+    assert sys_patch.json()["is_system"] is True
+    assert sys_patch.json()["permissions"] == ["content:read"]
+
+
+async def test_owner_role_permissions_are_protected(client: httpx.AsyncClient) -> None:
+    """D-032: the owner role may not lose a permission it holds — without
+    ``roles:assign`` on it nobody could restore the matrix through the API
+    and the Web Admin would be locked out."""
+    owner = await make_user(client, "owner-prot@example.com", role_codes=["owner"])
+    headers = bearer(owner["token"])
+    all_perms = (await client.get("/api/v1/permissions", headers=headers)).json()
+    assert len(all_perms) >= 2
+
+    async def owner_permissions() -> set[str]:
+        lst = await client.get("/api/v1/roles", headers=headers)
+        return set(next(r for r in lst.json() if r["code"] == "owner")["permissions"])
+
+    assert await owner_permissions() == set(all_perms)
+
+    # Stripping rights — down to one permission, or to none — is refused.
+    for reduced in (["content:manage"], []):
+        response = await client.patch(
+            "/api/v1/roles/owner",
+            json={"name_ru": "Владелец", "name_en": "Owner", "permissions": reduced},
+            headers=headers,
+        )
+        assert response.status_code == 409, response.text
+    assert await owner_permissions() == set(all_perms)
+    # The rejected requests changed nothing else either.
+    owner_row = next(
+        r for r in (await client.get("/api/v1/roles", headers=headers)).json()
+        if r["code"] == "owner"
+    )
+    assert owner_row["name_ru"] == "Владелец"
+
+    # The owner keeps full control after the attempt.
+    created = await client.post(
+        "/api/v1/roles",
+        json={"code": "still-in-control", "name_ru": "Контроль", "name_en": "Control"},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+
+    # Renaming is fine as long as every held permission stays.
+    renamed = await client.patch(
+        "/api/v1/roles/owner",
+        json={
+            "name_ru": "Владелец проекта",
+            "name_en": "Project owner",
+            "permissions": all_perms,
+        },
+        headers=headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name_ru"] == "Владелец проекта"
+    assert set(renamed.json()["permissions"]) == set(all_perms)
+    assert await owner_permissions() == set(all_perms)
+
+
+async def test_role_payload_limits(client: httpx.AsyncClient) -> None:
+    """Role names are String(64) and the permission list is capped: an
+    oversized value is refused by validation (422) instead of failing on
+    PostgreSQL or in the ``IN (...)`` query."""
+    owner = await make_user(client, "owner-lim@example.com", role_codes=["owner"])
+    headers = bearer(owner["token"])
+
+    long_name = await client.patch(
+        "/api/v1/roles/viewer",
+        json={"name_ru": "Н" * 65, "name_en": "Viewer", "permissions": ["funnel:read"]},
+        headers=headers,
+    )
+    assert long_name.status_code == 422, long_name.text
+
+    long_list = await client.post(
+        "/api/v1/roles",
+        json={
+            "code": "wide-role",
+            "name_ru": "Роль",
+            "name_en": "Role",
+            "permissions": ["funnel:read"] * 65,
+        },
+        headers=headers,
+    )
+    assert long_list.status_code == 422, long_list.text
+
+
+async def test_set_user_status_lifecycle(client: httpx.AsyncClient) -> None:
+    """Owner request (D-030): active / blocked / archived. A blocked or
+    archived account loses its session and cannot log in; setting the status
+    back to active restores access."""
+    owner = await make_user(client, "owner-st@example.com", role_codes=["owner"])
+    target = await make_user(client, "target-st@example.com", role_codes=["partner"])
+    url = f"/api/v1/users/{target['id']}/status"
+
+    for value in ("blocked", "archived"):
+        response = await client.patch(
+            url, json={"status": value}, headers=bearer(owner["token"])
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {"user_id": target["id"], "status": value}
+        # The existing session stops resolving; login is refused.
+        me = await client.get("/api/v1/auth/me", headers=bearer(target["token"]))
+        assert me.status_code == 401
+        login = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "target-st@example.com", "password": "crm-password-1"},
+        )
+        assert login.status_code == 401
+
+    lst = await client.get("/api/v1/users", headers=bearer(owner["token"]))
+    row = next(u for u in lst.json()["items"] if u["id"] == target["id"])
+    assert row["status"] == "archived"
+
+    restored = await client.patch(
+        url, json={"status": "active"}, headers=bearer(owner["token"])
+    )
+    assert restored.status_code == 200
+    # Sessions are revoked, not suspended: the token issued before the
+    # block stays dead after the status returns to active.
+    old_session = await client.get(
+        "/api/v1/auth/me", headers=bearer(target["token"])
+    )
+    assert old_session.status_code == 401
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "target-st@example.com", "password": "crm-password-1"},
+    )
+    assert login.status_code == 200
+    fresh = await client.get(
+        "/api/v1/auth/me", headers=bearer(login.json()["access_token"])
+    )
+    assert fresh.status_code == 200
+
+
+async def test_set_user_status_guards(client: httpx.AsyncClient) -> None:
+    owner = await make_user(client, "owner-sg@example.com", role_codes=["owner"])
+    target = await make_user(client, "target-sg@example.com", role_codes=["partner"])
+    url = f"/api/v1/users/{target['id']}/status"
+
+    # No credentials.
+    anonymous = await client.patch(url, json={"status": "blocked"})
+    assert anonymous.status_code == 401
+
+    # Without users:write (partner holds neither users:read nor users:write).
+    denied = await client.patch(
+        url, json={"status": "blocked"}, headers=bearer(target["token"])
+    )
+    assert denied.status_code == 403
+
+    # Unknown status value.
+    bad = await client.patch(
+        url, json={"status": "suspended"}, headers=bearer(owner["token"])
+    )
+    assert bad.status_code == 422
+
+    # Unknown user.
+    missing = await client.patch(
+        "/api/v1/users/999999/status",
+        json={"status": "blocked"},
+        headers=bearer(owner["token"]),
+    )
+    assert missing.status_code == 404
+
+    # Service principal (internal key) is trusted — no self-guard applies.
+    service = await client.patch(
+        url, json={"status": "blocked"}, headers=PROTECTED
+    )
+    assert service.status_code == 200, service.text
+
+    # Lockout guard: own account cannot be blocked or archived...
+    for value in ("blocked", "archived"):
+        own = await client.patch(
+            f"/api/v1/users/{owner['id']}/status",
+            json={"status": value},
+            headers=bearer(owner["token"]),
+        )
+        assert own.status_code == 422
+    # ...while "active" on the own account is a harmless no-op.
+    own_active = await client.patch(
+        f"/api/v1/users/{owner['id']}/status",
+        json={"status": "active"},
+        headers=bearer(owner["token"]),
+    )
+    assert own_active.status_code == 200
+    still_active = await client.get("/api/v1/auth/me", headers=bearer(owner["token"]))
+    assert still_active.status_code == 200
+
+
+async def test_set_user_status_scoped_for_non_owner_with_users_write(
+    client: httpx.AsyncClient,
+) -> None:
+    """users:write can be attached to any role through the UI: a non-owner
+    holding it may change statuses only inside the D-018 profile scope."""
+    owner = await make_user(client, "owner-sc@example.com", role_codes=["owner"])
+    created = await client.post(
+        "/api/v1/roles",
+        json={
+            "code": "status-admin",
+            "name_ru": "Статусы",
+            "name_en": "Status admin",
+            "permissions": ["users:write"],
+        },
+        headers=bearer(owner["token"]),
+    )
+    assert created.status_code == 201, created.text
+    helper = await make_user(
+        client, "helper-sc@example.com", role_codes=["status-admin"]
+    )
+    target = await make_user(client, "target-sc@example.com", role_codes=["partner"])
+
+    denied = await client.patch(
+        f"/api/v1/users/{target['id']}/status",
+        json={"status": "blocked"},
+        headers=bearer(helper["token"]),
+    )
+    assert denied.status_code == 403

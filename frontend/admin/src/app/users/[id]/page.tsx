@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { apiFetch, usePermission } from "@/lib/api";
+import { userStatusLabel } from "@/lib/userStatus";
 
 interface Full {
   profile: {
@@ -92,7 +93,7 @@ export default function UserDetailPage() {
           <div>Email: {data.profile.email ?? "—"}</div>
           <div>Locale: {data.profile.locale}</div>
           <div>Страна: {data.profile.country_code ?? "—"}</div>
-          <div>Статус: {data.profile.status}</div>
+          <div>Статус: {userStatusLabel(data.profile.status)}</div>
           <div className="col-span-2">
             Telegram:{" "}
             {data.profile.telegram_accounts
