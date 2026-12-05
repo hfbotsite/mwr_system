@@ -42,6 +42,8 @@ interface Publication {
   mode: string;
   status: string;
   blocked_reason: string | null;
+  cta_text?: string | null;
+  cta_returns?: number;
 }
 
 const STATUS_RU: Record<string, string> = {
@@ -83,6 +85,7 @@ export default function StudioPage() {
   const [postLanguage, setPostLanguage] = useState<"ru" | "en">("ru");
   const [postChannel, setPostChannel] = useState<number | "">("");
   const [postMode, setPostMode] = useState<"auto" | "conditional" | "manual_review">("manual_review");
+  const [postCta, setPostCta] = useState("");
   const [photos, setPhotos] = useState<File[]>([]);
   const [posting, setPosting] = useState(false);
   const [withAiTranslate, setWithAiTranslate] = useState(false);
@@ -230,13 +233,19 @@ export default function StudioPage() {
   async function generateText() {
     setGenBusy(true);
     try {
-      const res = await apiFetch<{ text: string }>("/api/v1/content/generate", {
-        method: "POST",
-        body: JSON.stringify({ prompt: genPrompt, language: genLang }),
-      });
+      const res = await apiFetch<{ title: string; text: string }>(
+        "/api/v1/content/generate",
+        {
+          method: "POST",
+          body: JSON.stringify({ prompt: genPrompt, language: genLang }),
+        },
+      );
       setPostBody(res.text);
+      if (res.title) setPostTitle(res.title);
       if (genLang !== postLanguage) setPostLanguage(genLang);
-      setMessage("Текст сгенерирован — отредактируйте при необходимости");
+      setMessage(
+        "Заголовок и текст сгенерированы — проверьте и при необходимости отредактируйте",
+      );
       setError(null);
     } catch (e) {
       setMessage(null);
@@ -271,6 +280,13 @@ export default function StudioPage() {
         method: "POST",
         body: JSON.stringify({ title: postTitle, body_text: postBody, language: postLanguage }),
       });
+      // Classify right away: the topic feeds the channel content mix
+      // (D-035 Этап D, GET /analytics/content-mix). A classifier miss must
+      // not break post creation.
+      await apiFetch(`/api/v1/content/items/${created.id}/classify`, {
+        method: "POST",
+        body: "{}",
+      }).catch(() => undefined);
       for (const f of photos) {
         const form = new FormData();
         form.append("file", f);
@@ -285,6 +301,7 @@ export default function StudioPage() {
           content_item_id: created.id,
           channel_id: Number(postChannel),
           mode: postMode,
+          cta_text: postCta.trim() || null,
         }),
       });
       let extra = "";
@@ -516,8 +533,8 @@ export default function StudioPage() {
               </button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Сгенерированный текст попадёт в поле «Текст поста» ниже — вы
-              сможете отредактировать его перед публикацией. Приписка
+              Сгенерированные заголовок и текст попадут в поля формы ниже —
+              вы сможете отредактировать их перед публикацией. Приписка
               независимого дистрибьютора добавляется автоматически
               (требование compliance).
             </p>
@@ -540,6 +557,14 @@ export default function StudioPage() {
             <option value="conditional">conditional</option>
             <option value="auto">auto</option>
           </select>
+          <input
+            className="w-56 rounded border px-2 py-1"
+            placeholder="CTA-строка (необязательно), до 120 симв."
+            maxLength={120}
+            value={postCta}
+            onChange={(e) => setPostCta(e.target.value)}
+            title="Призыв к действию: добавляется в конец опубликованного поста со ссылкой на бота (например: «Хотите так же? Пишите мне»). Возвраты считаются по кампанской ссылке."
+          />
           <input ref={fileInputRef} className="hidden" type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={(e) => setPhotos(Array.from(e.target.files ?? []))} />
           <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => fileInputRef.current?.click()}>
             Выбрать фото
@@ -555,6 +580,12 @@ export default function StudioPage() {
         <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={posting || !postTitle || !postBody} onClick={() => void createPhotoPost()}>
           {posting ? "Создаём…" : "Создать пост и отправить на публикацию"}
         </button>
+        {!posting && (!postTitle || !postBody) && (
+          <p className="text-xs text-muted-foreground">
+            Кнопка станет активной, когда будут заполнены заголовок и текст
+            поста. AI-генерация подставляет оба поля.
+          </p>
+        )}
 
         <h3 className="pt-2 text-sm font-medium">Перевод выбранного материала</h3>
         <div className="flex items-center gap-2 text-sm">
@@ -709,6 +740,14 @@ export default function StudioPage() {
                               {(ch?.language ?? "?").toUpperCase()}:
                             </span>
                             <span>{STATUS_RU[p.status] ?? p.status}</span>
+                            {p.cta_text && (
+                              <span
+                                className="text-xs text-muted-foreground"
+                                title={`CTA: ${p.cta_text}`}
+                              >
+                                {p.cta_text} · возвратов: {p.cta_returns ?? 0}
+                              </span>
+                            )}
                             {canPublish && p.status === "pending" && (
                               <button
                                 className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"

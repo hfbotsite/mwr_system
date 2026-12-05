@@ -1,6 +1,6 @@
 """Content Intelligence API schemas (MVP-008)."""
 
-from datetime import datetime, time
+from datetime import date, datetime, time
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -151,6 +151,9 @@ class PublicationIn(BaseModel):
     translation_id: int | None = None
     channel_id: int
     mode: str = Field(pattern="^(auto|conditional|manual_review)$")
+    # CTA deep link (D-035 Этап C): optional call-to-action line appended to
+    # the delivered message with a campaign share link back to the bot.
+    cta_text: str | None = Field(default=None, max_length=120)
 
 
 class PublicationOut(BaseModel):
@@ -165,6 +168,8 @@ class PublicationOut(BaseModel):
     blocked_reason: str | None
     published_message_id: str | None
     published_at: datetime | None
+    cta_text: str | None = None
+    cta_returns: int = 0  # TouchEvents through the CTA share link
 
 
 class PublicationListOut(BaseModel):
@@ -191,3 +196,59 @@ class AiDraftIn(BaseModel):
 class AiGenerateIn(BaseModel):
     prompt: str = Field(min_length=3, max_length=1000)
     language: Literal["ru", "en"]
+
+
+class SchedulerTaskIn(BaseModel):
+    """POST /content/scheduler/tasks payload (D-033; assignees D-034)."""
+
+    title: str = Field(min_length=1, max_length=200)
+    task_date: date
+    note: str | None = Field(default=None, max_length=2000)
+    channel_id: int | None = None
+    assignee_user_id: int | None = None
+    assignee_role_code: str | None = Field(default=None, max_length=32)
+
+
+class SchedulerTaskPatch(BaseModel):
+    """PATCH /content/scheduler/tasks/{id} payload: only provided fields
+    change (``note: ""`` clears the note; an explicit ``channel_id`` /
+    ``assignee_user_id`` null clears the link)."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    task_date: date | None = None
+    note: str | None = Field(default=None, max_length=2000)
+    channel_id: int | None = None
+    assignee_user_id: int | None = None
+    assignee_role_code: str | None = Field(default=None, max_length=32)
+    is_done: bool | None = None
+
+
+class SchedulerTaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    note: str | None
+    task_date: date
+    channel_id: int | None
+    is_done: bool
+    created_at: datetime
+    created_by: int | None = None
+    assignee_user_id: int | None = None
+    assignee_role_code: str | None = None
+    assignee_user_name: str | None = None
+    assignee_role_name: str | None = None
+
+
+class SchedulerSummaryOut(BaseModel):
+    """Dashboard counters (D-034): my open tasks and the open tasks of the
+    subordinates (managed-team members), split by due date: today, until the
+    end of the current week (Sunday inclusive), overdue."""
+
+    today_mine: int
+    overdue_mine: int
+    week_mine: int
+    week_subordinates: int
+    today_subordinates: int
+    overdue_subordinates: int
+    has_subordinates: bool

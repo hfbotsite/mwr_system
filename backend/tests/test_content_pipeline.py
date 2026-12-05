@@ -88,12 +88,14 @@ async def test_ingestion_dedupes_and_creates(session) -> None:
 async def test_classification_logs_and_maps_audience(session) -> None:
     item = await make_item(session, title="Лучшие отели и курорты сезона")
     topic, audience = classify_content(session, item)
-    assert topic == "travel" and audience == "customer"
+    # D-035 Этап D: the six channel categories are checked first — hotel
+    # texts map to "hotels" (audience mapping is preserved).
+    assert topic == "hotels" and audience == "customer"
     log = (
         await session.execute(select(AiResult).where(AiResult.task_type == "content_classification"))
     ).scalar_one()
     assert log.model == "content-classifier-v1"
-    assert '"topic": "travel"' in log.output_json
+    assert '"topic": "hotels"' in log.output_json
 
 
 async def test_classification_neutral_text_gives_none(session) -> None:
@@ -783,12 +785,19 @@ async def test_delivery_respects_channel_window(
     publications ONLY inside the window (UTC); outside it the publication
     waits in `approved` with NO state change."""
     channel = await make_channel(session, code="telegram_wd", chat_id="@window")
-    # Narrow window around "now" (UTC) so the test is time-independent.
-    now = datetime.now(timezone.utc).time()
-    from datetime import timedelta
+    # Narrow window around "now" (UTC) so the test is time-independent,
+    # clamped to [00:00, 23:59] — the delivery check is start <= now < end
+    # and does NOT wrap around midnight (a start>end window never matches).
+    from datetime import time as dtime, timedelta
 
-    start = (datetime.combine(datetime.now(timezone.utc).date(), now) - timedelta(hours=1)).time()
-    end = (datetime.combine(datetime.now(timezone.utc).date(), now) + timedelta(hours=1)).time()
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.time()
+    start = (now_dt - timedelta(hours=1)).time()
+    if start > now:  # the subtraction wrapped past midnight → clamp to day start
+        start = dtime.min
+    end = (now_dt + timedelta(hours=1)).time()
+    if end < now:  # the addition wrapped past midnight → clamp to day end
+        end = dtime(23, 59, 59)
     channel.publish_from = start
     channel.publish_to = end
     await session.commit()
@@ -827,3 +836,314 @@ async def test_delivery_respects_channel_window(
         )
     ).first()
     assert row.status == "approved"  # waits for the window
+
+
+# --- CTA deep links (D-035 Этап C) ---
+
+
+async def test_request_publication_cta_creates_campaign_link(session) -> None:
+    """cta_text → campaign ShareLink (source='publication',
+    campaign='content-{item_id}') linked to the publication; without cta_text
+    no link is created."""
+    from app.models.marketing import ShareLink
+
+    channel = await make_channel(session, code="telegram_cta", chat_id="@cta")
+    channel.language = "ru"
+    await session.commit()
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/cta")
+
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None,
+        cta_text="Хотите так же? Пишите мне",
+    )
+    assert publication.cta_text == "Хотите так же? Пишите мне"
+    assert publication.cta_share_link_id is not None
+    link = (
+        await session.execute(
+            select(ShareLink).where(ShareLink.id == publication.cta_share_link_id)
+        )
+    ).scalar_one()
+    assert link.source == "publication"
+    assert link.campaign == f"content-{item.id}"
+    assert link.language == "ru"
+    assert link.is_active is True
+
+    plain = await request_publication(session, item.id, None, channel.id, "auto", None)
+    assert plain.cta_text is None and plain.cta_share_link_id is None
+
+
+async def test_delivery_appends_cta_line(session, session_factory) -> None:
+    """Delivered text ends with 'CTA: https://t.me/{bot}?start={code}'."""
+    from app.models.marketing import ShareLink
+    from app.core.config import get_settings
+
+    channel = await make_channel(session, code="telegram_cta2", chat_id="@cta2")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/cta2")
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None, cta_text="Подробности в боте",
+    )
+    link = (
+        await session.execute(
+            select(ShareLink).where(ShareLink.id == publication.cta_share_link_id)
+        )
+    ).scalar_one()
+
+    captured: list[str] = []
+
+    class CtaBot:
+        async def send_message(self, chat_id, text):
+            captured.append(text)
+            return FakeMessage()
+
+        async def send_photo(self, chat_id, photo, caption=None):
+            captured.append(caption)
+            return FakeMessage()
+
+    outcome = await process_pending_publications(CtaBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+    expected_tail = (
+        f"Подробности в боте: "
+        f"https://t.me/{get_settings().bot_username}?start={link.code}"
+    )
+    assert captured[0].endswith(expected_tail)
+
+
+async def test_cta_returns_counted_from_touch_events(session) -> None:
+    """TouchEvents through the CTA share link are the returns count basis
+    (list_publications aggregates them)."""
+    from app.models.marketing import ShareLink, TouchEvent
+
+    channel = await make_channel(session, code="telegram_cta3", chat_id="@cta3")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/cta3")
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None, cta_text="Начать",
+    )
+    for tg in (111, 222, 111):  # same visitor twice — 3 touches, 2 visitors
+        session.add(
+            TouchEvent(
+                share_link_id=publication.cta_share_link_id,
+                telegram_user_id=tg,
+                raw_payload=f"start={publication.cta_share_link_id}",
+                source="publication",
+            )
+        )
+    await session.commit()
+    link = (
+        await session.execute(
+            select(ShareLink).where(ShareLink.id == publication.cta_share_link_id)
+        )
+    ).scalar_one()
+    touches = (
+        await session.execute(
+            select(TouchEvent).where(TouchEvent.share_link_id == link.id)
+        )
+    ).scalars().all()
+    assert len(touches) == 3
+
+
+async def test_cta_income_claims_block(session) -> None:
+    """CTA text is part of the published message, so the income-claims gate
+    scans it too (QA D1 / invariant 4): auto/conditional hard-block."""
+    channel = await make_channel(session, code="telegram_cta4", chat_id="@cta4")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/cta4")
+    for mode in ("auto", "conditional"):
+        publication = await request_publication(
+            session, item.id, None, channel.id, mode, None,
+            cta_text="Гарантированный доход — пишите",
+        )
+        assert publication.status == "blocked", mode
+        assert "income claims detected in CTA" in publication.blocked_reason
+
+    # clean CTA does not block
+    ok = await request_publication(
+        session, item.id, None, channel.id, "auto", None, cta_text="Пишите мне",
+    )
+    assert ok.status == "approved"
+
+
+async def test_cta_blocked_publication_gets_no_link(session) -> None:
+    """A blocked publication never delivers → no campaign ShareLink (QA D4)."""
+    from app.models.marketing import ShareLink
+
+    from sqlalchemy import func as sa_func
+
+    channel = await make_channel(session, code="telegram_cta5", chat_id="@cta5")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/cta5")
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None,
+        cta_text="Гарантированный доход",
+    )
+    assert publication.status == "blocked"
+    assert publication.cta_share_link_id is None
+    total = await session.scalar(select(sa_func.count()).select_from(ShareLink))
+    assert total == 0
+
+
+async def test_cta_whitespace_only_is_ignored(session) -> None:
+    """Whitespace-only CTA is stored as None; no link, no line (QA D3)."""
+    channel = await make_channel(session, code="telegram_cta6", chat_id="@cta6")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/cta6")
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None, cta_text="   ",
+    )
+    assert publication.cta_text is None
+    assert publication.cta_share_link_id is None
+
+
+async def test_cta_photo_caption_window_gate(session) -> None:
+    """Photo post whose body does not leave room for the CTA line inside
+    the 1024-char caption window is blocked (QA D2) — a truncated deep link
+    must never go out silently."""
+    channel = await make_channel(session, code="telegram_cta7", chat_id="@cta7")
+    long_body = ("Путешествия и отели. независимый дистрибьютор. " * 30)
+    item = await make_item(session, body=long_body.rstrip(),
+                           external_url="https://example.com/cta7")
+    session.add(MediaAsset(
+        content_item_id=item.id, file_key="cta7.jpg", rights_status="confirmed",
+    ))
+    await session.commit()
+    publication = await request_publication(
+        session, item.id, None, channel.id, "auto", None, cta_text="Пишите мне",
+    )
+    assert publication.status == "blocked"
+    assert "cta beyond photo caption limit" in publication.blocked_reason
+    assert publication.cta_share_link_id is None
+
+    # manual_review is hard-blocked too: a Telegram limit cannot be approved
+    # by a human, and the reserve would cut the attribution marker
+    pending_attempt = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None,
+        cta_text="Пишите мне",
+    )
+    assert pending_attempt.status == "blocked"
+
+    # short photo post with CTA passes
+    short_item = await make_item(
+        session, title="Короткий пост",
+        body="Отдых мечты. независимый дистрибьютор",
+        external_url="https://example.com/cta7b",
+    )
+    session.add(MediaAsset(
+        content_item_id=short_item.id, file_key="cta7b.jpg",
+        rights_status="confirmed",
+    ))
+    await session.commit()
+    ok = await request_publication(
+        session, short_item.id, None, channel.id, "auto", None, cta_text="Пишите мне",
+    )
+    assert ok.status == "approved" and ok.cta_share_link_id is not None
+
+
+async def test_delivery_photo_caption_reserves_cta_space(
+    session, session_factory, monkeypatch, tmp_path
+) -> None:
+    """Delivery-side reserve (D-035 Этап C, QA D2): a photo publication
+    approved BEFORE its photo/body configuration (crafted row — the request
+    path now blocks this case) still delivers the CTA deep link intact and
+    never cuts it off mid-URL."""
+    from app.services.media_storage import save_media_file
+    from app.models.marketing import ShareLink
+    from app.core.config import get_settings
+    from app.services.links import generate_share_link_code as _gen
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
+    channel = await make_channel(session, code="telegram_cta8", chat_id="@cta8")
+
+    async def craft(body: str, code: str) -> tuple[ShareLink, ContentPublication]:
+        item = await make_item(session, body=body, external_url=f"https://example.com/{code}")
+        key = save_media_file(item.id, f"{code}.jpg", b"x")
+        session.add(MediaAsset(
+            content_item_id=item.id, file_key=key, rights_status="confirmed",
+        ))
+        link = ShareLink(
+            code=_gen(), source="publication", campaign=f"content-{item.id}",
+            language=None, referrer_type="system", is_active=True,
+        )
+        session.add(link)
+        await session.flush()
+        publication = ContentPublication(
+            content_item_id=item.id, channel_id=channel.id, mode="auto",
+            status="approved", cta_text="Подробности в боте",
+            cta_share_link_id=link.id,
+        )
+        session.add(publication)
+        await session.commit()
+        await session.refresh(publication)
+        return link, publication
+
+    # body fits into the window together with the CTA → delivered intact
+    link, publication = await craft(
+        "Красивые направления к отпуску. " * 20 + "независимый дистрибьютор",
+        "cta8",
+    )
+
+    captured: list[str] = []
+
+    class PhotoBot:
+        async def send_message(self, chat_id, text):  # pragma: no cover
+            raise AssertionError("photo post must use send_photo")
+
+        async def send_photo(self, chat_id, photo, caption=None):
+            captured.append(caption)
+            return FakeMessage()
+
+        async def send_media_group(self, chat_id, media):  # pragma: no cover
+            raise AssertionError("single photo must use send_photo")
+
+    outcome = await process_pending_publications(PhotoBot(), session_factory)
+    assert outcome == {"delivered": 1, "failed": 0}
+    caption = captured[0]
+    assert len(caption) <= 1024
+    assert caption.endswith(
+        f"Подробности в боте: "
+        f"https://t.me/{get_settings().bot_username}?start={link.code}"
+    )
+    assert "независимый дистрибьютор" in caption
+
+    # body does NOT fit with the CTA → delivery fails (attribution fail-safe),
+    # never a silent caption without the attribution marker
+    _link2, publication2 = await craft(
+        "Красивые направления к отпуску. " * 40 + "независимый дистрибьютор",
+        "cta8b",
+    )
+    outcome2 = await process_pending_publications(PhotoBot(), session_factory)
+    assert outcome2 == {"delivered": 0, "failed": 1}
+    row = (
+        await session.execute(
+            select(ContentPublication.blocked_reason).where(
+                ContentPublication.id == publication2.id
+            )
+        )
+    ).first()
+    assert "attribution" in row.blocked_reason
+
+
+async def test_reject_deactivates_cta_link(session) -> None:
+    """Rejecting a pending CTA publication soft-deactivates its link (QA
+    review: rejected publications must stop creating touch events)."""
+    from app.models.marketing import ShareLink
+
+    channel = await make_channel(session, code="telegram_cta9", chat_id="@cta9")
+    item = await make_item(session, body=CLEAN_TEXT,
+                           external_url="https://example.com/cta9")
+    publication = await request_publication(
+        session, item.id, None, channel.id, "manual_review", None,
+        cta_text="Начать",
+    )
+    assert publication.status == "pending"
+    rejected = await set_publication_status(
+        session, publication.id, "rejected", None
+    )
+    assert rejected is not None and rejected.status == "rejected"
+    link = (
+        await session.execute(
+            select(ShareLink).where(ShareLink.id == publication.cta_share_link_id)
+        )
+    ).scalar_one()
+    assert link.is_active is False

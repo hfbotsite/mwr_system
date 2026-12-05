@@ -19,13 +19,15 @@ The caller owns authentication; these functions contain no Telegram I/O
 import json
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.audience import AiResult
+from app.models.marketing import ShareLink
 from app.models.content import (
     ContentItem,
     ContentPublication,
@@ -42,6 +44,9 @@ CLASSIFIER_MODEL = "content-classifier-v1"
 # published, so compliance gates that scan the full text must also hold
 # inside it (attribution gate below).
 TELEGRAM_CAPTION_LIMIT = 1024
+# Telegram message limit for text-only posts (delivery must never exceed it,
+# otherwise the publication enters an unfixable failed/retry loop).
+TELEGRAM_MESSAGE_LIMIT = 4096
 # Telegram media-group limit (MVP-014): 2–10 photos go out as one group;
 # the upload endpoint enforces the same cap per content item.
 MAX_PHOTOS_PER_POST = 10
@@ -66,18 +71,145 @@ INCOME_CLAIM_PATTERNS = [
 ATTRIBUTION_MARKERS = ["independent distributor", "независим"]
 
 # Classification keyword baseline (deterministic; topics from ТЗ §4.11
-# 'определение темы, аудитории и типа публикации').
+# 'определение темы, аудитории и типа публикации' + the six editorial
+# categories of the channel content model (D-035 §4, Этап D)). The six
+# channel categories are checked FIRST — on equal match counts they win
+# over the coarse legacy topics (travel/membership/business), which remain
+# as fallback and map onto the six buckets via LEGACY_TOPIC_BUCKET.
 TOPIC_KEYWORDS: dict[str, list[str]] = {
-    "travel": ["путешеств", "отел", "тур", "перелет", "курорт", "направлен", "travel", "hotel", "flight", "resort", "destination"],
-    "membership": ["членств", "клуб", "подписк", "скидк", "membership", "club", "subscription", "discount"],
-    "business": ["бизнес", "партнер", "команд", "доход", "заработ", "business", "partner", "team", "income"],
+    # Channel content model (D-035 §4): destinations 30 / hotels 20 /
+    # tips 15 / travel_advantage 15 / stories 10 / partnership 10.
+    "destinations": ["направлен", "стран", "город", "столиц", "маршрут", "destination", "country", "cities", "routes", "itinerary"],
+    "hotels": ["отел", "курорт", "отдых", "тур", "hotel", "resort", "vacation", "holiday"],
+    "tips": ["совет", "планиров", "лайфхак", "чек-лист", "виза", "багаж", "tips", "planning", "checklist", "visa", "luggage"],
+    "travel_advantage": ["travel advantage", "членств", "клуб", "подписк", "скидк", "membership", "club", "subscription", "discount"],
+    "stories": ["истори", "опыт", "впечатлен", "отзыв", "дневник", "stories", "experience", "diary"],
+    "partnership": ["партнер", "команд", "бизнес", "доход", "заработ", "partner", "team", "income"],
+    # Coarse legacy topics (ТЗ §4.11 baseline) — fallback buckets; kept
+    # empty: their keywords moved into the six channel categories, and old
+    # DB rows map onto them via LEGACY_TOPIC_BUCKET (D-035 Этап D).
+    "travel": ["путешеств", "перелет", "flight", "travel"],
+    "membership": [],
+    "business": [],
 }
 
 AUDIENCE_BY_TOPIC = {
+    "destinations": "customer",
+    "hotels": "customer",
+    "tips": "customer",
+    "travel_advantage": "customer",
+    "stories": "customer",
+    "partnership": "partner",
     "travel": "customer",
     "membership": "customer",
     "business": "partner",
 }
+
+# Channel content model (D-035 §4, Этап D): target editorial shares of the
+# channel; the actual mix is analyzed via classifier topics
+# (GET /analytics/content-mix). RU labels are owner-facing (UI).
+CHANNEL_CONTENT_TARGETS: list[dict[str, object]] = [
+    {"category": "destinations", "target_pct": 30, "label_ru": "Направления, страны, города", "label_en": "Destinations, countries, cities"},
+    {"category": "hotels", "target_pct": 20, "label_ru": "Отели, отдых, туристические идеи", "label_en": "Hotels, vacation, travel ideas"},
+    {"category": "tips", "target_pct": 15, "label_ru": "Полезные советы и планирование поездок", "label_en": "Travel tips and planning"},
+    {"category": "travel_advantage", "target_pct": 15, "label_ru": "Travel Advantage и возможности клуба", "label_en": "Travel Advantage and club benefits"},
+    {"category": "stories", "target_pct": 10, "label_ru": "Истории путешественников и опыт", "label_en": "Traveler stories and experience"},
+    {"category": "partnership", "target_pct": 10, "label_ru": "Партнёрская модель и развитие команды", "label_en": "Partnership model and team building"},
+]
+
+# Legacy coarse topics (pre-D-035 data) map onto the six channel buckets.
+LEGACY_TOPIC_BUCKET: dict[str, str] = {
+    "travel": "destinations",
+    "membership": "travel_advantage",
+    "business": "partnership",
+}
+
+# Auto-reminders of the channel content model (owner request 05.12.2026,
+# D-037): when the delivered mix deviates from the target shares, a task
+# for TODAY assigned to the owner role is created in the organizer
+# (SchedulerTask). Fire conditions are deliberately conservative:
+# below MIN_TOTAL publications in the window the mix is noise, not signal.
+MIX_REMINDER_MIN_TOTAL = 5
+MIX_REMINDER_UNCAT_PCT = 30.0
+MIX_REMINDER_MARKER = "auto-rule:content-mix"
+
+
+async def generate_mix_reminders(
+    session: AsyncSession,
+    mix: dict,
+    actor_id: int | None,
+    today: Optional[date] = None,
+) -> list:
+    """Create organizer reminders for content-mix deviations (D-037).
+
+    Rules (per window of the mix):
+    * a category with target_pct >= 10 whose actual share fell below HALF
+      of its target (e.g. partnership 0% at target 10% → «партнёрских
+      публикаций мало») — one task per category;
+    * uncategorized share above MIX_REMINDER_UNCAT_PCT — ask to classify
+      materials in the Studio (the mix depends on classifier topics).
+
+    Dedupe: at most ONE task per rule marker per day (even a done task
+    blocks re-creation — one reminder per rule per day). The day's reminder
+    set is frozen by the FIRST fetch that created tasks: later fetches with
+    different windows/languages only see the dedupe and add nothing. Tasks go to the
+    OWNER ROLE (all owner users see them in «Задачи мне»); the created_by
+    audit field records the principal whose dashboard fetch created the
+    task. The task_date uses the server-local date (UTC on the stand)."""
+    from app.models.content import SchedulerTask
+
+    today = today or date.today()
+    total = mix.get("total") or 0
+    if total < MIX_REMINDER_MIN_TOTAL:
+        return []
+
+    created: list = []
+    for row in mix.get("items", []):
+        category = row.get("category")
+        count = row.get("count") or 0
+        actual = row.get("actual_pct") or 0.0
+        target = row.get("target_pct") or 0
+        if category == "uncategorized":
+            if total and (count * 100 / total) > MIX_REMINDER_UNCAT_PCT:
+                marker = f"{MIX_REMINDER_MARKER}:uncategorized"
+                title = (
+                    "Контентная модель: "
+                    f"{count} материалов без категории ({actual}%) — "
+                    "классифицируйте материалы в Студии"
+                )
+            else:
+                continue
+        else:
+            if target < 10 or actual >= target / 2:
+                continue
+            marker = f"{MIX_REMINDER_MARKER}:{category}"
+            title = (
+                f"Контентная модель: «{row.get('label_ru')}» ниже цели — "
+                f"{actual}% при цели {target}%"
+            )
+        exists = await session.scalar(
+            select(SchedulerTask.id).where(
+                SchedulerTask.task_date == today,
+                SchedulerTask.assignee_role_code == "owner",
+                SchedulerTask.note.like(f"%{marker}%"),
+            )
+        )
+        if exists is not None:
+            continue
+        task = SchedulerTask(
+            title=title[:200],
+            note=(f"{marker} | Создано автоматически по контентной модели "
+                  f"канала (D-035 §4). Окно: {mix.get('window_days')} дн., "
+                  f"публикаций: {total}."),
+            task_date=today,
+            assignee_role_code="owner",
+            created_by=actor_id,
+        )
+        session.add(task)
+        created.append(task)
+    if created:
+        await session.commit()
+    return created
 
 CLASSIFICATION_MIN_MATCHES = 1
 
@@ -97,6 +229,16 @@ def _scan_income_claims(text: str) -> Optional[str]:
 def _has_attribution(text: str) -> bool:
     normalized = _normalize(text)
     return any(marker in normalized for marker in ATTRIBUTION_MARKERS)
+
+
+def _cta_suffix_reserve(cta_len: int) -> int:
+    """Worst-case length of the appended CTA line ("\n\n{cta}: {url}",
+    D-035 Этап C) — used to reserve space inside the Telegram limits so the
+    deep link can never be cut off mid-URL."""
+    from app.services.links import CODE_LENGTH
+
+    bot_username = get_settings().bot_username
+    return 2 + cta_len + 2 + len(f"https://t.me/{bot_username}?start=") + CODE_LENGTH
 
 
 def classify_content(
@@ -336,13 +478,18 @@ async def request_publication(
     channel_id: int,
     mode: str,
     created_by: int | None,
+    cta_text: str | None = None,
 ) -> ContentPublication:
     """Create a publication attempt and apply the compliance gates.
 
     auto          -> 'approved' when all gates pass, else 'blocked'
     conditional   -> 'pending' (approval required), blocked on hard gates
     manual_review -> 'pending' always (the review IS the gate)
-    """
+
+    With ``cta_text`` (D-035 Этап C) a campaign share link is created and
+    its deep link is appended to the delivered message after the body —
+    returns are tracked as TouchEvents on that link (D-015)."""
+
     item = (
         await session.execute(
             select(ContentItem).where(ContentItem.id == content_item_id)
@@ -375,8 +522,35 @@ async def request_publication(
     source_title = translation.title if translation is not None else item.title
     reasons = await run_gates(session, item, text, source_title)
 
+    cta_text = (cta_text or "").strip() or None
+    if cta_text:
+        # The CTA line becomes part of the published message, so the
+        # income-claims gate MUST scan it too (invariant 4; QA gate D1).
+        claim = _scan_income_claims(cta_text)
+        if claim:
+            reasons.append(
+                f"income claims detected in CTA ({claim}) — manual_review only"
+            )
+        # Photo posts: the CTA line must fit inside the caption window next
+        # to the body, or the deep link would be cut off mid-URL (QA D2).
+        confirmed_photo = (
+            await session.execute(
+                select(MediaAsset.id).where(
+                    MediaAsset.content_item_id == item.id,
+                    MediaAsset.rights_status == "confirmed",
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if confirmed_photo is not None and (
+            len(f"{source_title}\n\n{text}") + _cta_suffix_reserve(len(cta_text))
+            > TELEGRAM_CAPTION_LIMIT
+        ):
+            reasons.append("cta beyond photo caption limit — shorten the text")
+
     hard_block = any(
-        "income claims" in reason or "attribution" in reason
+        "income claims" in reason
+        or "attribution" in reason
+        or "cta beyond" in reason
         for reason in reasons
     )
     soft_block = any("media rights" in reason for reason in reasons)
@@ -397,6 +571,37 @@ async def request_publication(
         status = "pending"
         blocked_reason = "; ".join(reasons) or None
 
+    if any("cta beyond" in reason for reason in reasons):
+        # Hard technical/compliance limit in EVERY mode (incl. manual_review):
+        # a photo post with a CTA whose body leaves no room for the link
+        # inside the 1024-char caption window would deliver with either the
+        # attribution marker or the deep link cut off (invariant 2). A
+        # Telegram limit cannot be approved by a human — only shorter text
+        # fixes it (D-035 Этап C, QA gate D2).
+        status = "blocked"
+        blocked_reason = "; ".join(reasons)
+
+    cta_share_link_id: int | None = None
+    if cta_text and status != "blocked":
+        # Этап C (D-035): the CTA deep link IS a campaign share link —
+        # touches/leads via it are attributed per D-015 (system → Central).
+        # A blocked publication is terminal and never delivers, so no link
+        # is created for it (no orphaned active campaign link).
+        from app.services.links import generate_share_link_code
+
+        link = ShareLink(
+            code=generate_share_link_code(),
+            source="publication",
+            campaign=f"content-{content_item_id}",
+            language=channel.language,
+            referrer_type="system",
+            is_active=True,
+            created_by=created_by,
+        )
+        session.add(link)
+        await session.flush()
+        cta_share_link_id = link.id
+
     publication = ContentPublication(
         content_item_id=content_item_id,
         translation_id=translation_id,
@@ -405,6 +610,8 @@ async def request_publication(
         status=status,
         blocked_reason=blocked_reason,
         created_by=created_by,
+        cta_text=cta_text,
+        cta_share_link_id=cta_share_link_id,
     )
     session.add(publication)
     await session.commit()
@@ -433,6 +640,19 @@ async def set_publication_status(
     publication.status = status
     if actor_id is not None:
         publication.updated_at = datetime.now(timezone.utc)
+    if status == "rejected" and publication.cta_share_link_id is not None:
+        # Soft-deactivate the campaign link: a rejected publication never
+        # delivers, so its CTA deep link must stop creating touch events
+        # (ShareLink deactivation semantics, D-015).
+        link = (
+            await session.execute(
+                select(ShareLink).where(
+                    ShareLink.id == publication.cta_share_link_id
+                )
+            )
+        ).scalar_one_or_none()
+        if link is not None:
+            link.is_active = False
     await session.commit()
     await session.refresh(publication)
     return publication
@@ -501,6 +721,39 @@ async def process_pending_publications(
                 )
             ).scalar_one_or_none() if publication.translation_id is not None else None
             text = _publication_text(publication, item, translation)
+            # CTA deep link (D-035 Этап C): the campaign line is appended
+            # AFTER the body, so the attribution position inside the caption
+            # window is unchanged (the gate checked it at request time).
+            cta_suffix = ""
+            if publication.cta_text and publication.cta_share_link_id is not None:
+                cta_link = (
+                    await db.execute(
+                        select(ShareLink).where(
+                            ShareLink.id == publication.cta_share_link_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                if cta_link is not None and cta_link.is_active:
+                    bot_username = get_settings().bot_username
+                    cta_suffix = (
+                        "\n\n"
+                        + f"{publication.cta_text}: "
+                        + f"https://t.me/{bot_username}?start={cta_link.code}"
+                    )
+
+            base_text = text
+
+            def _with_cta(limit: int) -> str:
+                """Body truncated to leave room for the CTA line, then the
+                CTA appended — the deep link is never cut off by the
+                Telegram caption/message limits."""
+                if not cta_suffix:
+                    return base_text[:limit]
+                return (
+                    base_text[: max(0, limit - len(cta_suffix))] + cta_suffix
+                )
+
+            text = _with_cta(TELEGRAM_MESSAGE_LIMIT)
             # Photo delivery (MVP-014): confirmed assets, NEWEST first
             # (highest id = most recent upload — re-uploading a fixed photo
             # heals a failed delivery via retry). 1 photo → send_photo,
@@ -524,6 +777,18 @@ async def process_pending_publications(
                 .all()
             )
             try:
+                if photos:
+                    # Fail-safe (invariant 2): the photo caption is only the
+                    # first 1024 chars — if the attribution marker falls
+                    # outside it (e.g. a publication approved before the
+                    # photo/body configuration changed), the post must NOT
+                    # go out silently without the attribution.
+                    caption = _with_cta(TELEGRAM_CAPTION_LIMIT)
+                    if not _has_attribution(caption):
+                        raise ValueError(
+                            "caption window would drop the attribution marker"
+                            " — shorten the text"
+                        )
                 if not photos:
                     message = await bot.send_message(
                         chat_id=channel.chat_id, text=text
@@ -540,7 +805,7 @@ async def process_pending_publications(
                     message = await bot.send_photo(
                         chat_id=channel.chat_id,
                         photo=FSInputFile(file_path),
-                        caption=text[:TELEGRAM_CAPTION_LIMIT],
+                        caption=caption,
                     )
                 else:
                     paths = []
@@ -554,9 +819,7 @@ async def process_pending_publications(
                     media = [
                         InputMediaPhoto(
                             media=FSInputFile(path),
-                            caption=(
-                                text[:TELEGRAM_CAPTION_LIMIT] if i == 0 else None
-                            ),
+                            caption=(caption if i == 0 else None),
                         )
                         for i, path in enumerate(paths)
                     ]

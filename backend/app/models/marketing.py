@@ -35,6 +35,7 @@ LINK_SOURCES = (
     "telegram",
     "seo",
     "forum",
+    "publication",  # CTA campaign link of a content publication (D-035 Этап C)
     "other",
 )
 # 'direct' never appears on a share link — it is the no-link case in

@@ -10,6 +10,7 @@ from app.models.content import (
     ContentTranslation,
     MediaAsset,
     PublishingChannel,
+    SchedulerTask,
 )
 from app.models.crm import (
     FunnelStage,
@@ -75,4 +76,5 @@ __all__ = [
     "PublishingChannel",
     "ContentPublication",
     "CampaignExpense",
+    "SchedulerTask",
 ]

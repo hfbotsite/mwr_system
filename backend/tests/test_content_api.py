@@ -105,7 +105,8 @@ async def test_items_manual_create_classify(client: httpx.AsyncClient) -> None:
         headers=bearer(cm["token"]),
     )
     assert classify.status_code == 200
-    assert classify.json()["topic"] == "travel"
+    # D-035 Этап D: channel categories first — hotels instead of coarse travel
+    assert classify.json()["topic"] == "hotels"
     assert classify.json()["status"] == "classified"
     assert (
         await client.get(f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"]))
@@ -665,3 +666,84 @@ async def test_content_item_delete(client: httpx.AsyncClient, session) -> None:
         )
     ).scalars().all()
     assert tr_rows == []
+
+
+async def test_publication_cta_roundtrip_and_returns(
+    client: httpx.AsyncClient, session
+) -> None:
+    """CTA (D-035 Этап C): PublicationIn.cta_text is stored, a campaign
+    ShareLink is created, and list_publications reports cta_returns from
+    TouchEvents through that link."""
+    from sqlalchemy import select as sa_select
+
+    from app.models.marketing import ShareLink, TouchEvent
+
+    cm = await make_content_manager(client, "cm-cta@example.com")
+    item = await client.post(
+        "/api/v1/content/items",
+        json={
+            "title": "CTA пост",
+            "body_text": "Отдых с историей. Материал подготовлен независимым дистрибьютором.",
+            "language": "ru",
+        },
+        headers=bearer(cm["token"]),
+    )
+    item_id = item.json()["id"]
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": "tg_cta", "chat_id": "@tgi_cta", "language": "ru"},
+        headers=bearer(cm["token"]),
+    )
+    channel_id = channel.json()["id"]
+
+    created = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel_id,
+              "mode": "auto", "cta_text": "Подробности в боте"},
+        headers=bearer(cm["token"]),
+    )
+    assert created.status_code == 201
+    body = created.json()
+    assert body["cta_text"] == "Подробности в боте"
+    assert body["cta_returns"] == 0
+
+    link = (
+        await session.execute(
+            sa_select(ShareLink).where(ShareLink.campaign == f"content-{item_id}")
+        )
+    ).scalar_one()
+    assert link.source == "publication" and link.language == "ru"
+    for tg in (101, 202):
+        session.add(TouchEvent(
+            share_link_id=link.id, telegram_user_id=tg,
+            raw_payload=f"start={link.code}", source="publication",
+        ))
+    await session.commit()
+
+    listed = await client.get(
+        "/api/v1/content/publications", headers=bearer(cm["token"])
+    )
+    assert listed.status_code == 200
+    row = next(
+        r for r in listed.json()["items"] if r["id"] == body["id"]
+    )
+    assert row["cta_text"] == "Подробности в боте" and row["cta_returns"] == 2
+
+    # publication WITHOUT cta stays untouched
+    plain = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel_id, "mode": "auto"},
+        headers=bearer(cm["token"]),
+    )
+    assert plain.status_code == 201
+    pbody = plain.json()
+    assert pbody["cta_text"] is None and pbody["cta_returns"] == 0
+
+    # cta_text longer than 120 chars is rejected by validation
+    too_long = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item_id, "channel_id": channel_id,
+              "mode": "auto", "cta_text": "x" * 121},
+        headers=bearer(cm["token"]),
+    )
+    assert too_long.status_code == 422

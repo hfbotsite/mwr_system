@@ -12,15 +12,20 @@ REPORTING.md rule: facts, not cached hypotheses).
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import logging
+
 from fastapi import APIRouter, Depends, Query
+from aiogram.client.session.aiohttp import AiohttpSession
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
+from app.core.config import get_settings
 from app.core.db import get_session
 from app.models.content import (
     CampaignExpense,
     ContentPublication,
+    ContentItem,
     ContentSource,
     ContentTranslation,
     MediaAsset,
@@ -30,6 +35,11 @@ from app.models.crm import FunnelStage, Lead, Team, UserFunnelStageHistory
 from app.models.identity import Role, User, UserRole
 from app.models.identity import TelegramAccount
 from app.models.marketing import ShareLink, TouchEvent
+from app.services.content import (
+    CHANNEL_CONTENT_TARGETS,
+    LEGACY_TOPIC_BUCKET,
+    generate_mix_reminders,
+)
 from app.models.audience import AiResult, Intent, UserIntent
 from app.models.registration import Consultation, RegistrationVerification
 from app.models.security import Consent
@@ -42,6 +52,8 @@ from app.services.access import (
 )
 
 router = APIRouter()
+
+logger = logging.getLogger("tgi.analytics")
 
 
 async def _scope_user_ids(
@@ -704,3 +716,268 @@ async def geo_country_users(
             }
         )
     return {"country_code": country_code.upper(), "total": len(items), "items": items}
+
+
+# --- Audience categories (D-035 Этап B, owner request 03.12.2026) -----------
+
+
+@router.get("/analytics/acquisition",
+            dependencies=[Depends(require_permission("analytics:read"))])
+async def acquisition_summary(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Three audience categories of the acquisition model (D-035 §3):
+
+    * Channel Audience — `getChatMemberCount` per active Telegram channel
+      (Telegram does not expose the subscriber list, only the count and
+      per-user membership); ``null`` when BOT_TOKEN is not configured.
+    * Bot Users — distinct users that launched the bot (TelegramAccount).
+    * Qualified Leads — distinct users with a declared intent (UserIntent).
+
+    Global aggregates (no personal data); channel subscriber counts come
+    from Telegram live — every call may differ."""
+    # Channel Audience: live Telegram counts for active channels.
+    channels = (
+        await session.execute(
+            select(PublishingChannel)
+            .where(
+                PublishingChannel.kind == "telegram",
+                PublishingChannel.is_active.is_(True),
+            )
+            .order_by(PublishingChannel.id)
+        )
+    ).scalars().all()
+
+    settings = get_settings()
+    bot_token = settings.bot_token
+    subscribers: dict[int, int | None] = {}
+    telegram_error: str | None = None
+    bot: Bot | None = None
+    if bot_token:
+        from aiogram import Bot
+
+        try:
+            # A short session timeout keeps the request bounded even if
+            # Telegram is slow (review D-035 Этап B P2-2).
+            bot = Bot(
+                token=bot_token,
+                session=AiohttpSession(timeout=10),
+            )
+            failed = 0
+            for channel in channels:
+                try:
+                    subscribers[channel.id] = (
+                        await bot.get_chat_member_count(channel.chat_id)
+                    )
+                except Exception as exc:  # noqa: BLE001 — one bad channel must
+                    # not break the whole summary; its count becomes null.
+                    logger.warning(
+                        "getChatMemberCount failed for %s: %s",
+                        channel.code,
+                        exc,
+                    )
+                    subscribers[channel.id] = None
+                    failed += 1
+            if channels and failed == len(channels):
+                # Every live call failed with a valid-format token → the
+                # Telegram API itself is unreachable; explain the «н/д»s
+                # (review D-035 Этап B P2-1).
+                telegram_error = (
+                    "Telegram API недоступен — счётчик подписчиков "
+                    "временно недоступен"
+                )
+        except Exception as exc:  # noqa: BLE001 — a malformed token or a
+            # Telegram-wide failure degrades to null counts, never a 500
+            # (review D-035 Этап B P2-1). The message is stable — exception
+            # payloads are logged, never echoed to the UI.
+            logger.warning("Audience Telegram call failed: %s", exc)
+            telegram_error = "Telegram недоступен — счётчик подписчиков недоступен"
+            subscribers = {channel.id: None for channel in channels}
+        finally:
+            if bot is not None:
+                await bot.session.close()
+    else:
+        telegram_error = "BOT_TOKEN не настроен — счётчик подписчиков недоступен"
+
+    # Bot Users: distinct users that launched the bot (Telegram account).
+    bot_users = (
+        await session.execute(
+            select(func.count(func.distinct(TelegramAccount.user_id)))
+        )
+    ).scalar_one()
+
+    # Qualified Leads: distinct users with a declared intent (MVP-005
+    # self-declaration / AI proposal confirmed — the current-state table).
+    qualified_leads = (
+        await session.execute(
+            select(func.count(func.distinct(UserIntent.user_id)))
+        )
+    ).scalar_one()
+
+    channel_rows = [
+        {
+            "channel_id": channel.id,
+            "code": channel.code,
+            "language": channel.language,
+            "subscribers": subscribers.get(channel.id),
+        }
+        for channel in channels
+    ]
+    return {
+        "bot_users": bot_users,
+        "qualified_leads": qualified_leads,
+        "telegram_available": bot_token != "",
+        "telegram_error": telegram_error,
+        "channels": channel_rows,
+    }
+
+@router.get("/analytics/content-mix",
+            dependencies=[Depends(require_permission("analytics:read"))])
+async def content_mix(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+    language: str | None = Query(None, pattern="^(ru|en)$"),
+    days: int = Query(30, ge=0, le=365),
+) -> dict:
+    """Editorial content mix of the channel vs the target shares of the
+    content model (D-035 §4, Этап D).
+
+    Counts DELIVERED publications (status='published') grouped by the
+    classifier topic bucket of the content item over the window (days=0 →
+    all time), optionally per channel language. The six channel categories
+    are the target buckets; legacy coarse topics map onto them; items the
+    classifier could not categorize land in 'uncategorized' (target 0).
+
+    Aggregates only — no personal data.
+
+    Per category the response also carries ``returns`` — touch events
+    through the publications' CTA campaign links (D-035 Этап C), grouped
+    by the material's category; the window applies to the touch time, so a
+    link delivered earlier may still collect returns inside the window.
+    Deviations from the target shares generate auto-reminders in the
+    organizer (one task per rule per day, D-037) — failures are logged and
+    never break the analytics response."""
+    buckets = {row["category"]: row for row in CHANNEL_CONTENT_TARGETS}
+
+    filters = [ContentPublication.status == "published"]
+    if language:
+        filters.append(PublishingChannel.language == language)
+    if days > 0:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        filters.append(ContentPublication.published_at >= cutoff)
+
+    rows = (
+        await session.execute(
+            select(ContentItem.topic, func.count())
+            .select_from(ContentPublication)
+            .join(PublishingChannel, PublishingChannel.id == ContentPublication.channel_id)
+            .join(ContentItem, ContentItem.id == ContentPublication.content_item_id)
+            .where(*filters)
+            .group_by(ContentItem.topic)
+        )
+    ).all()
+
+    counts: dict[str, int] = {}
+    for topic, count in rows:
+        if topic is None:
+            bucket = "uncategorized"
+        elif topic in buckets:
+            bucket = topic
+        else:
+            bucket = LEGACY_TOPIC_BUCKET.get(topic, "uncategorized")
+        counts[bucket] = counts.get(bucket, 0) + count
+    total = sum(counts.values())
+
+    # Returns per category (D-035): touch events through the campaign CTA
+    # links of delivered publications, window on the touch time.
+    touch_filters = [ContentPublication.status == "published"]
+    if language:
+        touch_filters.append(PublishingChannel.language == language)
+    if days > 0:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        touch_filters.append(TouchEvent.created_at >= cutoff)
+    touch_rows = (
+        await session.execute(
+            select(ContentItem.topic, func.count())
+            .select_from(TouchEvent)
+            .join(ShareLink, ShareLink.id == TouchEvent.share_link_id)
+            .join(
+                ContentPublication,
+                ContentPublication.cta_share_link_id == ShareLink.id,
+            )
+            .join(
+                PublishingChannel,
+                PublishingChannel.id == ContentPublication.channel_id,
+            )
+            .join(ContentItem, ContentItem.id == ContentPublication.content_item_id)
+            .where(*touch_filters)
+            .group_by(ContentItem.topic)
+        )
+    ).all()
+    returns: dict[str, int] = {}
+    for topic, count in touch_rows:
+        if topic is None:
+            bucket = "uncategorized"
+        elif topic in buckets:
+            bucket = topic
+        else:
+            bucket = LEGACY_TOPIC_BUCKET.get(topic, "uncategorized")
+        returns[bucket] = returns.get(bucket, 0) + count
+    total_returns = sum(returns.values())
+
+    items = []
+    for row in CHANNEL_CONTENT_TARGETS:
+        count = counts.get(row["category"], 0)
+        cat_returns = returns.get(row["category"], 0)
+        items.append({
+            "category": row["category"],
+            "label_ru": row["label_ru"],
+            "label_en": row["label_en"],
+            "count": count,
+            "actual_pct": round(count * 100 / total, 1) if total else 0.0,
+            "target_pct": row["target_pct"],
+            "returns": cat_returns,
+            "returns_pct": (
+                round(cat_returns * 100 / total_returns, 1)
+                if total_returns
+                else 0.0
+            ),
+        })
+    uncategorized = counts.get("uncategorized", 0)
+    uncategorized_returns = returns.get("uncategorized", 0)
+    if uncategorized or uncategorized_returns:
+        items.append({
+            "category": "uncategorized",
+            "label_ru": "Без категории",
+            "label_en": "Uncategorized",
+            "count": uncategorized,
+            "actual_pct": round(uncategorized * 100 / total, 1) if total else 0.0,
+            "target_pct": 0,
+            "returns": uncategorized_returns,
+            "returns_pct": (
+                round(uncategorized_returns * 100 / total_returns, 1)
+                if total_returns
+                else 0.0
+            ),
+        })
+    result = {
+        "total": total,
+        "total_returns": total_returns,
+        "window_days": days,
+        "language": language,
+        "items": items,
+    }
+
+    # Auto-reminders (D-037): mix deviations → organizer task for today,
+    # assigned to the owner role. Must never break the analytics response.
+    actor_id = (
+        None
+        if principal is None or isinstance(principal, ServicePrincipal)
+        else principal.user.id
+    )
+    try:
+        await generate_mix_reminders(session, result, actor_id)
+    except Exception:  # noqa: BLE001 — the reminder is best-effort UI sugar
+        logger.exception("content-mix reminder generation failed")
+    return result

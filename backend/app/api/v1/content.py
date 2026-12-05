@@ -7,16 +7,22 @@ bot outbox loop (process_pending_publications).
 
 import json
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.auth import Principal, ServicePrincipal, get_principal, require_permission
+from app.core.auth import (
+    Principal,
+    ServicePrincipal,
+    get_principal,
+    require_permission,
+    user_permissions,
+)
 from app.core.db import get_session, get_session_factory, get_session_factory
 from app.models.audience import AiResult
 from app.models.content import (
@@ -27,8 +33,15 @@ from app.models.content import (
     ContentTranslation,
     MediaAsset,
     PublishingChannel,
+    SchedulerTask,
 )
+from app.models.identity import Role, User
 from app.models.marketing import ShareLink
+from app.services.access import (
+    managed_team_ids,
+    managed_team_user_ids,
+    user_role_codes,
+)
 from app.schemas.expenses import ExpenseIn, ExpenseOut
 from app.schemas.content import (
     AiDraftIn,
@@ -49,6 +62,10 @@ from app.schemas.content import (
     PublicationIn,
     PublicationListOut,
     PublicationOut,
+    SchedulerTaskIn,
+    SchedulerTaskOut,
+    SchedulerTaskPatch,
+    SchedulerSummaryOut,
     SourceIn,
     SourceOut,
     SourcePatch,
@@ -381,6 +398,7 @@ async def generate_post_text(
                 {
                     "language": payload.language,
                     "tokens": result["tokens"],
+                    "title": result["title"][:120],
                     "text": result["text"][:120],
                 },
                 ensure_ascii=False,
@@ -392,6 +410,7 @@ async def generate_post_text(
     )
     await session.commit()
     return {
+        "title": result["title"],
         "text": result["text"],
         "model": result["model"],
         "tokens": result["tokens"],
@@ -716,6 +735,7 @@ async def create_publication(
             payload.channel_id,
             payload.mode,
             _actor_id(principal),
+            cta_text=payload.cta_text,
         )
     except ValueError as exc:
         raise _value_error_422(exc) from exc
@@ -743,10 +763,26 @@ async def list_publications(
         .limit(limit)
         .offset(offset)
     )
-    return PublicationListOut(
-        total=total or 0,
-        items=[PublicationOut.model_validate(r) for r in rows.scalars().all()],
-    )
+    publications = rows.scalars().all()
+    # CTA returns (D-035 Этап C): TouchEvents through the campaign share link.
+    link_ids = {p.cta_share_link_id for p in publications if p.cta_share_link_id}
+    returns: dict[int, int] = {}
+    if link_ids:
+        from app.models.marketing import TouchEvent
+
+        counts = await session.execute(
+            select(TouchEvent.share_link_id, func.count())
+            .where(TouchEvent.share_link_id.in_(link_ids))
+            .group_by(TouchEvent.share_link_id)
+        )
+        returns = {lid: cnt for lid, cnt in counts.all()}
+    items = []
+    for r in publications:
+        out = PublicationOut.model_validate(r)
+        if r.cta_share_link_id is not None:
+            out.cta_returns = returns.get(r.cta_share_link_id, 0)
+        items.append(out)
+    return PublicationListOut(total=total or 0, items=items)
 
 
 @router.post("/content/publications/{publication_id}/approve",
@@ -876,3 +912,484 @@ async def create_expense(
     await session.commit()
     await session.refresh(expense)
     return ExpenseOut.model_validate(expense)
+
+
+# --- Post scheduler organizer tasks (D-033/D-034) ---------------------------
+#
+# Assignment rules (D-034, owner request 02.12.2026; self-assignment
+# explicitly confirmed by the owner):
+#   * service principal / content:manage — assign to anyone (a user and/or
+#     a role);
+#   * teams:manage (team manager) — only to users of the managed teams, no
+#     role assignment;
+#   * everyone else — self-assignment (and personal tasks without an
+#     assignee, visible to the creator only).
+# Visibility of the list: content:read → all tasks; otherwise tasks
+# assigned to me / my roles / created by me; team manager — tasks of the
+# managed teams. The assignee may toggle is_done on tasks assigned to
+# them; texts, dates and assignees change only per the rules above.
+
+
+def _is_service_principal(principal: Principal) -> bool:
+    return isinstance(principal, ServicePrincipal)
+
+
+async def _ensure_scheduler_channel(session: AsyncSession, channel_id: int) -> None:
+    channel = (
+        await session.execute(
+            select(PublishingChannel).where(PublishingChannel.id == channel_id)
+        )
+    ).scalar_one_or_none()
+    if channel is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Unknown channel id: {channel_id}",
+        )
+
+
+async def _ensure_scheduler_assignees(
+    session: AsyncSession,
+    assignee_user_id: int | None,
+    assignee_role_code: str | None,
+) -> None:
+    """The assignee user and role must exist (422 otherwise)."""
+    if assignee_user_id is not None:
+        user = (
+            await session.execute(select(User).where(User.id == assignee_user_id))
+        ).scalar_one_or_none()
+        if user is None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Unknown assignee user id: {assignee_user_id}",
+            )
+    if assignee_role_code is not None:
+        role = (
+            await session.execute(
+                select(Role).where(Role.code == assignee_role_code)
+            )
+        ).scalar_one_or_none()
+        if role is None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Unknown assignee role code: {assignee_role_code}",
+            )
+
+
+def _can_manage_tasks(principal: Principal) -> bool:
+    """Service principal or content:manage (owner / content_manager)."""
+    return _is_service_principal(principal) or (
+        "content:manage" in user_permissions(principal)
+    )
+
+
+async def _ensure_task_create_allowed(
+    principal: Principal,
+    session: AsyncSession,
+    payload: SchedulerTaskIn,
+) -> None:
+    """Assignment rules for a new task (D-034); raises 403 otherwise."""
+    if _can_manage_tasks(principal):
+        return
+    perms = user_permissions(principal)
+    if payload.assignee_role_code is not None:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Назначать задачи на роль может только владелец",
+        )
+    if payload.assignee_user_id is None or payload.assignee_user_id == principal.user.id:
+        return  # self-assignment / personal task
+    if "teams:manage" in perms:
+        team_users = await managed_team_user_ids(
+            session, await managed_team_ids(session, principal.user.id)
+        )
+        if payload.assignee_user_id in team_users:
+            return
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            detail="Можно поручать задачи только участникам ваших команд",
+        )
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        detail="Назначать задачи другим пользователям может владелец; себе — можно",
+    )
+
+
+async def _ensure_task_patch_allowed(
+    principal: Principal,
+    session: AsyncSession,
+    row: SchedulerTask,
+    payload: SchedulerTaskPatch,
+) -> None:
+    """Edit rules for an existing task (D-034); raises 403 otherwise."""
+    if _can_manage_tasks(principal):
+        return
+    perms = user_permissions(principal)
+    is_creator = row.created_by == principal.user.id
+    my_roles = user_role_codes(principal)
+    is_assignee = row.assignee_user_id == principal.user.id or (
+        row.assignee_role_code is not None and row.assignee_role_code in my_roles
+    )
+    is_tm = "teams:manage" in perms
+    if not (is_creator or is_assignee or is_tm):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет доступа к этой задаче")
+    if is_tm:
+        # Scope first (QA gate D-034): a team manager may touch only tasks
+        # he created or that are assigned to users of the managed teams —
+        # PATCH is id-addressed, the list scope does not protect it. A task
+        # assigned to the TM himself stays accessible (the assignee may
+        # always toggle done).
+        team_users = await managed_team_user_ids(
+            session, await managed_team_ids(session, principal.user.id)
+        )
+        in_scope = (
+            row.created_by == principal.user.id
+            or row.assignee_user_id == principal.user.id
+            or (
+                row.assignee_user_id is not None
+                and row.assignee_user_id in team_users
+            )
+        )
+        if not in_scope:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail="Можно изменять только задачи вашей команды",
+            )
+    assignee_change = (
+        "assignee_user_id" in payload.model_fields_set
+        and payload.assignee_user_id != row.assignee_user_id
+    ) or (
+        "assignee_role_code" in payload.model_fields_set
+        and payload.assignee_role_code != row.assignee_role_code
+    )
+    if is_tm:
+        if assignee_change and payload.assignee_role_code is not None:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail="Назначать задачи на роль может только владелец",
+            )
+        if (
+            "assignee_user_id" in payload.model_fields_set
+            and payload.assignee_user_id is not None
+            and payload.assignee_user_id not in team_users
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail="Можно поручать задачи только участникам ваших команд",
+            )
+        return
+    if is_creator:
+        if assignee_change:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail="Изменять исполнителя может владелец или руководитель команды",
+            )
+        return
+    if is_assignee:
+        # The assignee may only toggle is_done on the task.
+        if any(
+            f in payload.model_fields_set
+            for f in (
+                "title",
+                "task_date",
+                "note",
+                "channel_id",
+                "assignee_user_id",
+                "assignee_role_code",
+            )
+        ):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                detail="Исполнителю доступна только отметка выполнения",
+            )
+        return
+    raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет доступа к этой задаче")
+
+
+async def _ensure_task_delete_allowed(
+    principal: Principal, row: SchedulerTask
+) -> None:
+    """Delete: service principal / content:manage / the task creator."""
+    if _can_manage_tasks(principal):
+        return
+    if not _is_service_principal(principal) and row.created_by == principal.user.id:
+        return
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN,
+        detail="Удалить задачу может её автор или владелец",
+    )
+
+
+async def _scheduler_task_out(
+    session: AsyncSession, row: SchedulerTask
+) -> SchedulerTaskOut:
+    """Response with the resolved assignee display names."""
+    user_name = None
+    if row.assignee_user_id is not None:
+        user = (
+            await session.execute(
+                select(User).where(User.id == row.assignee_user_id)
+            )
+        ).scalar_one_or_none()
+        user_name = (user.display_name or user.email) if user else None
+    role_name = None
+    if row.assignee_role_code is not None:
+        role = (
+            await session.execute(
+                select(Role).where(Role.code == row.assignee_role_code)
+            )
+        ).scalar_one_or_none()
+        role_name = (role.name_ru or role.code) if role else None
+    return SchedulerTaskOut(
+        id=row.id,
+        title=row.title,
+        note=row.note,
+        task_date=row.task_date,
+        channel_id=row.channel_id,
+        is_done=row.is_done,
+        created_at=row.created_at,
+        created_by=row.created_by,
+        assignee_user_id=row.assignee_user_id,
+        assignee_role_code=row.assignee_role_code,
+        assignee_user_name=user_name,
+        assignee_role_name=role_name,
+    )
+
+
+@router.get("/content/scheduler/tasks",
+            response_model=list[SchedulerTaskOut],
+            dependencies=[Depends(get_principal)])
+async def list_scheduler_tasks(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+    date_from: date | None = Query(None, alias="from"),
+    date_to: date | None = Query(None, alias="to"),
+) -> list[SchedulerTaskOut]:
+    """Organizer tasks of the post scheduler, optionally limited to a date
+    range (the calendar asks for its visible grid span).
+
+    Visibility (D-034): content:read — all tasks; otherwise tasks assigned
+    to the principal (directly or via a role), created by the principal,
+    or — for a team manager — assigned to users of the managed teams."""
+    filters = []
+    if date_from is not None:
+        filters.append(SchedulerTask.task_date >= date_from)
+    if date_to is not None:
+        filters.append(SchedulerTask.task_date <= date_to)
+    if not _can_manage_tasks(principal) and (
+        "content:read" not in user_permissions(principal)
+    ):
+        conditions = [
+            SchedulerTask.assignee_user_id == principal.user.id,
+            SchedulerTask.created_by == principal.user.id,
+        ]
+        my_roles = user_role_codes(principal)
+        if my_roles:
+            conditions.append(SchedulerTask.assignee_role_code.in_(my_roles))
+        if "teams:manage" in user_permissions(principal):
+            team_users = await managed_team_user_ids(
+                session, await managed_team_ids(session, principal.user.id)
+            )
+            if team_users:
+                conditions.append(SchedulerTask.assignee_user_id.in_(team_users))
+        filters.append(or_(*conditions))
+    rows = (
+        await session.execute(
+            select(SchedulerTask)
+            .where(*filters)
+            .order_by(SchedulerTask.task_date, SchedulerTask.id)
+        )
+    ).scalars().all()
+    return [await _scheduler_task_out(session, r) for r in rows]
+
+
+@router.get("/content/scheduler/tasks/summary",
+            response_model=SchedulerSummaryOut,
+            dependencies=[Depends(get_principal)])
+async def scheduler_tasks_summary(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> SchedulerSummaryOut:
+    """Dashboard counters (D-034): my open tasks (due today / overdue /
+    until the end of the current week, Sunday inclusive) and the open tasks
+    of the subordinates.
+
+    «Мои» — tasks assigned to me directly or via one of my roles.
+    «Подчиненные» — per D-034: content:manage (owner / content_manager) —
+    ALL other users (everything the principal delegated); team_manager —
+    members of the managed teams; users without those rights have no
+    subordinates. Counted on the server (invariant 9)."""
+    today = date.today()
+    my_roles = user_role_codes(principal)
+    sub_ids: set[int] = set()
+    if _can_manage_tasks(principal):
+        # The owner / content manager delegated to anyone: every other user
+        # counts as a subordinate (owner request 02.12.2026 — a task assigned
+        # to a user outside any team must still be counted).
+        sub_ids = set(
+            await session.scalars(
+                select(User.id).where(User.id != principal.user.id)
+            )
+        )
+    elif not _is_service_principal(principal):
+        sub_ids = await managed_team_user_ids(
+            session, await managed_team_ids(session, principal.user.id)
+        )
+        sub_ids.discard(principal.user.id)
+
+    base = select(SchedulerTask).where(SchedulerTask.is_done.is_(False))
+    if not _can_manage_tasks(principal) and (
+        "content:read" not in user_permissions(principal)
+    ):
+        conditions = [SchedulerTask.assignee_user_id == principal.user.id]
+        if my_roles:
+            conditions.append(SchedulerTask.assignee_role_code.in_(my_roles))
+        conditions.append(SchedulerTask.created_by == principal.user.id)
+        base = base.where(or_(*conditions))
+
+    rows = (await session.execute(base)).scalars().all()
+    # End of the current week, Sunday inclusive (Monday-first week; if today
+    # is Sunday the window is just today).
+    week_end = today + timedelta(days=(6 - today.weekday()) % 7)
+    today_mine = overdue_mine = week_mine = 0
+    today_sub = overdue_sub = week_sub = 0
+    for row in rows:
+        is_mine = row.assignee_user_id == principal.user.id or (
+            row.assignee_role_code is not None
+            and row.assignee_role_code in my_roles
+        )
+        is_sub = row.assignee_user_id is not None and row.assignee_user_id in sub_ids
+        if is_mine:
+            if row.task_date == today:
+                today_mine += 1
+            elif row.task_date < today:
+                overdue_mine += 1
+            if today <= row.task_date <= week_end:
+                week_mine += 1
+        if is_sub:
+            if row.task_date == today:
+                today_sub += 1
+            elif row.task_date < today:
+                overdue_sub += 1
+            if today <= row.task_date <= week_end:
+                week_sub += 1
+    return SchedulerSummaryOut(
+        today_mine=today_mine,
+        overdue_mine=overdue_mine,
+        week_mine=week_mine,
+        today_subordinates=today_sub,
+        overdue_subordinates=overdue_sub,
+        week_subordinates=week_sub,
+        has_subordinates=bool(sub_ids),
+    )
+
+
+@router.post("/content/scheduler/tasks",
+             response_model=SchedulerTaskOut,
+             status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(get_principal)])
+async def create_scheduler_task(
+    payload: SchedulerTaskIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> SchedulerTaskOut:
+    """Add an organizer task (title + date, optional note, channel and
+    assignees per the D-034 rules — including self-assignment)."""
+    # Assignment rules first (QA gate D-034): the existence checks below
+    # must not leak channel/user ids to unauthorized callers.
+    await _ensure_task_create_allowed(principal, session, payload)
+    if payload.channel_id is not None:
+        await _ensure_scheduler_channel(session, payload.channel_id)
+    await _ensure_scheduler_assignees(
+        session, payload.assignee_user_id, payload.assignee_role_code
+    )
+    row = SchedulerTask(
+        title=payload.title,
+        note=payload.note,
+        task_date=payload.task_date,
+        channel_id=payload.channel_id,
+        assignee_user_id=payload.assignee_user_id,
+        assignee_role_code=payload.assignee_role_code,
+        created_by=_actor_id(principal),
+    )
+    session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return await _scheduler_task_out(session, row)
+
+
+@router.patch("/content/scheduler/tasks/{task_id}",
+              response_model=SchedulerTaskOut,
+              dependencies=[Depends(get_principal)])
+async def patch_scheduler_task(
+    task_id: int,
+    payload: SchedulerTaskPatch,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> SchedulerTaskOut:
+    """Partial update with the D-034 assignment rules: content:manage —
+    everything; the creator — their own task (assignees unchanged); the
+    team manager — tasks within the team scope; the assignee — only the
+    done toggle."""
+    row = (
+        await session.execute(
+            select(SchedulerTask).where(SchedulerTask.id == task_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found")
+    await _ensure_task_patch_allowed(principal, session, row, payload)
+    # Distinguish "field absent" from "field explicitly null" so the edit
+    # form can clear the optional links (note uses "" as its marker).
+    if "channel_id" in payload.model_fields_set and payload.channel_id is not None:
+        await _ensure_scheduler_channel(session, payload.channel_id)
+    if (
+        "assignee_user_id" in payload.model_fields_set
+        or "assignee_role_code" in payload.model_fields_set
+    ):
+        await _ensure_scheduler_assignees(
+            session,
+            payload.assignee_user_id
+            if "assignee_user_id" in payload.model_fields_set
+            else row.assignee_user_id,
+            payload.assignee_role_code
+            if "assignee_role_code" in payload.model_fields_set
+            else row.assignee_role_code,
+        )
+    if payload.title is not None:
+        row.title = payload.title
+    if payload.task_date is not None:
+        row.task_date = payload.task_date
+    if payload.note is not None:
+        row.note = payload.note or None
+    if "channel_id" in payload.model_fields_set:
+        row.channel_id = payload.channel_id
+    if "assignee_user_id" in payload.model_fields_set:
+        row.assignee_user_id = payload.assignee_user_id
+    if "assignee_role_code" in payload.model_fields_set:
+        row.assignee_role_code = payload.assignee_role_code
+    if payload.is_done is not None:
+        row.is_done = payload.is_done
+    await session.commit()
+    await session.refresh(row)
+    return await _scheduler_task_out(session, row)
+
+
+@router.delete("/content/scheduler/tasks/{task_id}",
+               dependencies=[Depends(get_principal)])
+async def delete_scheduler_task(
+    task_id: int,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Remove an organizer task: content:manage or the task creator."""
+    row = (
+        await session.execute(
+            select(SchedulerTask).where(SchedulerTask.id == task_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found")
+    await _ensure_task_delete_allowed(principal, row)
+    await session.delete(row)
+    await session.commit()
+    return {"deleted": task_id}

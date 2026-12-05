@@ -20,7 +20,6 @@ the deep-link payload is the opaque ``code``.
   deactivation — an inactive link is treated as direct by the bot).
 """
 
-import secrets
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, HTTPException, status
@@ -52,16 +51,15 @@ LINK_FORBIDDEN_DETAIL = "Access to this share link is denied"
 # owner / team_manager / service principals are unrestricted.
 SELF_REFERRER_ROLES = frozenset({"partner", "sales_manager"})
 
-# Unambiguous lowercase alphabet: no 0/o, 1/l/i (misreading-resistant for
-# copy-paste and voice). 29^10 is far beyond any realistic link volume.
-CODE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
-CODE_LENGTH = 10
+# Code generation moved to the service layer (app.services.links): services
+# must not import from the API layer (modular-monolith layering).
+from app.services.links import (  # noqa: E402
+    CODE_ALPHABET,
+    CODE_LENGTH,
+    generate_share_link_code,
+)
+
 _CODE_GENERATION_ATTEMPTS = 5
-
-
-def generate_share_link_code() -> str:
-    """Opaque deep-link payload (DEEP_LINKS.md §2): 10 unambiguous chars."""
-    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
 
 
 def share_link_url(link: ShareLink, settings: Settings) -> str:

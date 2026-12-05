@@ -13,8 +13,25 @@ interface Lead {
   created_at: string;
 }
 
+interface AudienceChannel {
+  channel_id: number;
+  code: string;
+  language: string | null;
+  subscribers: number | null;
+}
+
+interface AudienceSummary {
+  bot_users: number;
+  qualified_leads: number;
+  telegram_available: boolean;
+  telegram_error: string | null;
+  channels: AudienceChannel[];
+}
+
 export default function LeadsPage() {
   const [leads, setLeads] = useState<Lead[] | null>(null);
+  // Audience categories (D-035): hidden without analytics:read.
+  const [audience, setAudience] = useState<AudienceSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState("");
   const [newType, setNewType] = useState<"central" | "personal">("central");
@@ -64,8 +81,63 @@ export default function LeadsPage() {
     }
   }
 
+  // Audience categories (D-035): hidden without analytics:read.
+  useEffect(() => {
+    apiFetch<AudienceSummary>("/api/v1/analytics/acquisition")
+      .then(setAudience)
+      .catch(() => setAudience(null));
+  }, []);
+
   return (
     <div className="space-y-4">
+      {/* Аудитория (D-035): Channel Audience / Bot Users / Qualified Leads. */}
+      {audience && (
+        <div className="rounded-lg border bg-card p-4 shadow-sm">
+          <h2 className="mb-2 font-semibold">Аудитория</h2>
+          {audience.telegram_error && (
+            <div className="mb-2 text-xs text-muted-foreground">
+              {audience.telegram_error}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
+            {audience.channels.map((c) => (
+              <div key={c.channel_id} className="rounded-lg border p-3">
+                <div className="text-sm font-medium">
+                  {c.code}
+                  {c.language && (
+                    <span className="ml-1 text-xs text-muted-foreground">
+                      ({c.language})
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  Аудитория канала
+                </div>
+                <div className="text-2xl font-bold">
+                  {c.subscribers === null ? "н/д" : c.subscribers}
+                </div>
+              </div>
+            ))}
+            <div className="rounded-lg border p-3">
+              <div className="text-2xl font-bold text-primary">
+                {audience.bot_users}
+              </div>
+              <div className="text-sm text-muted-foreground">
+                Bot Users — запустили бота
+              </div>
+            </div>
+            <div className="rounded-lg border p-3">
+              <div className="text-2xl font-bold text-primary">
+                {audience.qualified_leads}
+              </div>
+              <div className="text-sm text-muted-foreground">
+                Qualified Leads — зафиксировали интерес
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <h1 className="text-xl font-semibold">Лиды (CRM)</h1>
       {error && <div className="text-destructive">{error}</div>}
       <div className="flex items-center gap-2 text-sm">

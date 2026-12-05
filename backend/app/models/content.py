@@ -16,9 +16,20 @@ scan; Independent Distributor attribution required for auto/conditional;
 media assets with rights_status != 'confirmed' block auto publication.
 """
 
-from datetime import datetime, time
+from datetime import date, datetime, time
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text, Time, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    Text,
+    Time,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
@@ -135,6 +146,11 @@ class ContentPublication(TimestampMixin, Base):
     """Append-only publication attempt with mode + gate outcome."""
 
     __tablename__ = "content_publications"
+    __table_args__ = (
+        # Explicit name = migration 0020 (create_all must match it exactly;
+        # index=True would generate ix_content_publications_cta_share_link_id).
+        Index("ix_content_publications_cta_link", "cta_share_link_id"),
+    )
 
     id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     content_item_id: Mapped[int] = mapped_column(
@@ -155,6 +171,13 @@ class ContentPublication(TimestampMixin, Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # CTA deep link (D-035 Этап C, owner request 03.12.2026): an optional
+    # call-to-action line appended to the delivered message, linking back to
+    # the bot through a campaign share link (returns tracked via TouchEvent).
+    cta_text: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    cta_share_link_id: Mapped[int | None] = mapped_column(
+        BIGINT_PK, ForeignKey("share_links.id", ondelete="SET NULL")
     )
 
 
@@ -179,3 +202,35 @@ class CampaignExpense(TimestampMixin, Base):
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )
+
+
+class SchedulerTask(TimestampMixin, Base):
+    """Organizer task of the post scheduler (D-033, owner request
+    02.12.2026): a simple planning record tied to a date and optionally to
+    a channel. First slice of the future Tasks module (ТЗ §4.13); assignees
+    (D-034) model a user and/or a role code — statuses beyond done/open are
+    deliberately not modeled yet."""
+
+    __tablename__ = "scheduler_tasks"
+    __table_args__ = (
+        Index("ix_scheduler_tasks_date", "task_date"),
+        Index("ix_scheduler_tasks_assignee", "assignee_user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    task_date: Mapped[date] = mapped_column(Date, nullable=False)
+    channel_id: Mapped[int | None] = mapped_column(
+        BIGINT_PK, ForeignKey("publishing_channels.id", ondelete="SET NULL")
+    )
+    is_done: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_by: Mapped[int | None] = mapped_column(
+        BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    # Assignees (D-034): a specific user and/or a role code (display-level
+    # reference without FK — custom roles are deletable, D-032).
+    assignee_user_id: Mapped[int | None] = mapped_column(
+        BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    assignee_role_code: Mapped[str | None] = mapped_column(String(32), nullable=True)

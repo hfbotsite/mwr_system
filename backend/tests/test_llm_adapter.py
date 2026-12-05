@@ -466,3 +466,105 @@ async def test_manual_deliver_not_duplicated_by_poller(
     outcome2 = await process_pending_publications(RecordingBot(), session_factory)
     assert outcome2 == {"delivered": 0, "failed": 0}
     assert sends == ["@dup"]  # exactly one Telegram send in total
+
+
+def _generation_provider(title: str | None, text: str) -> httpx.BaseTransport:
+    """Mock provider for the post-generation scenario."""
+
+    payload: dict[str, str] = {"text": text}
+    if title is not None:
+        payload["title"] = title
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/chat/completions")
+        assert request.headers["Authorization"].startswith("Bearer ")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(payload, ensure_ascii=False)
+                        }
+                    }
+                ]
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def _enable_llm(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "llm_enabled", True)
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(settings, "llm_base_url", "https://api.example.com/v4")
+    monkeypatch.setattr(settings, "llm_model", "glm-test")
+
+
+async def test_generate_returns_title_and_text(monkeypatch) -> None:
+    _enable_llm(monkeypatch)
+    result = await LLMAdapter(
+        transport=_generation_provider(
+            "Зимний отдых в Новой Зеландии",
+            "Ледники, фьорды и термальные источники. "
+            "Материал подготовлен независимым дистрибьютором MWR Life",
+        )
+    ).generate("Зимний отдых в Новой Зеландии", "ru")
+    assert result["title"] == "Зимний отдых в Новой Зеландии"
+    assert result["text"].startswith("Ледники")
+    assert result["model"] == "glm-test"
+
+
+async def test_generate_falls_back_to_first_sentence(monkeypatch) -> None:
+    """An old-style payload without a title still works: the title is
+    derived from the first sentence, the text is kept whole."""
+    _enable_llm(monkeypatch)
+    result = await LLMAdapter(
+        transport=_generation_provider(
+            None,
+            "Ледники, фьорды и термальные источники. "
+            "Материал подготовлен независимым дистрибьютором MWR Life",
+        )
+    ).generate("Зимний отдых в Новой Зеландии", "ru")
+    assert result["title"] == "Ледники, фьорды и термальные источники."
+    assert result["text"].startswith("Ледники")
+    assert "MWR Life" in result["text"]
+
+
+async def test_generate_endpoint_returns_title(
+    client: httpx.AsyncClient, monkeypatch
+) -> None:
+    """The Studio create button needs both fields filled: the endpoint must
+    return the generated title along with the text (bug found 02.12.2026 —
+    a generated post could not be created because the title stayed empty,
+    so the button stayed disabled and no POST /content/items was sent)."""
+    _enable_llm(monkeypatch)
+    import app.api.v1.content as content_module
+
+    monkeypatch.setattr(
+        content_module,
+        "get_llm_adapter",
+        lambda: LLMAdapter(
+            transport=_generation_provider(
+                "Заголовок поста",
+                "Текст поста. Материал подготовлен независимым дистрибьютором MWR Life",
+            )
+        ),
+    )
+    owner = await make_user(client, "owner-gen@example.com", role_codes=["owner"])
+    resp = await client.post(
+        "/api/v1/content/generate",
+        json={"prompt": "Зимний отдых в Новой Зеландии", "language": "ru"},
+        headers=bearer(owner["token"]),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["title"] == "Заголовок поста"
+    assert resp.json()["text"].startswith("Текст поста")
+
+
+async def test_generate_requires_non_blank_text(monkeypatch) -> None:
+    """A payload without usable ``text`` is a provider error, not a post."""
+    _enable_llm(monkeypatch)
+    adapter = LLMAdapter(transport=_generation_provider("Только заголовок", "   "))
+    with pytest.raises(LLMError):
+        await adapter.generate("Промпт", "ru")

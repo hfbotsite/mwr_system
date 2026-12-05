@@ -579,3 +579,107 @@ async def test_geo_country_users_tm_scoped(client) -> None:
     assert tm_view.status_code == 200
     items = tm_view.json()["items"]
     assert {u["email"] for u in items} == {"geo-team-de@example.com"}
+
+async def test_content_mix_targets_and_filters(session) -> None:
+    """D-035 Этап D: GET /analytics/content-mix — delivered publications
+    grouped by the six channel categories vs target shares; legacy topics
+    map onto the buckets; language and window filters work; only published
+    rows count."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.api.v1.analytics import content_mix
+    from app.models.content import PublishingChannel
+
+    ch_ru = PublishingChannel(code="telegram_mix_ru", chat_id="@mix_ru", language="ru")
+    ch_en = PublishingChannel(code="telegram_mix_en", chat_id="@mix_en", language="en")
+    session.add_all([ch_ru, ch_en])
+    await session.commit()
+    await session.refresh(ch_ru)
+    await session.refresh(ch_en)
+
+    def make_item(topic, n):
+        return ContentItem(title=f"Mix {topic} {n}", body_text=CLEAN_TEXT, topic=topic)
+
+    items = [
+        make_item("hotels", 1),
+        make_item("destinations", 2),
+        make_item("travel", 3),      # legacy → destinations
+        make_item(None, 4),          # unclassified → uncategorized
+        make_item("tips", 5),        # delivered 60 days ago → outside window
+        make_item("hotels", 6),      # approved, not delivered → not counted
+    ]
+    session.add_all(items)
+    await session.commit()
+    for it in items:
+        await session.refresh(it)
+
+    now = datetime.now(timezone.utc)
+
+    def publication(item_id, channel_id, published_at=None, status="published"):
+        return ContentPublication(
+            content_item_id=item_id, channel_id=channel_id, mode="auto",
+            status=status, published_at=published_at,
+        )
+
+    session.add_all([
+        publication(items[0].id, ch_ru.id, now),
+        publication(items[1].id, ch_ru.id, now),
+        publication(items[2].id, ch_en.id, now),
+        publication(items[3].id, ch_ru.id, now),
+        publication(items[4].id, ch_ru.id, now - timedelta(days=60)),
+        publication(items[5].id, ch_ru.id, now, status="approved"),
+    ])
+    await session.commit()
+
+    res = await content_mix(session=session, principal=None, language=None, days=0)
+    assert res["total"] == 5
+    by_cat = {r["category"]: r for r in res["items"]}
+    assert by_cat["destinations"]["count"] == 2  # destinations + legacy travel
+    assert by_cat["hotels"]["count"] == 1
+    assert by_cat["tips"]["count"] == 1
+    assert by_cat["uncategorized"]["count"] == 1
+    assert by_cat["destinations"]["target_pct"] == 30
+    assert by_cat["hotels"]["actual_pct"] == 20.0
+    assert by_cat["uncategorized"]["target_pct"] == 0
+
+    # window: the 60-day-old tips delivery drops out
+    res30 = await content_mix(session=session, principal=None, language=None, days=30)
+    assert res30["total"] == 4
+    assert {r["category"]: r["count"] for r in res30["items"]}["tips"] == 0
+
+    # language filter
+    res_ru = await content_mix(session=session, principal=None, language="ru", days=0)
+    assert res_ru["total"] == 4  # hotels, destinations, uncategorized, old tips
+    res_en = await content_mix(session=session, principal=None, language="en", days=0)
+    assert res_en["total"] == 1
+    assert {r["category"]: r["count"] for r in res_en["items"]}["destinations"] == 1
+
+    # ru + 30-day window: only the three fresh deliveries
+    res_ru30 = await content_mix(session=session, principal=None, language="ru", days=30)
+    assert res_ru30["total"] == 3  # hotels, destinations, uncategorized
+
+async def test_content_mix_http_permissions_and_validation(client: httpx.AsyncClient) -> None:
+    """HTTP path (review P3): analytics:read enforced server-side; query
+    params validated (language pattern, days bounds)."""
+    owner = await make_user(client, "owner-cmx@example.com", role_codes=["owner"])
+    partner = await make_user(client, "p-cmx@example.com", role_codes=["partner"])
+
+    ok = await client.get(
+        "/api/v1/analytics/content-mix?days=0", headers=bearer(owner["token"])
+    )
+    assert ok.status_code == 200 and ok.json()["total"] == 0
+
+    denied = await client.get(
+        "/api/v1/analytics/content-mix", headers=bearer(partner["token"])
+    )
+    assert denied.status_code == 403
+
+    bad_lang = await client.get(
+        "/api/v1/analytics/content-mix?language=de", headers=bearer(owner["token"])
+    )
+    assert bad_lang.status_code == 422
+
+    bad_days = await client.get(
+        "/api/v1/analytics/content-mix?days=999", headers=bearer(owner["token"])
+    )
+    assert bad_days.status_code == 422
