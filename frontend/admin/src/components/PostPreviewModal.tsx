@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { apiFetch, usePermission } from "@/lib/api";
+import { apiFetch, getToken, usePermission } from "@/lib/api";
 
 interface Props {
   itemId: number;
@@ -29,6 +29,7 @@ interface Tr {
 interface Asset {
   id: number;
   content_item_id: number | null;
+  rights_status: string;
 }
 
 function autolink(text: string) {
@@ -70,10 +71,22 @@ export default function PostPreviewModal({
       try {
         const item = await apiFetch<ItemDetail>(`/api/v1/content/items/${itemId}`);
         const trs = await apiFetch<Tr[]>(`/api/v1/content/items/${itemId}/translations`);
-        const assets = await apiFetch<Asset[]>("/api/v1/media/assets");
-        const mine = assets.filter((a) => a.content_item_id === itemId);
+        // Mirror the delivery composition (services/content.py): confirmed
+        // assets only, NEWEST first, up to 10. The file endpoint requires
+        // content:read — the fetch must carry the Bearer header (a bare
+        // fetch silently dropped every photo from the preview).
+        const assets = await apiFetch<Asset[]>(
+          `/api/v1/media/assets?content_item_id=${itemId}`,
+        );
+        const mine = assets
+          .filter((a) => a.rights_status === "confirmed")
+          .sort((a, b) => b.id - a.id)
+          .slice(0, 10);
+        const token = getToken();
         for (const a of mine) {
-          const r = await fetch(`/api/v1/content/media/${a.id}/file`);
+          const r = await fetch(`/api/v1/content/media/${a.id}/file`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          });
           if (r.ok) urls.push(URL.createObjectURL(await r.blob()));
         }
         if (cancelled) {
@@ -150,8 +163,10 @@ export default function PostPreviewModal({
         </div>
         {error && <div className="mt-2 text-xs text-destructive">{error}</div>}
         <div className="mt-2 text-xs text-muted-foreground">
-          Так пост будет отправлен в Telegram. Если фото не загрузилось — оно
-          отсутствует в хранилище (публикация уйдёт текстом или failed).
+          Так пост будет отправлен в Telegram: фото первым, под ним одним
+          блоком — заголовок и текст. Фото показываются подтверждённые
+          (последние загруженные — первыми, до 10). Если фото не загрузилось
+          — публикация уйдёт текстом или failed.
         </div>
         {canPublish && pubId > 0 && (
           <div className="mt-2 flex gap-2">

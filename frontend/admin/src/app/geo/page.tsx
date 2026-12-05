@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Map as MlMap, MapLayerMouseEvent } from "maplibre-gl";
 
 import { apiFetch, usePermission } from "@/lib/api";
+import { userStatusLabel } from "@/lib/userStatus";
 
 interface GeoCounts {
   country_code: string;
@@ -357,7 +358,7 @@ export default function GeoPage() {
                           : (u.email ?? "—")}
                       </div>
                       <div className="text-xs">
-                        статус: <span className="uppercase">{u.status}</span>
+                        статус: <span className="uppercase">{userStatusLabel(u.status)}</span>
                         {u.locale ? ` · ${u.locale}` : ""}
                       </div>
                     </li>
@@ -389,9 +390,6 @@ export default function GeoPage() {
             <span>50+</span>
             <span className="inline-block h-2.5 w-6 rounded-sm" style={{ background: "#4ade80" }} />
             <span>200+</span>
-          </div>
-          <div className="mt-1 text-muted-foreground">
-            Круг — количество (размер = число). Данные: Natural Earth (public domain).
           </div>
         </div>
       </div>

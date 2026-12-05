@@ -65,7 +65,6 @@ const NAV_GROUPS: {
     title: "Аналитика",
     items: [
       { href: "/reports", key: "nav_reports" },
-      { href: "/ai-analytics", key: "nav_ai" },
       { href: "/compliance", key: "nav_compliance" },
     ],
   },

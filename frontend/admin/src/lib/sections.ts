@@ -18,5 +18,4 @@ export const SECTIONS = [
   { href: "/audience", key: "nav_audience" },
   { href: "/campaigns", key: "nav_campaigns" },
   { href: "/compliance", key: "nav_compliance" },
-  { href: "/ai-analytics", key: "nav_ai" },
 ] as const;
