@@ -1,6 +1,6 @@
 """Pydantic v2 schemas for the CRM module (teams, leads, funnels)."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,6 +47,31 @@ class TeamOut(BaseModel):
 
 class TeamDetailOut(TeamOut):
     members: list[TeamMembershipOut] = []
+
+
+class TeamMemberOverviewOut(BaseModel):
+    """One member row of the team overview (GET /teams/overview, D-040):
+    membership facts + personal productivity counters."""
+
+    user_id: int
+    name: str | None = None
+    team_role: str
+    personal_leads: int = 0
+    posts_published: int = 0  # delivered publications authored in the window
+    overdue_tasks: int = 0
+    earliest_overdue_date: date | None = None
+
+
+class TeamOverviewOut(BaseModel):
+    """One team row of the team overview (GET /teams/overview, D-040).
+    The leader is the member with team_role='manager' (D-040 amendment,
+    owner decision 05.12.2026) — NOT the technical creator field."""
+
+    team_id: int
+    name: str
+    leader_user_id: int | None = None
+    leader_name: str | None = None
+    members: list[TeamMemberOverviewOut] = []
 
 
 # --- Leads -----------------------------------------------------------------

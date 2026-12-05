@@ -197,9 +197,13 @@ export default function SchedulerPage() {
     void load();
   }, [load]);
 
-  // Today's date only after hydration.
+  // Today's date only after hydration. ?date=YYYY-MM-DD deep link
+  // (D-038: the dashboard overdue-tasks widget opens the organizer at the
+  // task's date) — an out-of-range value falls back to today.
   useEffect(() => {
-    const n = new Date();
+    const raw = new URLSearchParams(window.location.search).get("date");
+    const parsed = raw ? new Date(`${raw}T00:00:00`) : null;
+    const n = parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date();
     setView({ year: n.getFullYear(), month: n.getMonth() });
     setSelectedDate(toISO(n));
   }, []);

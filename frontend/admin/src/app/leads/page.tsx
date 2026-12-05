@@ -33,24 +33,59 @@ export default function LeadsPage() {
   // Audience categories (D-035): hidden without analytics:read.
   const [audience, setAudience] = useState<AudienceSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // «Нераспределённые» = central + no assignee (D-038: the Central-пул
+  // dashboard tile links here with ?pool=central-unassigned).
   const [typeFilter, setTypeFilter] = useState("");
+  // D-040: the teams overview deep-links here with ?assigned=<user_id>
+  // to show one member's personal leads.
+  const [assignedFilter, setAssignedFilter] = useState<number | null>(null);
   const [newType, setNewType] = useState<"central" | "personal">("central");
   const [assigneeId, setAssigneeId] = useState("");
   const [assignTarget, setAssignTarget] = useState("");
+  const unassignedOnly = typeFilter === "central_unassigned";
   const canCreate = usePermission("leads:create");
   const canAssign = usePermission("leads:assign");
 
   const load = useCallback(async () => {
     try {
       const params = new URLSearchParams();
-      if (typeFilter) params.set("type", typeFilter);
+      if (typeFilter === "central_unassigned") {
+        params.set("type", "central");
+      } else if (typeFilter) {
+        params.set("type", typeFilter);
+      }
       const data = await apiFetch<Lead[]>(`/api/v1/leads?${params.toString()}`);
-      setLeads(data);
+      setLeads(
+        (unassignedOnly
+          ? data.filter((l) => l.assigned_user_id === null)
+          : data
+        ).filter(
+          (l) => assignedFilter === null || l.assigned_user_id === assignedFilter,
+        ),
+      );
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "error");
     }
-  }, [typeFilter]);
+  }, [typeFilter, assignedFilter]);
+
+  useEffect(() => {
+    // Deep links: Central-пул tile (D-038) and teams overview member
+    // counters (D-040).
+    const params = new URLSearchParams(window.location.search);
+    const pool = params.get("pool");
+    if (pool === "central-unassigned") {
+      setTypeFilter("central_unassigned");
+    }
+    const assigned = params.get("assigned");
+    if (assigned !== null && /^\d+$/.test(assigned)) {
+      setAssignedFilter(Number(assigned));
+    }
+    const type = params.get("type");
+    if (type === "personal" || type === "central") {
+      setTypeFilter(type);
+    }
+  }, []);
 
   useEffect(() => {
     void load();
@@ -150,7 +185,30 @@ export default function LeadsPage() {
           <option value="">все</option>
           <option value="personal">personal</option>
           <option value="central">central</option>
+          <option value="central_unassigned">central (нераспределённые)</option>
         </select>
+        {assignedFilter !== null && (
+          <span className="rounded bg-primary/10 px-2 py-0.5 text-xs text-primary">
+            участник #{assignedFilter}{" "}
+            <button
+              className="text-destructive"
+              title="Снять фильтр по участнику"
+              onClick={() => setAssignedFilter(null)}
+            >
+              ✕
+            </button>
+          </span>
+        )}
+        <label className="flex items-center gap-1 text-xs">
+          <input
+            type="checkbox"
+            checked={unassignedOnly}
+            onChange={(e) =>
+              setTypeFilter(e.target.checked ? "central_unassigned" : "")
+            }
+          />
+          только нераспределённые
+        </label>
         <button className="rounded border px-2 py-1 hover:bg-accent" onClick={() => void load()}>
           Обновить
         </button>
