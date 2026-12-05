@@ -15,7 +15,7 @@
 
 | Метод | Путь | Доступ | Примечания |
 |---|---|---|---|
-| POST | `/miniapp/auth` | публично (Telegram initData) | серверная HMAC-проверка (WebAppData), hex-валидация, TTL auth_date + clock-skew guard, 503 при пустом BOT_TOKEN; find-or-create пользователя; выдача Bearer-сессии |
+| POST | `/miniapp/auth` | публично (Telegram initData) | серверная HMAC-проверка (WebAppData), hex-валидация, TTL auth_date + clock-skew guard, 503 при пустом BOT_TOKEN; find-or-create пользователя; выдача Bearer-сессии; аккаунт не в `active` (D-030) → 401 с тем же detail |
 
 ## 3. Self-service `/me/*` (principal-based; пользователь — только себя, чужой user_id → 403; сервис — явный `user_id`, иначе 422)
 
@@ -34,12 +34,17 @@
 | Метод | Путь | Permission | Скоуп/примечания |
 |---|---|---|---|
 | GET | `/roles` | roles:read | справочник ролей |
+| POST | `/roles` | roles:assign (owner) | создать роль — группу или системную (`is_system`): code (латиница), name_ru, name_en, permissions; неизвестные права → 422; дубль кода → 409 (D-032) |
+| PATCH | `/roles/{code}` | roles:assign (owner) | изменить имена и набор прав роли (D-032); неизвестные права → 422; роль `owner` не может потерять имеющееся право → 409; не найдена → 404 |
+| DELETE | `/roles/{code}` | roles:assign (owner) | удалить роль, не назначённую пользователям; назначена → 409; `owner` → 409 (D-032) |
+| GET | `/permissions` | roles:read | справочник permission-кодов |
 | POST | `/users` | users:write | создание пользователя (+telegram_account, роли, интересы); дубли → 409 |
 | GET | `/users` | users:read | **список со скоупом D-018 interim**: owner — все, TM — пользователи его команд; search/limit(≤200)/offset/country/locale; total+items |
 | GET | `/users/{id}` | users:read | скоуп D-018 (TM — только свои команды) |
 | GET | `/users/{id}/full` | users:read | карточка: профиль+роли+intents+сводка регистрации+consents |
 | POST | `/users/{id}/roles` | roles:assign (owner) | назначить роль; дубль 409; неизвестный код 422 |
 | DELETE | `/users/{id}/roles/{role_code}` | roles:assign (owner) | снять роль; guard «нельзя снять свою owner-роль» → 422; не назначена → 404 |
+| PATCH | `/users/{id}/status` | users:write (owner) | статус аккаунта `active` / `blocked` / `archived` (D-030); неизвестное значение → 422; свой аккаунт не-active → 422; не-owner — скоуп D-018 (403); не найден → 404 |
 | GET | `/users/{id}/notifications` | notifications:send + scope | история отправок |
 
 ## 5. Teams / Leads / Funnels / Registration / Mentors (MVP-002–003; скоупы — access.py)
@@ -100,8 +105,13 @@
 | POST | `/content/items/{id}/media` | content:manage | регистрация медиа (rights_status по умолчанию unknown) |
 | PATCH | `/media/{id}` | content:manage | статус прав (unknown/confirmed/denied) |
 | GET / POST | `/content/channels` | content:read / manage | каналы доставки (telegram RU/EN) |
-| POST | `/content/publications` | content:publish | 3 режима + гейты: auto→approved/blocked; conditional, manual_review→pending; hard-блок (income claims, отсутствие приписки) → blocked |
-| GET | `/content/publications` | content:read | ?status=, пагинация |
+| GET | `/content/scheduler/tasks` | get_principal + скоуп D-034 | задачи органайзера: content:read — все; остальные — порученные им / их ролям / созданные ими (руководитель — командные); фильтр `from`/`to` (YYYY-MM-DD) |
+| GET | `/content/scheduler/tasks/summary` | get_principal + скоуп D-034 | счётчики дашборда: мои (напрямую/через роль) и подчиненных (managed teams) не-done задачи — сегодня/просрочено; has_subordinates |
+| POST | `/content/scheduler/tasks` | get_principal + правила D-034 | создать: content:manage — любому пользователю/роли; teams:manage — участникам команд; остальные — себе; неизвестный канал/исполнитель → 422 |
+| PATCH | `/content/scheduler/tasks/{id}` | get_principal + правила D-034 | частичное обновление: content:manage — всё; автор — своё (исполнителя менять нельзя); руководитель — в скоупе; исполнитель — только «выполнено»; не найдена → 404 |
+| DELETE | `/content/scheduler/tasks/{id}` | content:manage или автор | удалить задачу; иначе 403; не найдена → 404 |
+| POST | `/content/publications` | content:publish | 3 режима + гейты: auto→approved/blocked; conditional, manual_review→pending; hard-блок (income claims, отсутствие приписки) → blocked; необязательный `cta_text` (≤120, пустое/пробельное значение игнорируется) — создаёт кампанскую ShareLink (D-035 Этап C); CTA сканируется гейтами income-claims и окном фото-подписи (несоответствие → blocked, включая manual_review) |
+| GET | `/content/publications` | content:read | ?status=, пагинация; ответ содержит `cta_text` и `cta_returns` (touch events кампанской ссылки) |
 | POST | `/content/publications/{id}/approve` , `/reject` | content:publish | только pending (иначе 404) |
 
 Delivery: bot-поллер доставляет `approved` публикации в Telegram-каналы (published/failed).
@@ -111,6 +121,8 @@ Delivery: bot-поллер доставляет `approved` публикации 
 | Метод | Путь | Permission | Примечания |
 |---|---|---|---|
 | GET | `/analytics/overview` | analytics:read | пользователи/лиды/верификации/публикации/ссылки; owner global, TM team |
+| GET | `/analytics/acquisition` | analytics:read | категории аудитории D-035: Channel Audience (getChatMemberCount по активным каналам; null + telegram_error без BOT_TOKEN), Bot Users, Qualified Leads; агрегаты без ПД |
+| GET | `/analytics/content-mix` | analytics:read | Контентная модель канала (D-035 §4): факт vs целевые доли по доставленным публикациям + возвраты по категориям (touch events CTA-ссылок, окно по времени касания); ?language=ru|en, ?days=N (0=всё время, по умолчанию 30); побочный эффект (D-037): отклонения микса создают авто-задачи в Органайзер владельцу |
 | GET | `/analytics/funnel/{customer\|partner}` | analytics:read | cumulative reach + current_stage distribution (TM-скоуп) |
 | GET | `/analytics/campaigns` | analytics:read | Performance Feedback по ссылкам: touches/leads/registered + cost_by_currency/cpc/cpl (D-013 interim — по валютам без пересчёта); TM — только ссылки своих команд |
 | GET | `/analytics/team` | analytics:read | метрики на партнёра (assigned_leads/consultations/registered); Active Partner — null (D-011) |

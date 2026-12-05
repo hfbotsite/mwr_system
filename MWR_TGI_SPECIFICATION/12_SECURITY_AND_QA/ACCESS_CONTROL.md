@@ -57,7 +57,7 @@
 - `get_principal` (зависимость FastAPI): `Authorization: Bearer` → валидная сессия → User principal; иначе валидный `X-Internal-Key` → service principal; иначе `401`. Некорректный Bearer **не** «проваливается» в проверку сервисного ключа.
 - `require_permission(code)` — dependency-factory: service principal проходит всегда (полный доступ), user — по матрице `role_permissions`; иначе `403 {"detail": "Permission required: <code>"}`.
 - Проверка прав выполняется **на серверной стороне** (инвариант AGENTS п.9): скрытие элементов интерфейса не является контролем доступа.
-- Текущее покрытие: `GET /api/v1/roles` → `roles:read`; `POST /api/v1/users` → `users:write`; `GET /api/v1/users/{id}` → `users:read`; `/auth/login` — публичный; `/auth/logout`, `/auth/me` — Bearer. `/health` — публичный.
+- Текущее покрытие: `GET /api/v1/roles` и `GET /api/v1/permissions` → `roles:read`; `POST /api/v1/roles`, `PATCH|DELETE /api/v1/roles/{code}` → `roles:assign` (D-032: роль `owner` защищена — не удаляется и не теряет имеющихся прав, 409); `POST /api/v1/users` → `users:write`; `PATCH /api/v1/users/{id}/status` → `users:write` (D-030: не-active аккаунт не входит, сессия прекращается — `auth/login`, `POST /miniapp/auth` и разрешение принципала); `GET /api/v1/users/{id}` → `users:read`; `/auth/login` — публичный; `/auth/logout`, `/auth/me` — Bearer. `/health` — публичный.
 
 ## 5. Пароли
 

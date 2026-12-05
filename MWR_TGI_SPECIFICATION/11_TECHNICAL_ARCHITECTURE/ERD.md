@@ -39,11 +39,11 @@ erDiagram
 
 ## 2. Таблицы по областям (ТЗ §5.3)
 
-Все PK — `id Integer` (BigInteger на PostgreSQL), таймстампы `DateTime(timezone=True)` c `CURRENT_TIMESTAMP`. Миграции: 0001 identity → 0002 seed → 0003 auth → 0004 crm → 0005 registration → 0006 mentor unique → 0007 geo/marketing/operations → 0008 touch index → 0009 intents → 0010 consents → 0011 roles:assign → 0012 content → 0013 analytics → 0014 campaign_expenses.
+Все PK — `id Integer` (BigInteger на PostgreSQL), таймстампы `DateTime(timezone=True)` c `CURRENT_TIMESTAMP`. Миграции: 0001 identity → 0002 seed → 0003 auth → 0004 crm → 0005 registration → 0006 mentor unique → 0007 geo/marketing/operations → 0008 touch index → 0009 intents → 0010 consents → 0011 roles:assign → 0012 content → 0013 analytics → 0014 campaign_expenses → 0015 publish windows → 0016 world countries → 0017 tokens_used → 0018 scheduler_tasks.
 
 | Область | Таблица | Ключевые поля | Уникальность / индексы |
 |---|---|---|---|
-| Identity | `users` | email, password_hash, display_name, locale, country_code, status(active/blocked) | `uq_users_email`; PK |
+| Identity | `users` | email, password_hash, display_name, locale, country_code, status(active/blocked/archived — D-030) | `uq_users_email`; PK |
 | Identity | `telegram_accounts` | user_id FK RESTRICT, telegram_user_id, username, first/last_name, language_code, is_primary, authenticated_at | `uq_tg_accounts_tg_user_id`; `ix_tg_accounts_user` |
 | Identity | `roles` / `permissions` | code, name_en/name_ru, is_system | `uq_roles_code` / `uq_permissions_code` |
 | Identity | `role_permissions` | role_id, permission_id (M2M) | PK(role,permission); `ix_role_permissions_permission` |
@@ -93,6 +93,7 @@ erDiagram
 | `content_translations` | content_item_id RESTRICT, language, title, body_text, status(draft/ready) | `uq_content_translations_item_lang` |
 | `publishing_channels` | code, kind(telegram), chat_id, language, is_active | `uq_publishing_channels_code` |
 | `campaign_expenses` (MVP-010) | share_link_id RESTRICT, amount Numeric(12,2), currency ISO-3, expense_date, note; append-only (без PATCH/DELETE) | `ix_campaign_exp_link`, `ix_campaign_exp_date` |
+| `scheduler_tasks` (D-033) | title, note, task_date, channel_id SET NULL, is_done, created_by SET NULL; планировочные данные — удаление разрешено | `ix_scheduler_tasks_date` |
 | `content_publications` | content_item_id RESTRICT, translation_id, channel_id RESTRICT, mode(auto/conditional/manual_review), status(pending/approved/published/blocked/failed/rejected), blocked_reason, published_message_id | ix item/status |
 
 Комплаенс-гейты публикации (PUBLICATION_GATES.md): income-claims → только Manual Review; отсутствие приписки → только Manual Review; медиа без подтверждённых прав → блок Auto. Delivery — bot-поллер (`process_pending_publications`, skip_locked). Регистр источников изначально ПУСТ (D-009).

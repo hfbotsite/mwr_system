@@ -20,12 +20,12 @@
 | 11 | Campaigns | **Implemented (MVP-008/010/011)** | группировка по кампаниям, креативы/группы ссылок, расходы (D-013), Performance Feedback; API рекламных платформ — по доступности |
 | 12 | Content Intelligence | **Implemented (MVP-008, ядро)** | источники (пустой реестр, D-009), ingestion, материалы+классификация, публикации (3 режима+гейты); Media Library и Performance Feedback — минимально/отложено |
 | 13 | Content Studio | **Implemented (MVP-008, частично)** | ручная композиция материалов + переводы RU/EN; полноценный редактор — MVP-009+ |
-| 14 | Планировщик публикаций (/scheduler) | Implemented | Окна доставки по каналам, UTC (MVP-016) |
+| 14 | Планировщик публикаций (/scheduler) | Implemented | Окна доставки по каналам, UTC (MVP-016); календарь с органайзером задач (D-033) |
 | 15 | Translations | Reserved | переводы RU/EN (MVP-008+) |
 | 16 | Compliance | **Implemented (MVP-011)** | медиа-права, заблокированные публикации с причинами, AI-журнал (агрегат) |
-| 17 | AI Analytics | **Implemented (MVP-011)** | агрегат по задачам/моделям/review (analytics:read); детальный журнал — owner-only (input_text = ПД) |
+| 17 | AI Analytics | **Implemented (MVP-011)**; страница осталась по прямому URL, но убрана из сайдбара — дублирует журнал «AI-генерация» (решение владельца 02.12.2026) | агрегат по задачам/моделям/review (analytics:read); детальный журнал — owner-only (input_text = ПД) |
 | 18 | Reports | **Implemented (MVP-009)** | Overview/Funnels/Campaigns/Team/Retention — facts-only JSON-отчёты (REPORTING.md); экспорт CSV/PDF — отложено |
-| 19 | Users & Roles | **Implemented (MVP-007)** | список/поиск/пагинация, карточка, назначение/снятие ролей (owner, roles:assign) |
+| 19 | Users & Roles | **Implemented (MVP-007)** | список/поиск/пагинация, карточка, назначение/снятие ролей (owner, roles:assign); группы по ролям, управление группами и системными ролями (D-032); статус аккаунта (D-030) |
 | 20 | Settings | **Implemented (MVP-007, частично)** | Countries-справочник (статусы D-004); остальные настройки — по мере модулей |
 
 ## 2. Реализованные разделы — источники данных
