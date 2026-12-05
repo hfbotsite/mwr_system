@@ -7,6 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.registration import RegistrationSummaryOut
 
 
+class UserTeamEntry(BaseModel):
+    """One active team membership of a user (GET /users rows)."""
+
+    team_id: int
+    name: str
+    team_role: str
+
+
 class UserListItem(BaseModel):
     """One row of the scoped user list (GET /users)."""
 
@@ -23,6 +31,9 @@ class UserListItem(BaseModel):
     country_code: str | None = None
     status: str
     created_at: datetime
+    # Current team memberships (D-039): team_id/name/team_role for the
+    # «Команда» column on the Users page; empty when the user is in no team.
+    teams: list[UserTeamEntry] = []
 
 
 class UserListOut(BaseModel):
@@ -69,11 +80,19 @@ class AdminStatsOut(BaseModel):
     """
 
     scope: str
+    # Display period (owner request 05.12.2026, D-038): 7/30 days or 0 =
+    # all time. Applies to the *-new counters and bot_returns below.
+    period_days: int = 7
     users_total: int
-    users_new_7d: int
+    users_new: int
     leads_personal: int
     leads_central: int
     leads_central_unassigned: int | None = None
     teams_total: int
     share_links_active: int
+    bot_returns: int = 0
     consultations_total: int
+    consultations_new: int = 0
+    # Registrations awaiting manual confirmation (awaiting_confirmation)
+    # — the actionable part of the consultations story (D-038).
+    consultations_pending: int = 0

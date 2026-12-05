@@ -153,13 +153,22 @@ async def test_add_members_only_team_owner_or_project_owner(
     assert ok.json()["team_role"] == "partner"
     assert ok.json()["joined_at"] is not None
 
-    # The team's owning user (team_manager) may add members.
+    # The team's owning user (team_manager) may add members — but NOT the
+    # project owner (D-039: owner cannot be a team member), so a regular
+    # user is added instead.
+    member2 = await make_user(client, "p-add2@example.com", role_codes=["partner"])
     ok2 = await client.post(
+        f"/api/v1/teams/{team['id']}/members",
+        json={"user_id": member2["id"], "team_role": "manager"},
+        headers=bearer(tm["token"]),
+    )
+    assert ok2.status_code == 201, ok2.text
+    owner_member = await client.post(
         f"/api/v1/teams/{team['id']}/members",
         json={"user_id": team_owner_user["id"], "team_role": "manager"},
         headers=bearer(tm["token"]),
     )
-    assert ok2.status_code == 201, ok2.text
+    assert owner_member.status_code == 409
 
     # A partner (even a member) may not.
     denied = await client.post(
@@ -242,3 +251,61 @@ async def test_service_principal_creates_team_with_body_owner(
         headers=PROTECTED,
     )
     assert bad.status_code == 422
+
+
+async def test_owner_cannot_be_team_member(client: httpx.AsyncClient) -> None:
+    """D-039 (owner decision): the project owner stands above the team
+    hierarchy — adding an owner to a team is rejected with 409 (regular
+    users are still addable)."""
+    owner = await make_user(client, "owner-memb@example.com", role_codes=["owner"])
+    tm = await make_user(client, "tm-memb@example.com", role_codes=["team_manager"])
+    partner = await make_user(client, "p-memb@example.com", role_codes=["partner"])
+    team = await create_team(client, owner["token"], "Membership Team")
+    team_id = team.json()["id"]
+
+    ok = await client.post(
+        f"/api/v1/teams/{team_id}/members",
+        json={"user_id": partner["id"], "team_role": "partner"},
+        headers=bearer(owner["token"]),
+    )
+    assert ok.status_code == 201
+
+    denied = await client.post(
+        f"/api/v1/teams/{team_id}/members",
+        json={"user_id": owner["id"], "team_role": "partner"},
+        headers=bearer(owner["token"]),
+    )
+    assert denied.status_code == 409
+    assert "owner" in denied.json()["detail"]
+
+    # TM cannot bypass the rule either
+    # TM does not own this team → deterministic 403 before any rule check
+    denied_tm = await client.post(
+        f"/api/v1/teams/{team_id}/members",
+        json={"user_id": owner["id"], "team_role": "partner"},
+        headers=bearer(tm["token"]),
+    )
+    assert denied_tm.status_code == 403
+
+
+async def test_users_list_includes_teams(client: httpx.AsyncClient) -> None:
+    """D-039: GET /users rows carry current team memberships
+    (team_id/name/team_role); users without a team get an empty list."""
+    owner = await make_user(client, "owner-uteam@example.com", role_codes=["owner"])
+    partner = await make_user(client, "p-uteam@example.com", role_codes=["partner"])
+    team = await create_team(client, owner["token"], "UTeam")
+    team_id = team.json()["id"]
+    add = await client.post(
+        f"/api/v1/teams/{team_id}/members",
+        json={"user_id": partner["id"], "team_role": "partner"},
+        headers=bearer(owner["token"]),
+    )
+    assert add.status_code == 201
+
+    listed = await client.get("/api/v1/users", headers=bearer(owner["token"]))
+    assert listed.status_code == 200
+    by_id = {u["id"]: u for u in listed.json()["items"]}
+    assert by_id[partner["id"]]["teams"] == [
+        {"team_id": team_id, "name": "UTeam", "team_role": "partner"}
+    ]
+    assert by_id[owner["id"]]["teams"] == []

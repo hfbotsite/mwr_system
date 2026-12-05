@@ -14,6 +14,11 @@ from app.core.auth import Principal, ServicePrincipal, get_principal, require_pe
 from app.core.db import get_session
 from app.core.security import hash_password
 from app.models.audience import Intent, UserIntent
+from app.models.registration import (
+    VERIFICATION_STATUSES,
+    RegistrationVerification,
+)
+from app.models.crm import Team, TeamMembership
 from app.models.identity import (
     Interest,
     Role,
@@ -28,6 +33,7 @@ from app.schemas.admin import (
     ConsentMini,
     RoleAssignIn,
     UserIntentMini,
+    UserTeamEntry,
     UserListItem,
     UserListOut,
 )
@@ -212,6 +218,9 @@ async def list_users(
     search: str | None = None,
     country_code: str | None = None,
     locale: str | None = None,
+    verification_status: str | None = Query(
+        None, description="filter by the LATEST registration verification status"
+    ),
 ) -> UserListOut:
     """Scoped user list for the Web Admin (D-018 interim rule).
 
@@ -236,6 +245,25 @@ async def list_users(
         filters.append(User.country_code == country_code.upper())
     if locale:
         filters.append(User.locale == locale)
+    if verification_status:
+        if verification_status not in VERIFICATION_STATUSES:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"verification_status must be one of: "
+                       f"{', '.join(VERIFICATION_STATUSES)}",
+            )
+        # Latest record per user; max(id) is the accepted approximation
+        # of the canonical (created_at, id) order (append-only history).
+        latest_ids = select(func.max(RegistrationVerification.id)).group_by(
+            RegistrationVerification.user_id
+        )
+        matching = (
+            select(RegistrationVerification.user_id).where(
+                RegistrationVerification.id.in_(latest_ids),
+                RegistrationVerification.status == verification_status,
+            )
+        )
+        filters.append(User.id.in_(matching.scalar_subquery()))
 
     total = await session.scalar(
         select(func.count()).select_from(User).where(*filters)
@@ -251,8 +279,26 @@ async def list_users(
         .limit(limit)
         .offset(offset)
     )
+    # Current team memberships for the «Команда» column (D-039): one
+    # grouped query for the whole page of users.
+    user_rows = rows.scalars().all()
+    user_ids = [u.id for u in user_rows]
+    team_map: dict[int, list[UserTeamEntry]] = {}
+    if user_ids:
+        member_rows = (
+            await session.execute(
+                select(TeamMembership.user_id, Team.id, Team.name, TeamMembership.team_role)
+                .join(Team, Team.id == TeamMembership.team_id)
+                .where(TeamMembership.user_id.in_(user_ids))
+                .order_by(Team.name)
+            )
+        ).all()
+        for uid, tid, name, team_role in member_rows:
+            team_map.setdefault(uid, []).append(
+                UserTeamEntry(team_id=tid, name=name, team_role=team_role)
+            )
     items = []
-    for u in rows.scalars().all():
+    for u in user_rows:
         item = UserListItem(
             id=u.id,
             email=u.email,
@@ -270,6 +316,7 @@ async def list_users(
             country_code=u.country_code,
             status=u.status,
             created_at=u.created_at,
+            teams=team_map.get(u.id, []),
         )
         items.append(item)
     return UserListOut(total=total or 0, items=items)

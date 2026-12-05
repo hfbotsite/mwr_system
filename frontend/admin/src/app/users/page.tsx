@@ -7,6 +7,12 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { apiFetch, hasPermission as hasPermissionStatic, usePermission } from "@/lib/api";
 import { USER_STATUSES, USER_STATUS_RU, userStatusClass, userStatusLabel } from "@/lib/userStatus";
 
+interface UserTeam {
+  team_id: number;
+  name: string;
+  team_role: string;
+}
+
 interface UserRow {
   id: number;
   email: string | null;
@@ -17,6 +23,7 @@ interface UserRow {
   status: string;
   created_at: string;
   roles: string[];
+  teams?: UserTeam[];
 }
 
 interface Role {
@@ -59,6 +66,10 @@ export default function UsersPage() {
   const [data, setData] = useState<{ total: number; items: UserRow[] } | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
   const [search, setSearch] = useState("");
+  // D-038: the Консультации dashboard tile deep-links here with
+  // ?verification=awaiting_confirmation (registrations awaiting a human
+  // confirmation in CRM).
+  const [verificationFilter, setVerificationFilter] = useState("");
   const [limit] = useState(50);
   const [offset, setOffset] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +95,13 @@ export default function UsersPage() {
   const [groupPerms, setGroupPerms] = useState<string[]>([]);
 
   const canAssign = usePermission("roles:assign");
+  // «Команда» column (D-039): assignment needs teams:manage; the team
+  // names list needs teams:read (a subset of the users-page audience).
+  const canManageTeams = usePermission("teams:manage");
+  const [teams, setTeams] = useState<{ id: number; name: string }[]>([]);
+  // Set (not a single id): overlapping ops on two rows must not clear
+  // each other's busy flag — same pattern as statusBusy below.
+  const [teamBusy, setTeamBusy] = useState<Set<number>>(new Set());
   const canEditStatus = usePermission("users:write");
   // Own account id: the status select is locked on the own row (lockout guard).
   const [ownId, setOwnId] = useState<number | null>(null);
@@ -159,6 +177,7 @@ export default function UsersPage() {
         offset: String(offsetValue),
       });
       if (searchValue) params.set("search", searchValue);
+      if (verificationFilter) params.set("verification_status", verificationFilter);
       const list = await apiFetch<{ total: number; items: UserRow[] }>(
         `/api/v1/users?${params.toString()}`,
       );
@@ -167,11 +186,65 @@ export default function UsersPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "ошибка");
     }
-  }, [limit]);
+  }, [limit, verificationFilter]);
+
+  // Deep link support: /users?verification=awaiting_confirmation (D-038).
+  useEffect(() => {
+    const v = new URLSearchParams(window.location.search).get("verification");
+    if (v) setVerificationFilter(v);
+  }, []);
+
+  async function assignTeam(userId: number, teamId: string) {
+    if (!teamId) return;
+    setTeamBusy((prev) => new Set(prev).add(userId));
+    try {
+      await apiFetch(`/api/v1/teams/${teamId}/members`, {
+        method: "POST",
+        body: JSON.stringify({ user_id: userId, team_role: "partner" }),
+      });
+      setMessage(`Пользователь добавлен в команду (роль: partner)`);
+      setError(null);
+      await load(offset, search);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setTeamBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(userId);
+        return next;
+      });
+    }
+  }
+
+  async function removeTeam(userId: number, teamId: number, name: string) {
+    if (!window.confirm(`Исключить пользователя из команды «${name}»?`)) return;
+    setTeamBusy((prev) => new Set(prev).add(userId));
+    try {
+      await apiFetch(`/api/v1/teams/${teamId}/members/${userId}`, {
+        method: "DELETE",
+      });
+      setMessage(`Пользователь исключён из команды «${name}»`);
+      setError(null);
+      await load(offset, search);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setTeamBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(userId);
+        return next;
+      });
+    }
+  }
 
   const loadRoles = useCallback(async () => {
     if (!hasPermissionStatic("roles:read")) return;
     apiFetch<Role[]>("/api/v1/roles").then(setRoles).catch(() => setRoles([]));
+    if (hasPermissionStatic("teams:read")) {
+      apiFetch<{ id: number; name: string }[]>("/api/v1/teams")
+        .then(setTeams)
+        .catch(() => setTeams([]));
+    }
     apiFetch<string[]>("/api/v1/permissions").then(setAllPerms).catch(() => setAllPerms([]));
   }, []);
 
@@ -334,6 +407,7 @@ export default function UsersPage() {
             <th className="w-[193px] py-2 pr-[40px]">Статус</th>
             <th className="w-1/3 py-2">Роли</th>
             {canAssign && <th className="w-1/4 py-2">Назначить роль</th>}
+            {canManageTeams && <th className="w-1/4 py-2">Команда</th>}
           </tr>
         </thead>
         <tbody>
@@ -414,6 +488,51 @@ export default function UsersPage() {
                   </select>
                 </td>
               )}
+              {canManageTeams && (
+                <td className="py-2">
+                  {u.roles.includes("owner") ? (
+                    <span
+                      className="text-xs text-muted-foreground"
+                      title="Владелец не может быть членом команды (D-039)"
+                    >
+                      —
+                    </span>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      {(u.teams ?? []).map((t) => (
+                        <div key={t.team_id} className="flex items-center gap-1 text-xs">
+                          <span className="font-medium">{t.name}</span>
+                          <span className="text-muted-foreground">({t.team_role})</span>
+                          <button
+                            className="text-destructive"
+                            title={`Исключить из команды «${t.name}»`}
+                            disabled={teamBusy.has(u.id)}
+                            onClick={() => void removeTeam(u.id, t.team_id, t.name)}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                      <select
+                        className="rounded border px-2 py-1 text-xs"
+                        value=""
+                        title="Добавить в команду (роль в команде: partner)"
+                        disabled={teamBusy.has(u.id)}
+                        onChange={(e) => void assignTeam(u.id, e.target.value)}
+                      >
+                        <option value="">— команда —</option>
+                        {teams
+                          .filter((t) => !(u.teams ?? []).some((m) => m.team_id === t.id))
+                          .map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -434,6 +553,21 @@ export default function UsersPage() {
             if (e.key === "Enter") void load(0, search);
           }}
         />
+        <select
+          className="rounded border px-2 py-1 text-sm"
+          value={verificationFilter}
+          onChange={(e) => setVerificationFilter(e.target.value)}
+          title="Фильтр по последнему статусу верификации регистрации (D-038)"
+        >
+          <option value="">верификация: все</option>
+          <option value="awaiting_confirmation">ожидают подтверждения</option>
+          <option value="registration_confirmed">регистрация подтверждена</option>
+          <option value="active_membership_confirmed">членство подтверждено</option>
+          <option value="not_started">не начата</option>
+          <option value="link_sent">ссылка отправлена</option>
+          <option value="rejected">отклонена</option>
+          <option value="needs_review">требует проверки</option>
+        </select>
         <button
           className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90"
           onClick={() => void load(0, search)}
