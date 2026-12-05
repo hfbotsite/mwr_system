@@ -39,7 +39,7 @@
 | DELETE | `/roles/{code}` | roles:assign (owner) | удалить роль, не назначённую пользователям; назначена → 409; `owner` → 409 (D-032) |
 | GET | `/permissions` | roles:read | справочник permission-кодов |
 | POST | `/users` | users:write | создание пользователя (+telegram_account, роли, интересы); дубли → 409 |
-| GET | `/users` | users:read | **список со скоупом D-018 interim**: owner — все, TM — пользователи его команд; search/limit(≤200)/offset/country/locale; total+items |
+| GET | `/users` | users:read | **список со скоупом D-018 interim**: owner — все, TM — пользователи его команд; search/limit(≤200)/offset/country/locale; total+items; ?verification_status=<статус> — фильтр по последней записи верификации пользователя (неизвестный статус → 422; D-038); строки содержат `teams` (текущие членства в командах: team_id/name/team_role; D-039) |
 | GET | `/users/{id}` | users:read | скоуп D-018 (TM — только свои команды) |
 | GET | `/users/{id}/full` | users:read | карточка: профиль+роли+intents+сводка регистрации+consents |
 | POST | `/users/{id}/roles` | roles:assign (owner) | назначить роль; дубль 409; неизвестный код 422 |
@@ -53,6 +53,7 @@
 |---|---|---|---|
 | POST | `/teams` | teams:manage | owner_user_id = создатель (сервис — из тела) |
 | GET | `/teams`, `/teams/{id}` | teams:read | owner — все; TM — управляемые; остальные — membership |
+| GET | `/teams/overview` | teams:read | Рабочая панель команд (D-040): руководитель, состав с team_role и счётчики участника (персональные лиды; доставленные публикации 30 дн.; просроченные задачи + дата самой ранней). Скоуп как у `/teams`; объявлен ПЕРЕД `/teams/{team_id}` (порядок маршрутов) |
 | POST | `/teams/{id}/members` | teams:manage | владелец команды или owner; дубль 409 |
 | POST | `/leads` | leads:create | personal → assigned_user_id обязателен (422) и роль partner/sales_manager; central — в пул |
 | GET | `/leads` | leads:read | скоуп: owner все; TM — команда; partner/SM — назначенные; ?type= |
@@ -83,7 +84,7 @@
 
 | Метод | Путь | Permission | Скоуп/примечания |
 |---|---|---|---|
-| GET | `/admin/stats` | users:read **и** leads:read | scope global (owner/сервис) или team (TM); counters: users_total, users_new_7d, leads_personal/central, leads_central_unassigned (только global), teams_total, share_links_active, consultations_total |
+| GET | `/admin/stats` | users:read + leads:read | Счётчики дашборда; скоуп owner=глобально / TM=команды; ?period=0|7|30 (иное → 422) действует на users_new / consultations_new / bot_returns; поля: users_total, users_new, leads_personal/central(+unassigned — только owner), teams_total, share_links_active, bot_returns, consultations_total/new/pending (awaiting_confirmation); побочный эффект (D-038): central-пул>0 создаёт авто-задачу владельцу |
 
 ## 8. Health
 
