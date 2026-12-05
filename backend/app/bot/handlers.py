@@ -33,9 +33,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot import services
 from app.bot.services import CountrySelectionError
-from app.bot.texts import MENU_LABELS, MINI_APP_LABEL, text
+from app.bot.texts import (
+    FIRST_TOUCH_BUTTONS,
+    MENU_LABELS,
+    MINI_APP_LABEL,
+    text,
+)
 from app.core.config import get_settings
 from app.core.db import get_session_factory
+from app.models.content import PublishingChannel
 from app.models.geo import Country
 from app.models.identity import TelegramAccount, User
 from app.services.intents import get_intent_or_none, intent_display_name, list_intents
@@ -64,10 +70,35 @@ class CountrySelection(StatesGroup):
     waiting_country = State()
 
 
+class FirstTouch(StatesGroup):
+    """D-035 Этапы 1–3: the first-touch dialog (greeting → five interest
+    buttons → channel recommendation), owner's script ACQUISITION_MODEL.md
+    §5. Country selection is deferred until after the recommendation."""
+
+    waiting_interest = State()
+
+
 class IntentProposal(StatesGroup):
     """A pending AI proposal awaiting the user's yes / manual answer."""
 
     waiting_confirmation = State()
+
+
+# First-touch buttons resolve to the intent reference codes (D-035 §5);
+# «business» extends MENU_ACTION_INTENTS (the 5th intent had no menu
+# button before D-034/D-035).
+FIRST_TOUCH_ACTIONS: dict[str, str] = {
+    "travel": "travel_user",
+    "membership": "club_membership",
+    "income": "passive_income",
+    "business": "business_opportunity",
+    "consultation": "personal_consultation",
+}
+_FIRST_TOUCH_BY_LABEL: dict[str, str] = {
+    label: action
+    for action, labels in FIRST_TOUCH_BUTTONS.items()
+    for label in labels.values()
+}
 
 
 def _menu_keyboard(locale: str) -> ReplyKeyboardMarkup:
@@ -103,6 +134,55 @@ def _country_keyboard(locale: str, countries: list[Country]) -> ReplyKeyboardMar
         keyboard=[[KeyboardButton(text=btn) for btn in row] for row in rows],
         resize_keyboard=True,
     )
+
+
+def _first_touch_keyboard(locale: str) -> ReplyKeyboardMarkup:
+    """Five interest buttons, one per row (owner's script, D-035 §5)."""
+    rows = [
+        [FIRST_TOUCH_BUTTONS[action][locale]]
+        for action in ("travel", "membership", "income", "business", "consultation")
+    ]
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=btn) for btn in row] for row in rows],
+        resize_keyboard=True,
+    )
+
+
+async def _channel_recommendation(
+    session_factory, locale: str, action: str
+) -> tuple[Optional[str], Optional[InlineKeyboardMarkup]]:
+    """Этап 3 (D-035): recommend the language-matched active Telegram
+    channel; subscription is optional (informational button only)."""
+    if action == "consultation":
+        return None, None
+    rec_key = "channel_rec_travel" if action == "travel" else "channel_rec_business"
+    async with session_factory() as session:
+        channel = (
+            await session.execute(
+                select(PublishingChannel)
+                .where(
+                    PublishingChannel.language == locale,
+                    PublishingChannel.kind == "telegram",
+                    PublishingChannel.is_active.is_(True),
+                )
+                .order_by(PublishingChannel.id)
+            )
+        ).scalars().first()
+    text_value = text(locale, rec_key)
+    if channel is None or not channel.chat_id.startswith("@"):
+        # No public channel handle → no subscribe button (text only).
+        return text_value, None
+    button = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=text(locale, "channel_subscribe"),
+                    url=f"https://t.me/{channel.chat_id[1:]}",
+                )
+            ]
+        ]
+    )
+    return text_value, button
 
 
 async def _load_selectable_countries() -> list[Country]:
@@ -252,9 +332,18 @@ async def cmd_start(
             payload_code=payload,
         )
     locale = result.language
-    greeting = text(locale, "start_new") if result.is_new else text(
-        locale, "start_back"
-    )
+    if result.is_new:
+        # D-035 Этапы 1–2 (ACQUISITION_MODEL.md §5): the first-touch dialog
+        # greets WITHOUT selling and asks for interests first; the country
+        # step and the channel recommendation follow (stored in FSM data).
+        await state.set_state(FirstTouch.waiting_interest)
+        await state.update_data(need_country=result.need_country_selection)
+        await message.answer(
+            text(locale, "first_touch_greeting"),
+            reply_markup=_first_touch_keyboard(locale),
+        )
+        return
+    greeting = text(locale, "start_back")
     if result.need_country_selection:
         await message.answer(greeting)
         await state.set_state(CountrySelection.waiting_country)
@@ -276,6 +365,49 @@ async def on_country_chosen(message: Message, state: FSMContext) -> None:
         await state.set_state(None)
         return
     await _apply_country_choice(message, state, user, message.text)
+
+
+@router.message(FirstTouch.waiting_interest)
+async def on_first_touch_interest(message: Message, state: FSMContext) -> None:
+    """D-035 Этапы 2–3: the chosen interest becomes a self-declared intent
+    (source='bot'), then the language-matched channel is recommended —
+    subscription is optional. Afterwards the deferred country step (or the
+    menu) completes the onboarding. Unknown input inside the dialog falls
+    through to the free-text flow (the state is cleared first)."""
+    if message.from_user is None or message.text is None:
+        return
+    user = await _resolve_bot_user(message.from_user.id)
+    if user is None:
+        await state.set_state(None)
+        return
+    action = _FIRST_TOUCH_BY_LABEL.get(message.text.strip())
+    if action is None:
+        await state.set_state(None)
+        await on_free_text(message, state)
+        return
+    locale = user.locale
+    user_id = user.id
+    intent_code = FIRST_TOUCH_ACTIONS[action]
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        await services.record_menu_intent(session, user_id, intent_code)
+        if action == "consultation":
+            await services.request_consultation(session, user_id)
+    await state.set_state(None)
+    fsm_data = await state.get_data()
+    need_country = bool(fsm_data.get("need_country"))
+    if action == "consultation":
+        await message.answer(text(locale, "consultation_requested"))
+    else:
+        rec_text, rec_button = await _channel_recommendation(session_factory, locale, action)
+        await message.answer(rec_text, reply_markup=rec_button)
+    if need_country:
+        await state.set_state(CountrySelection.waiting_country)
+        await _prompt_country(message, locale)
+        return
+    await message.answer(
+        text(locale, "menu_after_rec"), reply_markup=_menu_keyboard(locale)
+    )
 
 
 @router.message(F.text.in_(set(_ACTION_BY_LABEL)))

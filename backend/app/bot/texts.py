@@ -28,6 +28,31 @@ MINI_APP_LABEL: Final[dict[str, str]] = {
     "en": "Open Mini App",
 }
 
+# First-touch scenario (D-035 Этапы 1–3, owner's script): five interest
+# buttons on the very first /start, verbatim from the owner's model.
+FIRST_TOUCH_BUTTONS: Final[dict[str, dict[str, str]]] = {
+    "travel": {
+        "ru": "Хочу больше путешествовать",
+        "en": "I want to travel more",
+    },
+    "membership": {
+        "ru": "Хочу узнать о MWR Life и Travel Advantage",
+        "en": "I want to learn about MWR Life and Travel Advantage",
+    },
+    "income": {
+        "ru": "Интересует дополнительный доход",
+        "en": "I'm interested in additional income",
+    },
+    "business": {
+        "ru": "Интересует партнёрский бизнес",
+        "en": "I'm interested in the partner business",
+    },
+    "consultation": {
+        "ru": "Хочу пообщаться лично",
+        "en": "I want to talk in person",
+    },
+}
+
 TEXTS: Final[dict[str, dict[str, str]]] = {
     "ru": {
         "start_new": (
@@ -69,6 +94,29 @@ TEXTS: Final[dict[str, dict[str, str]]] = {
         "free_text_hint": (
             "Я пока понимаю только кнопки меню — выберите раздел ниже."
         ),
+        "first_touch_greeting": (
+            "Привет! 👋\n\nДобро пожаловать!\nЗдесь мы собираем интересные "
+            "направления для путешествий, рассказываем о возможностях "
+            "туристического клуба Travel Advantage и делимся полезными "
+            "материалами.\nЧтобы показывать тебе действительно интересную "
+            "информацию, давай немного познакомимся.\n\nЧто тебе сейчас "
+            "интереснее всего?"
+        ),
+        "channel_rec_travel": (
+            "У нас есть канал с подборками направлений, туристическими "
+            "новостями, интересными местами и материалами о возможностях "
+            "путешествий. Можешь подписаться и следить за обновлениями."
+        ),
+        "channel_rec_business": (
+            "Мы также публикуем материалы о партнёрской модели, развитии "
+            "команды и возможностях работы в туристическом направлении. "
+            "Здесь можно познакомиться с информацией без обязательств."
+        ),
+        "channel_subscribe": "Подписаться на канал",
+        "menu_after_rec": (
+            "Спасибо! Теперь выберите раздел меню ниже — я буду держать вас "
+            "в курсе."
+        ),
         "error": "Произошла ошибка. Попробуйте позже.",
     },
     "en": {
@@ -108,6 +156,28 @@ TEXTS: Final[dict[str, dict[str, str]]] = {
         "intent_saved": "Saved: {intent}.",
         "free_text_hint": (
             "For now I only understand the menu buttons — please pick a section below."
+        ),
+        "first_touch_greeting": (
+            "Hi! 👋\n\nWelcome!\nHere we collect interesting travel "
+            "destinations, share insights about the Travel Advantage travel "
+            "club and publish useful materials.\nTo show you information "
+            "that really interests you, let's get to know each other a "
+            "little.\n\nWhat interests you most right now?"
+        ),
+        "channel_rec_travel": (
+            "We have a channel with destination picks, travel news, "
+            "interesting places and materials about travel opportunities. "
+            "Feel free to subscribe and follow the updates."
+        ),
+        "channel_rec_business": (
+            "We also publish materials about the partner model, team "
+            "development and opportunities in the travel direction. Here you "
+            "can get acquainted with the information without any obligations."
+        ),
+        "channel_subscribe": "Subscribe to the channel",
+        "menu_after_rec": (
+            "Thank you! Now pick a section from the menu below — I will keep "
+            "you posted."
         ),
         "error": "Something went wrong. Please try again later.",
     },
