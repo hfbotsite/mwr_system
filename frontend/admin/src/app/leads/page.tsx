@@ -1,17 +1,41 @@
 /* eslint-disable react-hooks/set-state-in-effect -- data-fetch-on-mount for the auth-gated admin pages; a fetch library/refactor is out of scope for MVP-007 */
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, apiFetch, usePermission } from "@/lib/api";
+
+interface FunnelStage {
+  code: string;
+  name_ru: string | null;
+  position: number;
+}
 
 interface Lead {
   id: number;
   type: "personal" | "central";
   user_id: number | null;
+  user_name?: string | null;
+  stage_code?: string | null;
+  stage_name_ru?: string | null;
+  source?: string | null;
+  source_campaign?: string | null;
+  created_by?: number | null;
+  qualified?: boolean;
+  qualification_basis?: string | null;
   assigned_user_id: number | null;
+  assigned_user_name?: string | null;
+  assigned_user_teams?: string[];
   created_at: string;
 }
+
+type Period = 7 | 30 | 0;
+const PERIODS: { value: Period; label: string }[] = [
+  { value: 7, label: "7 дней" },
+  { value: 30, label: "30 дней" },
+  { value: 0, label: "за всё время" },
+];
 
 interface AudienceChannel {
   channel_id: number;
@@ -30,15 +54,92 @@ interface AudienceSummary {
 
 export default function LeadsPage() {
   const [leads, setLeads] = useState<Lead[] | null>(null);
+  function toggleSelected(id: number) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function bulkAssign() {
+    if (!bulkTarget || selected.size === 0) return;
+    setBulkBusy(true);
+    let ok = 0;
+    const failed: number[] = [];
+    for (const id of selected) {
+      try {
+        await apiFetch(`/api/v1/leads/${id}/assign`, {
+          method: "POST",
+          body: JSON.stringify({ user_id: Number(bulkTarget) }),
+        });
+        ok += 1;
+      } catch {
+        failed.push(id);
+      }
+    }
+    setBulkBusy(false);
+    setSelected(new Set());
+    setMessage(
+      failed.length === 0
+        ? `Назначено лидов: ${ok}`
+        : `Назначено: ${ok}; не удалось: ${failed.length} (Ids: ${failed.join(", ")})`,
+    );
+    setError(null);
+    await load();
+  }
+
+  async function changeStage(lead: Lead, stageCode: string) {
+    if (!lead.user_id || !stageCode) return;
+    try {
+      await apiFetch(`/api/v1/users/${lead.user_id}/funnel/customer/stages`, {
+        method: "POST",
+        body: JSON.stringify({ stage_code: stageCode }),
+      });
+      setMessage(`Стадия обновлена: ${stageCode}`);
+      setError(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "error");
+    }
+  }
+
+  async function returnToPool(leadId: number) {
+    if (!window.confirm("Вернуть лид в общий пул (central)?")) return;
+    try {
+      await apiFetch(`/api/v1/leads/${leadId}/to-pool`, { method: "POST" });
+      setMessage("Лид возвращён в пул");
+      setError(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "error");
+    }
+  }
+
   // Audience categories (D-035): hidden without analytics:read.
   const [audience, setAudience] = useState<AudienceSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
   // «Нераспределённые» = central + no assignee (D-038: the Central-пул
   // dashboard tile links here with ?pool=central-unassigned).
   const [typeFilter, setTypeFilter] = useState("");
   // D-040: the teams overview deep-links here with ?assigned=<user_id>
   // to show one member's personal leads.
   const [assignedFilter, setAssignedFilter] = useState<number | null>(null);
+  // D-041: responsible/team/period filters (client-side — the list is
+  // scoped server-side; filters only shape the presentation).
+  const [teamFilter, setTeamFilter] = useState("");
+  const [period, setPeriod] = useState<Period>(0);
+  // D-042 B6: bulk assignment of central leads (per-row checkboxes).
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkTarget, setBulkTarget] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  // D-042 B7: customer funnel stages for the inline stage change
+  // (hidden without funnel:read).
+  const [stages, setStages] = useState<FunnelStage[]>([]);
+  const canWriteFunnel = usePermission("funnel:write");
+  const canReadFunnel = usePermission("funnel:read");
   const [newType, setNewType] = useState<"central" | "personal">("central");
   const [assigneeId, setAssigneeId] = useState("");
   const [assignTarget, setAssignTarget] = useState("");
@@ -55,19 +156,37 @@ export default function LeadsPage() {
         params.set("type", typeFilter);
       }
       const data = await apiFetch<Lead[]>(`/api/v1/leads?${params.toString()}`);
+      const cutoff =
+        period > 0
+          ? new Date(Date.now() - period * 86400000).getTime()
+          : null;
       setLeads(
         (unassignedOnly
           ? data.filter((l) => l.assigned_user_id === null)
           : data
-        ).filter(
-          (l) => assignedFilter === null || l.assigned_user_id === assignedFilter,
-        ),
+        )
+          .filter(
+            (l) =>
+              assignedFilter === null ||
+              l.assigned_user_id === assignedFilter,
+          )
+          .filter(
+            (l) => !teamFilter || (l.assigned_user_teams ?? []).includes(teamFilter),
+          )
+          .filter((l) => {
+            if (cutoff === null) return true;
+            const t = new Date(l.created_at).getTime();
+            return !Number.isNaN(t) && t >= cutoff;
+          }),
       );
       setError(null);
+      // Stale selections (rows hidden by new filters) must not be bulk-
+      // assigned invisibly — server revalidates anyway.
+      setSelected(new Set());
     } catch (e) {
       setError(e instanceof Error ? e.message : "error");
     }
-  }, [typeFilter, assignedFilter]);
+  }, [typeFilter, assignedFilter, teamFilter, period]);
 
   useEffect(() => {
     // Deep links: Central-пул tile (D-038) and teams overview member
@@ -123,9 +242,18 @@ export default function LeadsPage() {
       .catch(() => setAudience(null));
   }, []);
 
+  // Customer funnel stages (D-042 B7).
+  useEffect(() => {
+    if (!canReadFunnel) return;
+    apiFetch<FunnelStage[]>("/api/v1/funnels/customer/stages")
+      .then((rows) => setStages([...rows].sort((a, b) => a.position - b.position)))
+      .catch(() => setStages([]));
+  }, [canReadFunnel]);
+
   return (
     <div className="space-y-4">
-      {/* Аудитория (D-035): Channel Audience / Bot Users / Qualified Leads. */}
+      {/* Аудитория (D-035): перенесена с Дашборда (D-041, owner request) —
+          Channel Audience / Bot Users / Qualified Leads в один ряд. */}
       {audience && (
         <div className="rounded-lg border bg-card p-4 shadow-sm">
           <h2 className="mb-2 font-semibold">Аудитория</h2>
@@ -134,35 +262,44 @@ export default function LeadsPage() {
               {audience.telegram_error}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
-            {audience.channels.map((c) => (
-              <div key={c.channel_id} className="rounded-lg border p-3">
-                <div className="text-sm font-medium">
-                  {c.code}
-                  {c.language && (
-                    <span className="ml-1 text-xs text-muted-foreground">
-                      ({c.language})
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  Аудитория канала
-                </div>
-                <div className="text-2xl font-bold">
-                  {c.subscribers === null ? "н/д" : c.subscribers}
-                </div>
-              </div>
-            ))}
-            <div className="rounded-lg border p-3">
-              <div className="text-2xl font-bold text-primary">
+          <div className="flex flex-wrap items-stretch gap-4">
+            <div className="min-w-56 flex-1 rounded-lg border p-3">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2">Канал</th>
+                    <th className="py-2 text-right">Аудитория канала</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {audience.channels.map((c) => (
+                    <tr key={c.channel_id} className="border-b">
+                      <td className="py-2 font-medium">
+                        {c.code}
+                        {c.language && (
+                          <span className="ml-1 text-xs text-muted-foreground">
+                            ({c.language})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 text-right">
+                        {c.subscribers === null ? "н/д" : c.subscribers}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="min-w-44 flex-1 rounded-lg border p-3">
+              <div className="text-3xl font-bold text-primary">
                 {audience.bot_users}
               </div>
               <div className="text-sm text-muted-foreground">
                 Bot Users — запустили бота
               </div>
             </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-2xl font-bold text-primary">
+            <div className="min-w-44 flex-1 rounded-lg border p-3">
+              <div className="text-3xl font-bold text-primary">
                 {audience.qualified_leads}
               </div>
               <div className="text-sm text-muted-foreground">
@@ -173,8 +310,43 @@ export default function LeadsPage() {
         </div>
       )}
 
+      {/* D-041: summary strip over the FILTERED rows (period included). */}
+      {leads && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          {[
+            { label: "Всего", value: leads.length },
+            {
+              label: "Personal",
+              value: leads.filter((l) => l.type === "personal").length,
+            },
+            {
+              label: "Central",
+              value: leads.filter((l) => l.type === "central").length,
+            },
+            {
+              label: "Нераспределено",
+              value: leads.filter(
+                (l) => l.type === "central" && l.assigned_user_id === null,
+              ).length,
+            },
+          ].map((card) => (
+            <div key={card.label} className="rounded-lg border bg-card p-3 shadow-sm">
+              <div className="text-2xl font-bold text-foreground">{card.value}</div>
+              <div className="text-xs text-muted-foreground">{card.label}</div>
+            </div>
+          ))}
+          <div className="rounded-lg border bg-card p-3 shadow-sm">
+            <div className="text-2xl font-bold text-primary">
+              {PERIODS.find((x) => x.value === period)?.label ?? "всё время"}
+            </div>
+            <div className="text-xs text-muted-foreground">Период отображения</div>
+          </div>
+        </div>
+      )}
+
       <h1 className="text-xl font-semibold">Лиды (CRM)</h1>
       {error && <div className="text-destructive">{error}</div>}
+      {message && <div className="text-sm text-primary">{message}</div>}
       <div className="flex items-center gap-2 text-sm">
         <span>Тип:</span>
         <select
@@ -209,6 +381,62 @@ export default function LeadsPage() {
           />
           только нераспределённые
         </label>
+        <select
+          className="rounded border px-2 py-1"
+          value={assignedFilter ?? ""}
+          onChange={(e) =>
+            setAssignedFilter(e.target.value === "" ? null : Number(e.target.value))
+          }
+          title="Фильтр по ответственному"
+        >
+          <option value="">ответственный: все</option>
+          {(leads ?? [])
+            .filter((l) => l.assigned_user_id !== null)
+            .reduce<{ id: number; name: string }[]>((acc, l) => {
+              if (!acc.some((a) => a.id === l.assigned_user_id)) {
+                acc.push({
+                  id: l.assigned_user_id as number,
+                  name: l.assigned_user_name ?? `Участник #${l.assigned_user_id}`,
+                });
+              }
+              return acc;
+            }, [])
+            .map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+        </select>
+        <select
+          className="rounded border px-2 py-1"
+          value={teamFilter}
+          onChange={(e) => setTeamFilter(e.target.value)}
+          title="Фильтр по команде ответственного"
+        >
+          <option value="">команда: все</option>
+          {[...new Set((leads ?? []).flatMap((l) => l.assigned_user_teams ?? []))].map(
+            (name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ),
+          )}
+        </select>
+        <span className="text-xs text-muted-foreground">Период:</span>
+        {PERIODS.map((x) => (
+          <button
+            key={x.value}
+            onClick={() => setPeriod(x.value)}
+            className={
+              period === x.value
+                ? "rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground"
+                : "rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/20"
+            }
+            aria-pressed={period === x.value}
+          >
+            {x.label}
+          </button>
+        ))}
         <button className="rounded border px-2 py-1 hover:bg-accent" onClick={() => void load()}>
           Обновить
         </button>
@@ -236,14 +464,61 @@ export default function LeadsPage() {
         </div>
       )}
 
+      {/* D-042 B6: bulk assignment bar for the central pool. */}
+      {canAssign && selected.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded border border-primary/40 bg-primary/5 p-3 text-sm">
+          <span className="font-medium">Выбрано лидов: {selected.size}</span>
+          <select
+            className="rounded border px-2 py-1"
+            value={bulkTarget}
+            onChange={(e) => setBulkTarget(e.target.value)}
+            title="Назначить выбранные central-лиды участнику"
+          >
+            <option value="">— участник —</option>
+            {(leads ?? [])
+              .filter((l) => l.assigned_user_id !== null)
+              .reduce<{ id: number; name: string }[]>((acc, l) => {
+                if (!acc.some((a) => a.id === l.assigned_user_id)) {
+                  acc.push({
+                    id: l.assigned_user_id as number,
+                    name:
+                      l.assigned_user_name ?? `Участник #${l.assigned_user_id}`,
+                  });
+                }
+                return acc;
+              }, [])
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+          </select>
+          <button
+            className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+            disabled={bulkBusy || !bulkTarget}
+            onClick={() => void bulkAssign()}
+          >
+            {bulkBusy ? "Назначаем…" : `Назначить выбранные (${selected.size})`}
+          </button>
+          <button
+            className="rounded border px-2 py-1 hover:bg-accent"
+            onClick={() => setSelected(new Set())}
+          >
+            Снять выделение
+          </button>
+        </div>
+      )}
       {leads && (
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-muted-foreground">
+              {canAssign && <th className="w-8 py-2" title="Для массового распределения central-лидов" />}
               <th className="py-2">ID</th>
               <th className="py-2">Тип</th>
               <th className="py-2">Пользователь</th>
+              <th className="py-2">Источник</th>
               <th className="py-2">Ответственный</th>
+              {canReadFunnel && <th className="py-2">Стадия</th>}
               <th className="py-2">Создан</th>
               {canAssign && <th className="py-2">Действия</th>}
             </tr>
@@ -251,10 +526,103 @@ export default function LeadsPage() {
           <tbody>
             {leads.map((l) => (
               <tr key={l.id} className="border-b">
+                {canAssign && (
+                  <td className="py-2">
+                    {l.type === "central" && l.assigned_user_id === null && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Выбрать лид ${l.id}`}
+                        checked={selected.has(l.id)}
+                        onChange={() => toggleSelected(l.id)}
+                      />
+                    )}
+                  </td>
+                )}
                 <td className="py-2">{l.id}</td>
                 <td className="py-2">{l.type}</td>
-                <td className="py-2">{l.user_id ?? "—"}</td>
-                <td className="py-2">{l.assigned_user_id ?? (l.type === "central" ? "пул" : "—")}</td>
+                <td className="py-2">
+                  {l.user_id ? (
+                    <div className="flex flex-col">
+                      <Link href={`/users/${l.user_id}`} className="underline">
+                        {l.user_name ?? `Участник #${l.user_id}`}
+                      </Link>
+                      {l.qualified && (
+                        <span
+                          className="text-xs font-medium text-primary"
+                          title={l.qualification_basis ?? "квалифицирован"}
+                        >
+                          ● квалифицирован
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+                <td className="py-2 text-xs">
+                  {l.source ? (
+                    <span
+                      title="Источник — последнее касание персоны (D-015)"
+                    >
+                      {l.source}
+                      {l.source_campaign && (
+                        <span className="text-muted-foreground">
+                          {" · "}
+                          {l.source_campaign}
+                        </span>
+                      )}
+                    </span>
+                  ) : l.user_id ? (
+                    <span className="text-muted-foreground">касаний нет</span>
+                  ) : l.created_by ? (
+                    <span className="text-muted-foreground">вручную</span>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+                <td className="py-2">
+                  {l.assigned_user_id ? (
+                    <div className="flex flex-col">
+                      <Link href={`/users/${l.assigned_user_id}`} className="underline">
+                        {l.assigned_user_name ?? `Участник #${l.assigned_user_id}`}
+                      </Link>
+                      <span className="text-xs text-muted-foreground">
+                        {(l.assigned_user_teams ?? []).join(", ") || "вне команд"}
+                      </span>
+                    </div>
+                  ) : l.type === "central" ? (
+                    <span className="text-muted-foreground">пул</span>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+                {canReadFunnel && (
+                  <td className="py-2">
+                    {l.user_id ? (
+                      stages.length > 0 && canWriteFunnel ? (
+                        <select
+                          className="rounded border px-1 py-0.5 text-xs"
+                          value={l.stage_code ?? ""}
+                          title="Текущая стадия воронки клиента (смена добавляет запись в историю)"
+                          onChange={(e) => void changeStage(l, e.target.value)}
+                        >
+                          <option value="">— не задана —</option>
+                          {stages.map((s) => (
+                            <option key={s.code} value={s.code}>
+                              {s.name_ru ?? s.code}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="text-xs">
+                          {l.stage_name_ru ?? l.stage_code ?? "—"}
+                        </span>
+                      )
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                )}
                 <td className="py-2">{l.created_at.slice(0, 19).replace("T", " ")}</td>
                 {canAssign && (
                   <td className="py-2">
@@ -273,6 +641,15 @@ export default function LeadsPage() {
                           Назначить
                         </button>
                       </div>
+                    )}
+                    {l.type === "personal" && (
+                      <button
+                        className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
+                        title="Вернуть лид в общий пул (D-042 B8)"
+                        onClick={() => void returnToPool(l.id)}
+                      >
+                        В пул
+                      </button>
                     )}
                   </td>
                 )}

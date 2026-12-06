@@ -16,15 +16,21 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import Principal, ServicePrincipal, require_permission
+from app.core.auth import (
+    Principal, ServicePrincipal, require_permission,
+    user_permissions,
+)
 from app.core.db import get_session
-from app.models.crm import Lead
+from app.models.crm import FunnelStage, Lead, UserFunnelStageHistory
+from app.models.audience import Intent, UserIntent
 from app.models.identity import User
+from app.models.marketing import TouchEvent
 from app.schemas.crm import LeadAssign, LeadCreate, LeadOut, LeadType
+from app.services.names import resolve_user_names, resolve_user_teams
 from app.services.access import (
     lead_scope_conditions,
     managed_member_user_ids,
@@ -116,7 +122,7 @@ async def list_leads(
     type: Optional[LeadType] = None,
     principal: Principal = Depends(require_permission("leads:read")),
     session: AsyncSession = Depends(get_session),
-) -> list[Lead]:
+) -> list[LeadOut]:
     conditions = await lead_scope_conditions(principal, session)
     stmt = select(Lead).order_by(Lead.id)
     if conditions is not None:
@@ -125,7 +131,187 @@ async def list_leads(
         stmt = stmt.where(or_(*conditions))
     if type is not None:
         stmt = stmt.where(Lead.type == type)
-    return list((await session.execute(stmt)).scalars().all())
+    rows = (await session.execute(stmt)).scalars().all()
+    # Readability (D-041): resolved names + the assignee's team names.
+    # Email step only for users:read holders (D-040 «без ПД»).
+    can_see_email = not isinstance(principal, ServicePrincipal) and (
+        "users:read" in user_permissions(principal)
+    )
+    involved = [
+        uid
+        for lead in rows
+        for uid in (lead.user_id, lead.assigned_user_id)
+        if uid is not None
+    ]
+    names = await resolve_user_names(session, involved, can_see_email)
+    team_map = await resolve_user_teams(
+        session, [lead.assigned_user_id for lead in rows if lead.assigned_user_id]
+    )
+    # Funnel stage (D-042, B7): the latest customer-funnel record per
+    # linked user (append-only history → max(id) is current).
+    lead_user_ids = sorted({lead.user_id for lead in rows if lead.user_id})
+    stage_map: dict[int, tuple[str, Optional[str]]] = {}
+    if lead_user_ids:
+        latest_ids = (
+            select(func.max(UserFunnelStageHistory.id))
+            # funnel_type INSIDE the subquery: the latest record of OTHER
+            # funnels must not displace the user's latest customer record
+            # (review P1 — customer→partner is a core product flow).
+            .where(UserFunnelStageHistory.funnel_type == "customer")
+            .group_by(UserFunnelStageHistory.user_id)
+        )
+        stage_rows = (
+            await session.execute(
+                select(
+                    UserFunnelStageHistory.user_id,
+                    UserFunnelStageHistory.stage_code,
+                    FunnelStage.name_ru,
+                )
+                .outerjoin(
+                    FunnelStage,
+                    (FunnelStage.funnel_type == UserFunnelStageHistory.funnel_type)
+                    & (FunnelStage.code == UserFunnelStageHistory.stage_code),
+                )
+                .where(
+                    UserFunnelStageHistory.id.in_(latest_ids),
+                    UserFunnelStageHistory.user_id.in_(lead_user_ids),
+                )
+            )
+        ).all()
+        stage_map = {uid: (code, name) for uid, code, name in stage_rows}
+
+    # Attribution (D-043 C9): the person's latest touch — source and
+    # campaign are denormalized ON the touch row at touch time (D-015),
+    # so no share-links join is needed.
+    touch_rows = (
+        await session.execute(
+            select(
+                TouchEvent.user_id,
+                TouchEvent.source,
+                TouchEvent.campaign,
+            )
+            .where(
+                TouchEvent.id.in_(
+                    select(func.max(TouchEvent.id))
+                    .where(TouchEvent.user_id.in_(lead_user_ids))
+                    .group_by(TouchEvent.user_id)
+                ),
+            )
+        )
+    ).all() if lead_user_ids else []
+    source_map = {uid: (s, c) for uid, s, c in touch_rows}
+
+    # Qualification (D-043 C10): INTERIM criterion of D-036 — any fixed
+    # intent qualifies the person; the basis names the intent. The
+    # criterion itself remains an open owner question (D-036).
+    intent_rows = (
+        await session.execute(
+            select(
+                UserIntent.user_id,
+                Intent.name_ru,
+                Intent.code,
+            )
+            .join(Intent, Intent.id == UserIntent.intent_id)
+            .where(UserIntent.user_id.in_(lead_user_ids))
+            # Deterministic basis while D-036 is open: the FIRST intent by
+            # id (earliest fixation) names the qualification.
+            .order_by(UserIntent.id)
+        )
+    ).all() if lead_user_ids else []
+    intent_map = {}
+    for uid, name, code in intent_rows:
+        intent_map.setdefault(uid, (name or code))
+    return [
+        LeadOut(
+            id=lead.id,
+            type=lead.type,
+            user_id=lead.user_id,
+            assigned_user_id=lead.assigned_user_id,
+            assigned_at=lead.assigned_at,
+            created_by=lead.created_by,
+            created_at=lead.created_at,
+            updated_at=lead.updated_at,
+            user_name=names.get(lead.user_id) if lead.user_id else None,
+            assigned_user_name=(
+                names.get(lead.assigned_user_id) if lead.assigned_user_id else None
+            ),
+            assigned_user_teams=[
+                name for _, name in team_map.get(lead.assigned_user_id, [])
+            ],
+            stage_code=(
+                stage_map[lead.user_id][0]
+                if lead.user_id in stage_map
+                else None
+            ),
+            stage_name_ru=(
+                stage_map[lead.user_id][1]
+                if lead.user_id in stage_map
+                else None
+            ),
+            source=(
+                source_map[lead.user_id][0]
+                if lead.user_id in source_map
+                else None
+            ),
+            source_campaign=(
+                source_map[lead.user_id][1]
+                if lead.user_id in source_map
+                else None
+            ),
+            qualified=lead.user_id in intent_map,
+            qualification_basis=(
+                f"интент: {intent_map[lead.user_id]}"
+                if lead.user_id in intent_map
+                else None
+            ),
+        )
+        for lead in rows
+    ]
+
+
+@router.post("/leads/{lead_id}/to-pool", response_model=LeadOut)
+async def return_lead_to_pool(
+    lead_id: int,
+    principal: Principal = Depends(require_permission("leads:assign")),
+    session: AsyncSession = Depends(get_session),
+) -> Lead:
+    """Return a personal lead to the central pool (D-042, owner request):
+    type personal → central, the assignment (user + timestamp) is cleared.
+    The inverse of assign; requires leads:assign. Scope (invariant 9,
+    review P2): a non-owner TM may return only leads whose current
+    assignee is in his managed teams (or himself). The Lead row is a
+    current-state record — updated_at records WHEN the flip happened, not
+    who; no separate lead history table exists."""
+    lead = await session.get(Lead, lead_id)
+    if lead is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found"
+        )
+    if lead.type != "personal":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="only personal leads can be returned to the pool",
+        )
+    if not isinstance(principal, ServicePrincipal) and (
+        "owner" not in user_role_codes(principal)
+    ):
+        # TM (the only other role with leads:assign): restricted to leads
+        # assigned within his own teams (or to himself) — the mirror of
+        # the assign restriction.
+        team_ids = await managed_team_ids(session, principal.user.id)
+        members = await managed_member_user_ids(session, team_ids)
+        members.add(principal.user.id)
+        if lead.assigned_user_id not in members:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Lead is outside your teams scope",
+            )
+    lead.type = "central"
+    lead.assigned_user_id = None
+    lead.assigned_at = None
+    await session.commit()
+    await session.refresh(lead)
+    return lead
 
 
 @router.post("/leads/{lead_id}/assign", response_model=LeadOut)

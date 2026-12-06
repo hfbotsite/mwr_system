@@ -100,6 +100,24 @@ class LeadOut(BaseModel):
     created_by: Optional[int] = None
     created_at: datetime
     updated_at: datetime
+    # Readability fields (D-041): resolved names and the assignee's team
+    # names; None/[] for endpoints that return the bare ORM row.
+    user_name: Optional[str] = None
+    assigned_user_name: Optional[str] = None
+    assigned_user_teams: list[str] = []
+    # Current stage of the lead's person in the CUSTOMER funnel (D-042):
+    # the latest user_funnel_stage_history record; None when the lead has
+    # no linked user or no stage history yet.
+    stage_code: Optional[str] = None
+    stage_name_ru: Optional[str] = None
+    # Attribution + qualification (D-043, wave C): the lead's person's
+    # latest touch (denormalized source/campaign at touch time) and the
+    # INTERIM qualified criterion of D-036 (any fixed intent — the
+    # criterion itself is still an open owner question).
+    source: Optional[str] = None
+    source_campaign: Optional[str] = None
+    qualified: bool = False
+    qualification_basis: Optional[str] = None
 
 
 # --- Funnels ---------------------------------------------------------------
