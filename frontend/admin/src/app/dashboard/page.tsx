@@ -49,13 +49,6 @@ interface SchedulerSummary {
   has_subordinates: boolean;
 }
 
-interface AudienceChannel {
-  channel_id: number;
-  code: string;
-  language: string | null;
-  subscribers: number | null;
-}
-
 const PRIMARY = "#3056d3";
 
 // Demo widgets (owner request 02.12.2026): PlainAdmin-style demo numbers —
@@ -88,13 +81,6 @@ interface ContentMix {
   window_days: number;
   items: ContentMixRow[];
 }
-interface AudienceSummary {
-  bot_users: number;
-  qualified_leads: number;
-  telegram_available: boolean;
-  telegram_error: string | null;
-  channels: AudienceChannel[];
-}
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
@@ -103,8 +89,6 @@ export default function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
   // Organizer counters (D-034): null = endpoint unavailable — the blocks hide.
   const [summary, setSummary] = useState<SchedulerSummary | null>(null);
-  // Audience categories (D-035): null = unavailable — the block hides.
-  const [audience, setAudience] = useState<AudienceSummary | null>(null);
   // Display period of every counted element of the dashboard (D-038):
   // «Период отображения» + 7 дней / 30 дней / за всё время.
   const [period, setPeriod] = useState<Period>(7);
@@ -198,18 +182,15 @@ export default function DashboardPage() {
       apiFetch<SchedulerSummary>("/api/v1/content/scheduler/tasks/summary").catch(
         () => null,
       ),
-      // Audience categories (D-035); without analytics:read — hidden.
-      apiFetch<AudienceSummary>("/api/v1/analytics/acquisition").catch(() => null),
       // Content mix vs target shares (D-035 Этап D); without access — hidden.
       apiFetch<ContentMix>("/api/v1/analytics/content-mix?days=30").catch(() => null),
     ])
-      .then(([geoResp, countries, summaryResp, audienceResp, mixResp]) => {
+      .then(([geoResp, countries, summaryResp, mixResp]) => {
         setGeo(geoResp.countries);
         setCountryNames(
           Object.fromEntries(countries.map((c) => [c.code, c.name_ru])),
         );
         setSummary(summaryResp);
-        setAudience(audienceResp);
         setContentMix(mixResp);
         setError(null);
       })
@@ -589,64 +570,6 @@ export default function DashboardPage() {
         })}
       </div>
 
-      {/* Audience categories (D-035): Channel Audience (live Telegram
-          count per channel), Bot Users, Qualified Leads — model §3. */}
-      {audience && (
-        <div className="rounded-lg border bg-card p-4 shadow-sm">
-          <h2 className="mb-2 font-semibold">Аудитория</h2>
-          {audience.telegram_error && (
-            <div className="mb-2 text-xs text-muted-foreground">
-              {audience.telegram_error}
-            </div>
-          )}
-          {/* D-038: channels / Bot Users / Qualified Leads — one row. */}
-          <div className="flex flex-wrap items-stretch gap-4">
-            <div className="min-w-56 flex-1 rounded-lg border p-3">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-2">Канал</th>
-                    <th className="py-2 text-right">Аудитория канала</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {audience.channels.map((c) => (
-                    <tr key={c.channel_id} className="border-b">
-                      <td className="py-2 font-medium">
-                        {c.code}
-                        {c.language && (
-                          <span className="ml-1 text-xs text-muted-foreground">
-                            ({c.language})
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 text-right">
-                        {c.subscribers === null ? "н/д" : c.subscribers}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="min-w-44 flex-1 rounded-lg border p-3">
-              <div className="text-3xl font-bold text-primary">
-                {audience.bot_users}
-              </div>
-              <div className="text-sm text-muted-foreground">
-                Bot Users — запустили бота
-              </div>
-            </div>
-            <div className="min-w-44 flex-1 rounded-lg border p-3">
-              <div className="text-3xl font-bold text-primary">
-                {audience.qualified_leads}
-              </div>
-              <div className="text-sm text-muted-foreground">
-                Qualified Leads — зафиксировали интерес
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
       {/* Content model (D-035 §4, Этап D): editorial mix of delivered
           publications per category vs target shares, last 30 days. */}
       {contentMix && (

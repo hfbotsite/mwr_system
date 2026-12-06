@@ -22,7 +22,7 @@ from app.core.auth import (
 from app.core.db import get_session
 from app.models.crm import Lead, Team, TeamMembership
 from app.models.content import ContentItem, ContentPublication, SchedulerTask
-from app.models.identity import Role, TelegramAccount, User, UserRole
+from app.models.identity import Role, User, UserRole
 from app.schemas.crm import (
     TeamCreate,
     TeamDetailOut,
@@ -32,6 +32,7 @@ from app.schemas.crm import (
     TeamMemberOverviewOut,
     TeamOverviewOut,
 )
+from app.services.names import resolve_user_names
 from app.services.access import (
     TEAM_FORBIDDEN_DETAIL,
     can_manage_team_members,
@@ -147,37 +148,12 @@ async def teams_overview(
 
     member_user_ids = sorted({m.user_id for m in memberships})
     all_known_ids = sorted(set(member_user_ids))
-    # Name resolution mirrors «Пользователи и группы» (display_name →
-    # telegram @username → email). The email step is granted ONLY to
-    # users:read holders (owner / TM); partners hold teams:read without
-    # users:read and never see emails (D-040 «без ПД»).
-    can_see_email = "users:read" in user_permissions(principal)
-    names: dict[int, str | None] = {}
-    tg_names: dict[int, str] = {}
-    if all_known_ids:
-        user_rows = (
-            await session.execute(select(User).where(User.id.in_(all_known_ids)))
-        ).scalars().all()
-        if can_see_email:
-            tg_rows = (
-                await session.execute(
-                    select(TelegramAccount).where(
-                        TelegramAccount.user_id.in_(all_known_ids),
-                        TelegramAccount.username.is_not(None),
-                    )
-                )
-            ).scalars().all()
-            for acc in tg_rows:
-                tg_names.setdefault(acc.user_id, acc.username)
-        for u in user_rows:
-            if u.display_name:
-                names[u.id] = u.display_name
-            elif u.id in tg_names:
-                names[u.id] = f"@{tg_names[u.id]}"
-            elif can_see_email and u.email:
-                names[u.id] = u.email
-            else:
-                names[u.id] = f"Участник #{u.id}"
+    # Name resolution mirrors «Пользователи и группы» via the shared
+    # helper; the email step only for users:read holders (D-040 «без ПД»).
+    can_see_email = not isinstance(principal, ServicePrincipal) and (
+        "users:read" in user_permissions(principal)
+    )
+    names = await resolve_user_names(session, all_known_ids, can_see_email)
     cutoff = datetime.now(timezone.utc) - timedelta(days=30)
     # Overdue semantics are defined by the organizer (date.today(),
     # server-local) — the panel must agree with «Задачи мне».
