@@ -14,6 +14,7 @@ requirement explicitly —
 * ``POST /leads``                       require_permission("leads:create")
 * ``GET /leads``                        require_permission("leads:read") + scope
 * ``POST /leads/{id}/assign``           require_permission("leads:assign") + scope
+* ``POST /leads/{id}/to-pool``          require_permission("leads:assign") + TM scope (D-042)
 * ``GET /funnels/{type}/stages``        require_permission("funnel:read")
 * ``POST /users/{id}/funnel/{type}/stages``  require_permission("funnel:write") + scope
 * ``GET /users/{id}/funnel/{type}``     require_permission("funnel:read") + scope
