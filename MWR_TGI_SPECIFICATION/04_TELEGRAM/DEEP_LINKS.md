@@ -11,8 +11,8 @@
 https://t.me/{BOT_USERNAME}?start={code}
 ```
 
-- `BOT_USERNAME` — публичный юзернейм Router Bot'а (Settings `BOT_USERNAME`, по умолчанию `TGIPlatformBot`).
-- `code` — генерируемый непрозрачный идентификатор строки `share_links`: **10 символов** из алфавита без неоднозначных знаков `abcdefghjkmnpqrstuvwxyz23456789` (без `0/o`, `1/l/i`), криптогенерация `secrets`, уникальность через retry на коллизии. Пример: `https://t.me/TGIPlatformBot?start=k7m2xq9p4r`.
+- `BOT_USERNAME` — публичный юзернейм Router Bot'а (Settings `BOT_USERNAME`, по умолчанию `wti_travel_bot` — единый бот каналов `@wti_ru` и `@wti_en`, D-046).
+- `code` — генерируемый непрозрачный идентификатор строки `share_links`: **10 символов** из алфавита без неоднозначных знаков `abcdefghjkmnpqrstuvwxyz23456789` (без `0/o`, `1/l/i`), криптогенерация `secrets`, уникальность через retry на коллизии. Пример: `https://t.me/wti_travel_bot?start=k7m2xq9p4r`.
 - Действительны только **активные** ссылки (`is_active=true`); отозванная ссылка обрабатывается ботом как direct (без ошибки пользователю).
 - Во внешних сетях (каналы, Instagram и т.д.) ссылка публикуется как есть — Telegram сам передаёт payload `?start=<code>` боту достоверно; UTM-параметры для веб-посадок — будущая задача (за пределами MVP-004).
 

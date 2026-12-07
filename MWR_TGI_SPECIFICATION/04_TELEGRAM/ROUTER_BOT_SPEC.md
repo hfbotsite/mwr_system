@@ -57,7 +57,7 @@
 | «Доход» / «Income» | фиксирует `passive_income` + заглушка |
 | «Консультация» / «Consultation» | создаёт запись `consultations` (`summary='requested via bot'`, append-only) + pending-уведомление пользователю «ваш запрос принят» (доставит outbox) + ДОПОЛНИТЕЛЬНО фиксирует `personal_consultation` |
 | «Мой статус» / «My status» | переиспользует сводку MVP-003 (`build_registration_summary`): страна, статус регистрации; намерение НЕ фиксирует |
-| «Сменить язык» / «Language» | переключение ru ↔ en, обновление `users.locale`, перерисовка меню |
+| «RU / EN» (D-051) | переключение ru ↔ en, обновление `users.locale`, перерисовка меню |
 | «Сменить страну» / «Country» | клавиатура стран → `set_country` (правила D-004) |
 | Mini App (url-кнопка) | показывается только при заданном `MINI_APP_URL`; пусто → кнопка скрыта; Mini App открывается из меню бота, аутентификация — серверная проверка Telegram `initData` (`POST /api/v1/miniapp/auth`, MVP-006 — см. MINI_APP_UX.md) |
 
