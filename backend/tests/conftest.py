@@ -94,6 +94,16 @@ def llm_off(monkeypatch):
     monkeypatch.setattr(get_settings(), "llm_enabled", False)
 
 
+@pytest.fixture(autouse=True)
+def bot_offline(monkeypatch):
+    """Tests run offline: the .env may carry the live BOT_TOKEN — force it
+    empty unless a test sets its own (fake) one, so no test can reach
+    Telegram with the real bot (D-046)."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "bot_token", "")
+
+
 @pytest.fixture
 async def engine() -> AsyncIterator:
     """Fresh schema per test (drop + create) for full isolation."""

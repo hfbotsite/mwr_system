@@ -1,11 +1,13 @@
 """D-045 resend tests: a delivered (published) post can be resent to its
 channel without changes — a NEW append-only publication row (approved)
-with the same item/translation/channel/CTA; gates are not re-run; the
+with the same item/translation/channel/CTA; the CURRENT text must match
+the approved-text snapshot — an edit after delivery → 422 (D-048); the
 delivery loop delivers the clone; errors for non-published sources."""
 
 import httpx
 from sqlalchemy import select, text
 
+from app.core.config import get_settings
 from app.models.content import ContentPublication
 from app.models.identity import User, UserRole
 from app.models.marketing import ShareLink, TouchEvent
@@ -115,7 +117,10 @@ async def test_resend_carries_cta_link(session, session_factory) -> None:
     captured: list[str] = []
     outcome = await process_pending_publications(CtaBot(), session_factory)
     assert outcome == {"delivered": 1, "failed": 0}
-    assert "Пишите нам: https://t.me/TGIPlatformBot?start=" in captured[0]
+    assert (
+        f"Пишите нам: https://t.me/{get_settings().bot_username}?start="
+        in captured[0]
+    )
 
 
 class _OkBot:
@@ -216,4 +221,4 @@ async def test_resend_errors_and_permissions(
         headers=bearer(owner["token"]),
     )
     assert refused.status_code == 422
-    assert "income claims" in refused.json()["detail"]
+    assert "changed after approval" in refused.json()["detail"]

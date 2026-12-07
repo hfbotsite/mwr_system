@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     # (warning + exit 0); BOT_USERNAME is the public link target for share
     # links; MINI_APP_URL empty → the Mini App menu button is hidden.
     bot_token: str = ""
-    bot_username: str = "TGIPlatformBot"
+    bot_username: str = "wti_travel_bot"
     mini_app_url: str = ""
     # Media storage (MVP-013): the raw MEDIA_STORAGE_DIR env var is the
     # single source (read directly in media_storage.py — a Settings field
