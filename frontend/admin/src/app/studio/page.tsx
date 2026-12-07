@@ -414,7 +414,14 @@ export default function StudioPage() {
 
   async function act(
     id: number,
-    action: "approve" | "reject" | "retry" | "deliver" | "delete" | "delete-item",
+    action:
+      | "approve"
+      | "reject"
+      | "retry"
+      | "resend"
+      | "deliver"
+      | "delete"
+      | "delete-item",
   ) {
     if (action === "delete-item") {
       try {
@@ -438,7 +445,11 @@ export default function StudioPage() {
             }`,
         { method: action === "delete" ? "DELETE" : "POST" },
       );
-      setMessage("Действие выполнено");
+      setMessage(
+        action === "resend"
+          ? "Создана повторная отправка — доставит бот"
+          : "Действие выполнено",
+      );
       setError(null);
       const d = await apiFetch<{ items: Publication[] }>("/api/v1/content/publications");
       setPublications(d.items);
@@ -779,6 +790,15 @@ export default function StudioPage() {
                                 onClick={() => void act(p.id, "retry")}
                               >
                                 Повторить
+                              </button>
+                            )}
+                            {canPublish && p.status === "published" && (
+                              <button
+                                className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
+                                title="Отправить пост в канал повторно без изменений — создастся новая публикация (текст, канал и CTA-ссылка те же)"
+                                onClick={() => void act(p.id, "resend")}
+                              >
+                                Отправить повторно
                               </button>
                             )}
                           </div>

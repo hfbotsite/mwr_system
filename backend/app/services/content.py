@@ -932,6 +932,72 @@ async def process_pending_publications(
     return {"delivered": delivered, "failed": failed}
 
 
+async def resend_publication(
+    session: AsyncSession, publication_id: int, actor_id: Optional[int]
+) -> Optional[ContentPublication]:
+    """Resend an already DELIVERED post to its channel without changes
+    (D-045, owner request 07.12.2026): a NEW append-only publication row
+    is created (mode preserved, status approved — the content passed the
+    gates and was delivered unchanged) carrying the same item,
+    translation, channel and CTA link. Gates are NOT re-run: the text is
+    identical to the delivered one. The original row stays `published`
+    for the audit trail. Delivery-time guards (channel window,
+    attribution fail-safes, MWR link) apply as usual."""
+    publication = await session.get(ContentPublication, publication_id)
+    if publication is None:
+        return None
+    if publication.status != "published":
+        raise ValueError(
+            "only delivered (published) posts can be resent — "
+            "failed ones use retry"
+        )
+    channel = await session.get(PublishingChannel, publication.channel_id)
+    if channel is None or not channel.is_active:
+        raise ValueError("channel does not exist or is inactive")
+    # Compliance gates DO re-run at resend (review P1): the item/translation
+    # are mutable after delivery — a resend must never deliver text that
+    # would fail the income-claims / attribution gates today.
+    item = await session.get(ContentItem, publication.content_item_id)
+    translation = (
+        await session.get(ContentTranslation, publication.translation_id)
+        if publication.translation_id is not None
+        else None
+    )
+    text = (
+        translation.body_text
+        if translation is not None
+        else item.body_text
+    )
+    source_title = (
+        translation.title if translation is not None else item.title
+    )
+    reasons = await run_gates(session, item, text, source_title)
+    hard = [
+        r for r in reasons
+        if "income claims" in r or "attribution" in r
+    ]
+    if hard:
+        raise ValueError(
+            "the current text no longer passes compliance gates ("
+            + "; ".join(hard)
+            + ") — edit the material or create a new publication"
+        )
+    clone = ContentPublication(
+        content_item_id=publication.content_item_id,
+        translation_id=publication.translation_id,
+        channel_id=publication.channel_id,
+        mode=publication.mode,
+        status="approved",
+        created_by=actor_id,
+        cta_text=publication.cta_text,
+        cta_share_link_id=publication.cta_share_link_id,
+    )
+    session.add(clone)
+    await session.commit()
+    await session.refresh(clone)
+    return clone
+
+
 async def retry_failed_publication(
     session: AsyncSession, publication_id: int
 ) -> Optional[ContentPublication]:

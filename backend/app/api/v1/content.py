@@ -84,6 +84,7 @@ from app.services.content import (
     deliver_publication_now,
     ingest_source,
     request_publication,
+    resend_publication,
     retry_failed_publication,
     set_publication_status,
     upsert_translation,
@@ -858,24 +859,31 @@ async def reject_publication(
     return PublicationOut.model_validate(publication)
 
 
-@router.post("/content/publications/{publication_id}/retry",
-             response_model=PublicationOut,
-             dependencies=[Depends(require_permission("content:publish"))])
-async def retry_publication(
+@router.post(
+    "/content/publications/{publication_id}/resend",
+    response_model=PublicationOut,
+    dependencies=[Depends(require_permission("content:publish"))],
+)
+async def resend_publication_endpoint(
     publication_id: int,
+    principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_session),
 ) -> PublicationOut:
-    """Requeue a failed delivery (failed -> approved; bot delivers again)."""
-    publication = await retry_failed_publication(session, publication_id)
-    if publication is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, "Failed publication not found"
+    """Resend a delivered (published) post to its channel without changes
+    (D-045): a new append-only publication row (approved) is created for
+    the same item/translation/channel with the same CTA link; gates are
+    not re-run — the text is identical to the delivered one."""
+    try:
+        clone = await resend_publication(
+            session, publication_id, _actor_id(principal)
         )
-    return PublicationOut.model_validate(publication)
-
-
-# --- Campaign expenses (MVP-010, D-013 interim: original currency as-is,
-# aggregation groups by currency without conversion; append-only) ---
+    except ValueError as exc:
+        raise _value_error_422(exc) from exc
+    if clone is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "Publication not found"
+        )
+    return PublicationOut.model_validate(clone)
 
 
 @router.get("/content/expenses", response_model=list[ExpenseOut],

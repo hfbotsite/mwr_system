@@ -59,6 +59,7 @@
 | GET | `/leads` | leads:read | скоуп: owner все; TM — команда; partner/SM — назначенные; ?type=; строки содержат `user_name` / `assigned_user_name` (имена как на «Пользователи и группы», email-шаг — только users:read; D-041) и `assigned_user_teams`; а также `stage_code`/`stage_name_ru` — текущая стадия воронки CUSTOMER связанного пользователя (D-042); а также `source`/`source_campaign` (последнее касание персоны, D-043) и `qualified`/`qualification_basis` (временный критерий D-036 — любое зафиксированное намерение) |
 | POST | `/leads/{id}/assign` | leads:assign | только central (personal → 422); assignee — partner/SM; TM — в пределах команды |
 | POST | `/leads/{id}/to-pool` | leads:assign | Возврат personal-лида в central-пул (D-042 B8): type=central, назначение очищается; central → 422 |
+| POST | `/content/publications/{id}/resend` | content:publish | Повторная отправка доставленного (published) поста (D-045): новая append-only публикация approved с теми же материалом/каналом/CTA; комплаенс-гейты перезапускаются на актуальном тексте (изменился и не проходит → 422); не published → 422; unknown → 404 |
 | GET | `/funnels/{type}/stages` | funnel:read | справочник 10 customer + 9 partner |
 | POST | `/users/{id}/funnel/{type}/stages` | funnel:write + scope | append-only стадия (недействительная → 422) |
 | GET | `/users/{id}/funnel/{type}` | funnel:read + scope | история стадий |
