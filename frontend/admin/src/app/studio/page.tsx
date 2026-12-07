@@ -103,6 +103,7 @@ export default function StudioPage() {
   const [confirmDelete, setConfirmDelete] = useState<{
     itemId: number;
     title: string;
+    publications: number;
   } | null>(null);
   // Auto-translate on approval: UI preference, persisted per browser.
   const autoTranslate = useSyncExternalStore(
@@ -412,38 +413,32 @@ export default function StudioPage() {
     }
   }
 
+  // D-050: one irreversible action erases the material with all its
+  // publications (delivered ones included). The Telegram messages stay.
+  async function deleteItem(id: number) {
+    try {
+      await apiFetch(`/api/v1/content/items/${id}`, { method: "DELETE" });
+      setMessage(`Материал #${id} со всеми публикациями удалён`);
+      setItemId(null); // the translation form must not outlive the material
+      setError(null);
+      await load();
+      await loadPublications();
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
   async function act(
     id: number,
-    action:
-      | "approve"
-      | "reject"
-      | "retry"
-      | "resend"
-      | "deliver"
-      | "delete"
-      | "delete-item",
+    action: "approve" | "reject" | "resend" | "deliver",
   ) {
-    if (action === "delete-item") {
-      try {
-        await apiFetch(`/api/v1/content/items/${id}`, { method: "DELETE" });
-        setMessage(`Материал #${id} удалён`);
-        setError(null);
-        await load();
-        await loadPublications();
-      } catch (e) {
-        setMessage(null);
-        setError(e instanceof Error ? e.message : "ошибка");
-      }
-      return;
-    }
     try {
       await apiFetch(
-        action === "delete"
-          ? `/api/v1/content/publications/${id}`
-          : `/api/v1/content/publications/${id}/${action}${
-              action === "approve" ? `?auto_translate=${autoTranslate}` : ""
-            }`,
-        { method: action === "delete" ? "DELETE" : "POST" },
+        `/api/v1/content/publications/${id}/${action}${
+          action === "approve" ? `?auto_translate=${autoTranslate}` : ""
+        }`,
+        { method: "POST" },
       );
       setMessage(
         action === "resend"
@@ -774,6 +769,27 @@ export default function StudioPage() {
                                 {p.cta_text} · возвратов: {p.cta_returns ?? 0}
                               </span>
                             )}
+                            {p.status === "pending"
+                              && ["attribution beyond photo caption limit", "attribution missing", "text beyond message window"].some(
+                                (code) => (p.blocked_reason ?? "").includes(code),
+                              ) && (
+                              <span
+                                className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-400"
+                                title={
+                                  (p.blocked_reason ?? "").includes("attribution missing")
+                                    ? "В тексте нет обязательной приписки независимого дистрибьютора — такой пост не отправится. Добавьте приписку, иначе одобрение будет отклонено."
+                                    : (p.blocked_reason ?? "").includes("text beyond message window")
+                                      ? "Текст длиннее лимита Telegram для сообщения, и обязательная приписка в него не помещается. Сократите текст, иначе одобрение будет отклонено."
+                                      : "Под фотографией Telegram помещается не более 1024 знаков вместе с заголовком, и обязательная приписка в них не помещается. Сократите текст или уберите фото из материала, иначе одобрение будет отклонено."
+                                }
+                              >
+                                {(p.blocked_reason ?? "").includes("attribution missing")
+                                  ? "нет приписки — не доставится"
+                                  : (p.blocked_reason ?? "").includes("text beyond message window")
+                                    ? "не доставится: текст слишком длинный"
+                                    : "не доставится под фото"}
+                              </span>
+                            )}
                             {canPublish && p.status === "pending" && (
                               <button
                                 className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
@@ -783,18 +799,9 @@ export default function StudioPage() {
                                 Одобрить
                               </button>
                             )}
-                            {canPublish && p.status === "failed" && (
-                              <button
-                                className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
-                                title="Повторная доставка"
-                                onClick={() => void act(p.id, "retry")}
-                              >
-                                Повторить
-                              </button>
-                            )}
                             {canPublish && p.status === "published" && (
                               <button
-                                className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
+                                className="rounded bg-destructive/20 px-2 py-0.5 text-xs text-destructive hover:bg-destructive/30"
                                 title="Отправить пост в канал повторно без изменений — создастся новая публикация (текст, канал и CTA-ссылка те же)"
                                 onClick={() => void act(p.id, "resend")}
                               >
@@ -847,38 +854,21 @@ export default function StudioPage() {
                       )}
                     </td>
                     <td className="p-3">
-                      {canPublish && pubs.length === 0 && (
+                      {canPublish && canManage && (
                         <button
                           className="text-[21px] leading-none text-red-600 hover:text-red-800"
-                          title="Удалить материал со всеми сведениями (переводы, фото) — доступно, пока материал не опубликован ни в один канал"
+                          title="Удалить материал навсегда вместе с переводами, фото и всеми его публикациями — включая одобренные и уже размещённые в Telegram. Сообщения в канале остаются. Отменить удаление нельзя."
                           onClick={() =>
-                            setConfirmDelete({ itemId: item.id, title: item.title })
+                            setConfirmDelete({
+                              itemId: item.id,
+                              title: item.title,
+                              publications: pubs.length,
+                            })
                           }
                         >
                           ✕
                         </button>
                       )}
-                      {canPublish &&
-                        pubs
-                          .filter(
-                            (p) =>
-                              p.status !== "published" &&
-                              p.status !== "approved",
-                          )
-                          .map((p) => (
-                            <button
-                              key={p.id}
-                              className="text-[21px] leading-none text-red-600 hover:text-red-800"
-                              title={`Удалить публикацию и все её сведения из БД (статус «${STATUS_RU[p.status] ?? p.status}»); удаление доступно только для ещё не ушедших в Telegram (не «одобрено» и не «опубликовано»)`}
-                              onClick={() => void act(p.id, "delete")}
-                            >
-                              ✕
-                            </button>
-                          ))}
-                      {pubs.length > 0 &&
-                        pubs.every((p) => p.status === "published") && (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
                     </td>
                   </tr>
                 );
@@ -913,10 +903,16 @@ export default function StudioPage() {
             data-testid="delete-confirm"
           >
             <div className="text-sm font-medium">
-              Вы уверены, что хотите удалить публикацию «{confirmDelete.title}»?
+              Удалить материал «{confirmDelete.title}»?
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
-              Материал и все его сведения (переводы, фото) будут удалены.
+              Навсегда удаляются текст материала, переводы, фото
+              {confirmDelete.publications > 0
+                ? ` и все его публикации (${confirmDelete.publications}) — включая одобренные и уже размещённые`
+                : ""}
+              . Сообщения, уже отправленные в Telegram, останутся в канале;
+              переходы по ссылкам поста перестанут учитываться.
+              {" "}Отменить удаление нельзя.
             </div>
             <div className="mt-3 flex justify-end gap-2">
               <button
@@ -930,7 +926,7 @@ export default function StudioPage() {
                 onClick={() => {
                   const id = confirmDelete.itemId;
                   setConfirmDelete(null);
-                  void act(id, "delete-item");
+                  void deleteItem(id);
                 }}
               >
                 Да

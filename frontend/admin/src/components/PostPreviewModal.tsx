@@ -137,14 +137,17 @@ export default function PostPreviewModal({
      
   }, [itemId, lang, fallbackTitle]);
 
-  async function doAction(action: "approve" | "deliver" | "reject" | "retry") {
+  async function doAction(action: "approve" | "deliver" | "reject") {
     setBusy(true);
     try {
-      await apiFetch(`/api/v1/content/publications/${pubId}/${action}`, {
-        method: "POST",
-      });
+      const res = await apiFetch<{ status?: string } | null>(
+        `/api/v1/content/publications/${pubId}/${action}`,
+        { method: "POST" },
+      );
       if (action === "approve") setStatus("approved");
-      if (action === "deliver") setStatus("published");
+      // The server reports the row's real status: a post whose text was
+      // edited after approval is blocked at delivery, not published.
+      if (action === "deliver" && res?.status) setStatus(res.status);
       if (action === "reject") setStatus("rejected");
       onChanged?.();
     } catch (e) {
@@ -218,16 +221,6 @@ export default function PostPreviewModal({
                 onClick={() => void doAction("deliver")}
               >
                 Отправить сейчас
-              </button>
-            )}
-            {status === "failed" && (
-              <button
-                className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                disabled={busy}
-                title="Повторная доставка"
-                onClick={() => void doAction("retry")}
-              >
-                Повторить
               </button>
             )}
           </div>
