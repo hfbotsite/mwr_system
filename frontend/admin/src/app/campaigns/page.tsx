@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 
 interface LinkRow {
-  id: number;
+  share_link_id: number;
+  id?: number; // normalized from share_link_id after the fetch
   code: string;
   source: string;
   campaign: string | null;
@@ -40,8 +41,11 @@ export default function CampaignsPage() {
       apiFetch<Expense[]>("/api/v1/content/expenses"),
     ])
       .then(([stats, exp]) => {
-        const byId = new Map(stats.links.map((l) => [l.id, l]));
-        setLinks(stats.links);
+        // The API exposes share_link_id (not id) — normalize once so the
+        // table keys and the expense join work.
+        const links = stats.links.map((l) => ({ ...l, id: l.share_link_id }));
+        const byId = new Map(links.map((l) => [l.id, l]));
+        setLinks(links);
         setExpenses(exp.map((e) => ({ ...e, stats: byId.get(e.share_link_id) })) as Expense[]);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "error"));
@@ -127,7 +131,7 @@ function Table({ rows }: { rows: LinkRow[] }) {
       </thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={r.id} className="border-b">
+          <tr key={r.id ?? r.share_link_id} className="border-b">
             <td className="py-2 font-mono">{r.code}</td>
             <td className="py-2">{r.source}</td>
             <td className="py-2">{r.ad_group ?? "—"}</td>
