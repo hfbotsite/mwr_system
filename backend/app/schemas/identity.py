@@ -114,6 +114,8 @@ class UserOut(BaseModel):
     telegram_accounts: list[TelegramAccountOut] = []
     roles: list[str] = []
     interests: list[str] = []
+    # Personal MWR Life referral URL (D-044) — public business link.
+    mwr_ref_url: Optional[str] = None
 
 
 class RoleCreate(BaseModel):

@@ -232,16 +232,16 @@ async def test_delivery_loop_publishes_and_fails(session, session_factory) -> No
     publication = await request_publication(session, item.id, None, channel.id, "auto", None)
 
     class GoodBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, **kwargs):
             assert chat_id == "@deliver"
             return FakeMessage()
 
-        async def send_photo(self, chat_id, photo, caption=None):
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
             assert chat_id == "@deliver"
             return FakeMessage()
 
     class BadBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, **kwargs):
             raise RuntimeError("telegram down")
 
     outcome = await process_pending_publications(GoodBot(), session_factory)
@@ -310,13 +310,13 @@ async def test_delivery_sends_photo_with_caption(
     expected_caption = f"{item.title}\n\n{CLEAN_TEXT}"
 
     class PhotoBot:
-        async def send_photo(self, chat_id, photo, caption=None):
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
             assert chat_id == "@photo"
             assert Path(photo.path) == tmp_path / key
             assert caption == expected_caption
             return FakeMessage()
 
-        async def send_message(self, chat_id, text):  # pragma: no cover
+        async def send_message(self, chat_id, text, **kwargs):  # pragma: no cover
             raise AssertionError("photo item must not use the text-only path")
 
     outcome = await process_pending_publications(PhotoBot(), session_factory)
@@ -350,11 +350,11 @@ async def test_delivery_unconfirmed_photo_falls_back_to_text(
     await set_publication_status(session, publication.id, "approved", None)
 
     class TextBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, **kwargs):
             assert chat_id == "@unknown"
             return FakeMessage()
 
-        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):  # pragma: no cover
             raise AssertionError("unconfirmed photo must not be sent")
 
     outcome = await process_pending_publications(TextBot(), session_factory)
@@ -380,10 +380,10 @@ async def test_delivery_missing_photo_file_fails(
     publication = await request_publication(session, item.id, None, channel.id, "auto", None)
 
     class NoBot:
-        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):  # pragma: no cover
             raise AssertionError("delivery must fail before the Telegram call")
 
-        async def send_message(self, chat_id, text):  # pragma: no cover
+        async def send_message(self, chat_id, text, **kwargs):  # pragma: no cover
             raise AssertionError("no text fallback for broken photo delivery")
 
     outcome = await process_pending_publications(NoBot(), session_factory)
@@ -473,13 +473,13 @@ async def test_delivery_uses_latest_confirmed_asset(
     assert publication.status == "approved"
 
     class NoBot:
-        async def send_media_group(self, chat_id, media):  # pragma: no cover
+        async def send_media_group(self, chat_id, media, **kwargs):  # pragma: no cover
             raise AssertionError("must fail before the Telegram call")
 
-        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):  # pragma: no cover
             raise AssertionError("must fail before the Telegram call")
 
-        async def send_message(self, chat_id, text):  # pragma: no cover
+        async def send_message(self, chat_id, text, **kwargs):  # pragma: no cover
             raise AssertionError("no text fallback for broken photo delivery")
 
     outcome = await process_pending_publications(NoBot(), session_factory)
@@ -494,7 +494,7 @@ async def test_delivery_uses_latest_confirmed_asset(
         assert retried is not None and retried.status == "approved"
 
     class LatestBot:
-        async def send_photo(self, chat_id, photo, caption=None):
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
             assert Path(photo.path) == tmp_path / fresh
             return FakeMessage()
 
@@ -534,7 +534,7 @@ async def test_delivery_media_group_multi_photo(
     expected_caption = f"{item.title}\n\n{CLEAN_TEXT}"
 
     class GroupBot:
-        async def send_media_group(self, chat_id, media):
+        async def send_media_group(self, chat_id, media, **kwargs):
             assert chat_id == "@group"
             assert [Path(m.media.path) for m in media] == [
                 tmp_path / k for k in reversed(keys)
@@ -543,10 +543,10 @@ async def test_delivery_media_group_multi_photo(
             assert all(m.caption is None for m in media[1:])
             return [FakeMessage(), FakeMessage(), FakeMessage()]
 
-        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):  # pragma: no cover
             raise AssertionError("multi-photo post must use send_media_group")
 
-        async def send_message(self, chat_id, text):  # pragma: no cover
+        async def send_message(self, chat_id, text, **kwargs):  # pragma: no cover
             raise AssertionError("multi-photo post must not fall back to text")
 
     outcome = await process_pending_publications(GroupBot(), session_factory)
@@ -585,13 +585,13 @@ async def test_delivery_media_group_missing_file_fails(
     (tmp_path / keys[0]).unlink()  # oldest of the two goes missing
 
     class NoGroupBot:
-        async def send_media_group(self, chat_id, media):  # pragma: no cover
+        async def send_media_group(self, chat_id, media, **kwargs):  # pragma: no cover
             raise AssertionError("must fail before the Telegram call")
 
-        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):  # pragma: no cover
             raise AssertionError("must fail before the Telegram call")
 
-        async def send_message(self, chat_id, text):  # pragma: no cover
+        async def send_message(self, chat_id, text, **kwargs):  # pragma: no cover
             raise AssertionError("no text fallback for broken photo delivery")
 
     outcome = await process_pending_publications(NoGroupBot(), session_factory)
@@ -628,7 +628,7 @@ async def test_delivery_media_group_caps_at_ten(
     await request_publication(session, item.id, None, channel.id, "auto", None)
 
     class CappedBot:
-        async def send_media_group(self, chat_id, media):
+        async def send_media_group(self, chat_id, media, **kwargs):
             assert len(media) == 10
             sent = {Path(m.media.path) for m in media}
             assert tmp_path / keys[0] not in sent  # oldest dropped
@@ -740,7 +740,7 @@ async def test_delivery_partial_deny_leaves_group_of_remaining(
     await session.commit()
 
     class GroupOfTwoBot:
-        async def send_media_group(self, chat_id, media):
+        async def send_media_group(self, chat_id, media, **kwargs):
             assert [Path(m.media.path) for m in media] == [
                 tmp_path / keys[2], tmp_path / keys[1]
             ]  # newest two (oldest denied)
@@ -748,7 +748,7 @@ async def test_delivery_partial_deny_leaves_group_of_remaining(
             assert media[1].caption is None
             return [FakeMessage(), FakeMessage()]
 
-        async def send_photo(self, chat_id, photo, caption=None):  # pragma: no cover
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):  # pragma: no cover
             raise AssertionError("two remaining must use send_media_group")
 
     outcome = await process_pending_publications(GroupOfTwoBot(), session_factory)
@@ -766,12 +766,12 @@ async def test_delivery_partial_deny_leaves_group_of_remaining(
     assert approved2.status == "approved"
 
     class SingleBot:
-        async def send_photo(self, chat_id, photo, caption=None):
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
             assert Path(photo.path) == tmp_path / keys[2]
             assert caption == f"{item.title}\n\n{CLEAN_TEXT}"
             return FakeMessage()
 
-        async def send_media_group(self, chat_id, media):  # pragma: no cover
+        async def send_media_group(self, chat_id, media, **kwargs):  # pragma: no cover
             raise AssertionError("one remaining must use send_photo")
 
     outcome = await process_pending_publications(SingleBot(), session_factory)
@@ -807,7 +807,7 @@ async def test_delivery_respects_channel_window(
     publication = await request_publication(session, item.id, None, channel.id, "auto", None)
 
     class WindowBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, **kwargs):
             assert chat_id == "@window"
             return FakeMessage()
 
@@ -823,7 +823,7 @@ async def test_delivery_respects_channel_window(
     await session.commit()
 
     class NeverBot:
-        async def send_message(self, chat_id, text):  # pragma: no cover
+        async def send_message(self, chat_id, text, **kwargs):  # pragma: no cover
             raise AssertionError("outside the window nothing may be delivered")
 
     outcome = await process_pending_publications(NeverBot(), session_factory)
@@ -893,11 +893,11 @@ async def test_delivery_appends_cta_line(session, session_factory) -> None:
     captured: list[str] = []
 
     class CtaBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, **kwargs):
             captured.append(text)
             return FakeMessage()
 
-        async def send_photo(self, chat_id, photo, caption=None):
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
             captured.append(caption)
             return FakeMessage()
 
@@ -1086,14 +1086,14 @@ async def test_delivery_photo_caption_reserves_cta_space(
     captured: list[str] = []
 
     class PhotoBot:
-        async def send_message(self, chat_id, text):  # pragma: no cover
+        async def send_message(self, chat_id, text, **kwargs):  # pragma: no cover
             raise AssertionError("photo post must use send_photo")
 
-        async def send_photo(self, chat_id, photo, caption=None):
+        async def send_photo(self, chat_id, photo, caption=None, **kwargs):
             captured.append(caption)
             return FakeMessage()
 
-        async def send_media_group(self, chat_id, media):  # pragma: no cover
+        async def send_media_group(self, chat_id, media, **kwargs):  # pragma: no cover
             raise AssertionError("single photo must use send_photo")
 
     outcome = await process_pending_publications(PhotoBot(), session_factory)

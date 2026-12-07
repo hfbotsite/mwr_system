@@ -34,6 +34,21 @@ class UserListItem(BaseModel):
     # Current team memberships (D-039): team_id/name/team_role for the
     # «Команда» column on the Users page; empty when the user is in no team.
     teams: list[UserTeamEntry] = []
+    # Personal MWR Life referral URL (D-044) — a public business link,
+    # shown to staff for management.
+    mwr_ref_url: str | None = None
+
+
+class UserMwrRefIn(BaseModel):
+    """PATCH /users/{id}/mwr-ref-url: the personal MWR Life referral URL;
+    null clears it."""
+
+    url: str | None = Field(default=None, max_length=500)
+
+
+class UserMwrRefOut(BaseModel):
+    user_id: int
+    mwr_ref_url: str | None = None
 
 
 class UserListOut(BaseModel):

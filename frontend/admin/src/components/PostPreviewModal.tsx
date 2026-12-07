@@ -18,6 +18,7 @@ interface Props {
 interface ItemDetail {
   title: string;
   body_text: string;
+  creator_mwr_ref_url?: string | null;
 }
 interface Tr {
   id: number;
@@ -32,16 +33,27 @@ interface Asset {
   rights_status: string;
 }
 
-function autolink(text: string) {
-  return text.split(/(https?:\/\/\S+)/g).map((part, i) =>
-    /^https?:\/\/\S+$/.test(part) ? (
-      <a key={i} href={part} target="_blank" rel="noreferrer" className="text-primary underline">
-        {part}
-      </a>
-    ) : (
-      part
-    ),
-  );
+function autolink(text: string, mwrRefUrl?: string | null) {
+  // D-044: «MWR Life» mentions render as links hidden behind the words
+  // (mirrors the Telegram text_link entity), URLs stay plain autolinks.
+  const parts = text.split(/(https?:\/\/\S+|MWR Life)/g);
+  return parts.map((part, i) => {
+    if (/^https?:\/\/\S+$/.test(part)) {
+      return (
+        <a key={i} href={part} target="_blank" rel="noreferrer" className="text-primary underline">
+          {part}
+        </a>
+      );
+    }
+    if (part === "MWR Life" && mwrRefUrl) {
+      return (
+        <a key={i} href={mwrRefUrl} target="_blank" rel="noreferrer" className="text-primary underline">
+          {part}
+        </a>
+      );
+    }
+    return part;
+  });
 }
 
 export default function PostPreviewModal({
@@ -58,6 +70,7 @@ export default function PostPreviewModal({
     body: "Загрузка…",
   });
   const [photos, setPhotos] = useState<string[]>([]);
+  const [mwrRefUrl, setMwrRefUrl] = useState<string | null>(null);
   const [status, setStatus] = useState(pubStatus);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,10 +108,16 @@ export default function PostPreviewModal({
         }
         const enTr = trs.find((t) => t.language === "en");
         const useEn = lang === "en" && enTr;
+        // D-044: mirror the delivery — the [[MWR]] token expands into the
+        // WORDS «MWR Life» with the referral link hidden behind them.
+        const refUrl = item.creator_mwr_ref_url ?? null;
+        const rawBody = useEn ? enTr.body_text : item.body_text;
+        const bodyText = rawBody.replaceAll("[[MWR]]", "MWR Life");
+        setMwrRefUrl(refUrl);
         setMain(
           useEn
-            ? { title: enTr.title, body: enTr.body_text }
-            : { title: item.title, body: item.body_text },
+            ? { title: enTr.title, body: bodyText }
+            : { title: item.title, body: bodyText },
         );
         setPhotos(urls);
         setError(null);
@@ -159,7 +178,9 @@ export default function PostPreviewModal({
         )}
         <div className="rounded-lg bg-primary/10 p-3">
           <div className="font-semibold">{main.title}</div>
-          <div className="mt-1 whitespace-pre-wrap text-sm">{autolink(main.body)}</div>
+          <div className="mt-1 whitespace-pre-wrap text-sm">
+            {autolink(main.body, mwrRefUrl)}
+          </div>
         </div>
         {error && <div className="mt-2 text-xs text-destructive">{error}</div>}
         <div className="mt-2 text-xs text-muted-foreground">

@@ -51,7 +51,7 @@ async def test_qa_whitespace_only_cta(session, session_factory):
     captured: list[str] = []
 
     class Bot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, entities=None, **kwargs):
             captured.append(text)
             return FakeMessage()
 
@@ -98,7 +98,7 @@ async def test_qa_deactivated_link_not_appended(session, session_factory):
     captured: list[str] = []
 
     class Bot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, entities=None, **kwargs):
             captured.append(text)
             return FakeMessage()
 
@@ -121,11 +121,11 @@ async def test_qa_retry_failed_publication_with_cta(session, session_factory):
     link = await _link_for(session, publication)
 
     class BadBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, entities=None, **kwargs):
             raise RuntimeError("telegram down")
 
     class GoodBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, entities=None, **kwargs):
             GoodBot.texts.append(text)
             return FakeMessage()
     GoodBot.texts = []
@@ -207,7 +207,7 @@ async def test_qa_cta_returns_counted_from_touch_events(session, session_factory
     captured: list[str] = []
 
     class Bot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, entities=None, **kwargs):
             captured.append(text)
             return FakeMessage()
 

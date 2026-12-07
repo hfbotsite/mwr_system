@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.audience import AiResult
+from app.models.identity import User
 from app.models.marketing import ShareLink
 from app.models.content import (
     ContentItem,
@@ -287,7 +288,11 @@ async def run_gates(
         reasons.append(f"income claims detected ({claim}) — manual_review only")
     if not _has_attribution(text):
         reasons.append("attribution missing — manual_review only")
-    elif not _has_attribution(f"{title}\n\n{text}"[:TELEGRAM_CAPTION_LIMIT]):
+    elif not _has_attribution(
+        f"{title}\n\n{text.replace(MWR_TOKEN, MWR_TOKEN_RESERVE)}"[
+            :TELEGRAM_CAPTION_LIMIT
+        ]
+    ):
         # Photo posts publish only the first 1024 chars (caption): if the
         # attribution marker falls beyond the caption window, the published
         # post would silently lose it (invariant 2 / D-016) → hard gate.
@@ -648,13 +653,52 @@ async def set_publication_status(
     return publication
 
 
+MWR_TOKEN = "[[MWR]]"  # author-typed placeholder for the ref link (D-044)
+MWR_MENTION = "MWR Life"  # the clickable attribution mention
+# Worst-case expansion reserve for length checks: the url field is capped
+# at 500 chars ("https://" + host/path).
+MWR_TOKEN_RESERVE = "https://" + "x" * 492
+
+
+def apply_mwr_token(text: str, mwr_ref_url: Optional[str]) -> str:
+    """Expand the [[MWR]] token into the WORDS «MWR Life» — the referral
+    link is hidden behind them at delivery time (text_link entities, see
+    mwr_entities); without a URL the words stay plain so no raw token ever
+    reaches Telegram."""
+    if MWR_TOKEN not in text:
+        return text
+    return text.replace(MWR_TOKEN, MWR_MENTION)
+
+
+def mwr_entities(text: str) -> list[tuple[int, int]]:
+    """(offset, length) of EVERY «MWR Life» occurrence in UTF-16 code
+    units (Telegram entity offsets) — the token-expanded mentions and the
+    attribution tail all carry the hidden referral link. Empty when the
+    mention is absent (e.g. cut by the caption window)."""
+    # Case-sensitive on purpose: the gate is case-insensitive, so a
+    # degraded-case mention passes compliance but simply gets no link.
+    result: list[tuple[int, int]] = []
+    idx = text.find(MWR_MENTION)
+    while idx != -1:
+        offset = len(text[:idx].encode("utf-16-le")) // 2
+        length = len(MWR_MENTION.encode("utf-16-le")) // 2
+        result.append((offset, length))
+        idx = text.find(MWR_MENTION, idx + len(MWR_MENTION))
+    return result
+
+
 def _publication_text(
     publication: ContentPublication,
     item: ContentItem,
     translation: Optional[ContentTranslation],
+    mwr_ref_url: Optional[str] = None,
 ) -> str:
     source = translation if translation is not None else item
-    return f"{source.title}\n\n{source.body_text}"[:4000]
+    # Expand BEFORE truncating: a token straddling the cap must never leak
+    # a raw fragment, and the attribution tail must not be pushed out by
+    # the expansion (the delivery fail-safe below still guards it).
+    text = apply_mwr_token(f"{source.title}\n\n{source.body_text}", mwr_ref_url)
+    return text[:4000]
 
 
 async def process_pending_publications(
@@ -710,7 +754,6 @@ async def process_pending_publications(
                     )
                 )
             ).scalar_one_or_none() if publication.translation_id is not None else None
-            text = _publication_text(publication, item, translation)
             # CTA deep link (D-035 Этап C): the campaign line is appended
             # AFTER the body, so the attribution position inside the caption
             # window is unchanged (the gate checked it at request time).
@@ -731,6 +774,20 @@ async def process_pending_publications(
                         + f"https://t.me/{bot_username}?start={cta_link.code}"
                     )
 
+            # D-044: the creator's personal MWR Life referral URL — the
+            # [[MWR]] token expands to it and the attribution «MWR Life»
+            # mention becomes a clickable link. Referral credit follows the
+            # author; without a personal URL everything stays plain text.
+            mwr_ref_url = None
+            if publication.created_by is not None:
+                mwr_ref_url = await db.scalar(
+                    select(User.mwr_ref_url).where(
+                        User.id == publication.created_by
+                    )
+                )
+            text = _publication_text(
+                publication, item, translation, mwr_ref_url
+            )
             base_text = text
 
             def _with_cta(limit: int) -> str:
@@ -767,6 +824,7 @@ async def process_pending_publications(
                 .all()
             )
             try:
+                caption_entity = None
                 if photos:
                     # Fail-safe (invariant 2): the photo caption is only the
                     # first 1024 chars — if the attribution marker falls
@@ -779,9 +837,46 @@ async def process_pending_publications(
                             "caption window would drop the attribution marker"
                             " — shorten the text"
                         )
+                    if mwr_ref_url:
+                        spans = mwr_entities(caption)
+                        if spans:
+                            from aiogram.types import MessageEntity
+
+                            caption_entity = [
+                                MessageEntity(
+                                    type="text_link",
+                                    offset=off,
+                                    length=length,
+                                    url=mwr_ref_url,
+                                )
+                                for off, length in spans
+                            ]
                 if not photos:
+                    # Symmetric fail-safe (invariant 2): the message path
+                    # truncates at 4096 — if the [[MWR]] expansion pushed the
+                    # attribution mention out, the post must NOT go out.
+                    if not _has_attribution(text):
+                        raise ValueError(
+                            "message window would drop the attribution marker"
+                            " — shorten the text"
+                        )
+                    entities = None
+                    if mwr_ref_url:
+                        spans = mwr_entities(text)
+                        if spans:
+                            from aiogram.types import MessageEntity
+
+                            entities = [
+                                MessageEntity(
+                                    type="text_link",
+                                    offset=off,
+                                    length=length,
+                                    url=mwr_ref_url,
+                                )
+                                for off, length in spans
+                            ]
                     message = await bot.send_message(
-                        chat_id=channel.chat_id, text=text
+                        chat_id=channel.chat_id, text=text, entities=entities
                     )
                 elif len(photos) == 1:
                     file_path = resolve_media_path(photos[0].file_key)
@@ -796,6 +891,7 @@ async def process_pending_publications(
                         chat_id=channel.chat_id,
                         photo=FSInputFile(file_path),
                         caption=caption,
+                        caption_entities=caption_entity or None,
                     )
                 else:
                     paths = []
@@ -810,6 +906,9 @@ async def process_pending_publications(
                         InputMediaPhoto(
                             media=FSInputFile(path),
                             caption=(caption if i == 0 else None),
+                            caption_entities=(
+                                caption_entity if i == 0 else None
+                            ),
                         )
                         for i, path in enumerate(paths)
                     ]

@@ -442,7 +442,7 @@ async def test_manual_deliver_not_duplicated_by_poller(
     sends: list[str] = []
 
     class RecordingBot:
-        async def send_message(self, chat_id, text):
+        async def send_message(self, chat_id, text, entities=None, **kwargs):
             sends.append(chat_id)
             return FakeMessage()
 

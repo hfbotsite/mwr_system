@@ -64,6 +64,12 @@ class User(TimestampMixin, Base):
     locale: Mapped[str] = mapped_column(String(8), nullable=False, default="ru")
     country_code: Mapped[Optional[str]] = mapped_column(String(2), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    # The staff member's personal MWR Life referral URL (D-044): used to
+    # make the «MWR Life» mention in the attribution line clickable and to
+    # expand the [[MWR]] token in article bodies. Nullable — without it the
+    # mentions stay plain text (no cross-user fallback: referral credit
+    # must follow the author).
+    mwr_ref_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
     telegram_accounts: Mapped[list["TelegramAccount"]] = relationship(
         back_populates="user", lazy="selectin", passive_deletes=True

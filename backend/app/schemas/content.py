@@ -52,6 +52,10 @@ class ItemOut(BaseModel):
     topic: str | None
     audience: str | None
     status: str
+    # D-044: the creator's personal MWR Life referral URL — the preview
+    # expands the [[MWR]] token with it. Populated by the DETAIL endpoint
+    # only (from_attributes leaves None elsewhere).
+    creator_mwr_ref_url: str | None = None
 
 
 class ItemListOut(BaseModel):

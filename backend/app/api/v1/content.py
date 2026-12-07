@@ -25,6 +25,7 @@ from app.core.auth import (
 )
 from app.core.db import get_session, get_session_factory, get_session_factory
 from app.models.audience import AiResult
+from app.models.identity import User
 from app.models.content import (
     CampaignExpense,
     ContentItem,
@@ -232,7 +233,15 @@ async def get_item(item_id: int, session: AsyncSession = Depends(get_session)) -
     ).scalar_one_or_none()
     if item is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
-    return ItemOut.model_validate(item)
+    out = ItemOut.model_validate(item)
+    if item.created_by is not None:
+        # D-044: the preview expands the [[MWR]] token with the creator's
+        # personal referral URL (a public business link — safe for
+        # content:read holders).
+        out.creator_mwr_ref_url = await session.scalar(
+            select(User.mwr_ref_url).where(User.id == item.created_by)
+        )
+    return out
 
 
 @router.post("/content/items", response_model=ItemOut, status_code=201,

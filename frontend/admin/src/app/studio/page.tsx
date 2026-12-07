@@ -540,7 +540,22 @@ export default function StudioPage() {
             </p>
           </div>
         )}
-        <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст поста. Требуется приписка «независимый дистрибьютор MWR Life» — без неё гейт auto/conditional заблокирует публикацию." value={postBody} onChange={(e) => setPostBody(e.target.value)} />
+        <textarea className="min-h-32 w-full rounded border px-2 py-1 text-sm" placeholder="Текст поста. Требуется приписка «независимый дистрибьютор MWR Life» — без неё гейт auto/conditional заблокирует публикацию. Тег [[MWR]] превращается в вашу реф-ссылку MWR Life." value={postBody} onChange={(e) => setPostBody(e.target.value)} />
+        <div className="flex items-center gap-2 text-xs">
+          <button
+            type="button"
+            className="rounded border px-2 py-0.5 hover:bg-accent"
+            title="Вставить тег [[MWR]] в конец текста — при доставке он станет вашей кликабельной реф-ссылкой MWR Life (D-044)"
+            onClick={() => setPostBody((v) => `${v}${v.endsWith("\n") || !v ? "" : "\n"}[[MWR]]`)}
+          >
+            Вставить [[MWR]]
+          </button>
+          <span className="text-muted-foreground">
+            [[MWR]] в тексте → реф-ссылка автора материала; «MWR Life» в
+            приписке тоже станет ссылкой, если реф-ссылка задана автору
+            (страница «Пользователи и группы», колонка «Реф-ссылка MWR»)
+          </span>
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <select className="rounded border px-2 py-1" value={postLanguage} onChange={(e) => setPostLanguage(e.target.value as "ru" | "en")}>
             <option value="ru">ru</option>

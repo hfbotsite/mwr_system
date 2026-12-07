@@ -24,6 +24,7 @@ interface UserRow {
   created_at: string;
   roles: string[];
   teams?: UserTeam[];
+  mwr_ref_url?: string | null;
 }
 
 interface Role {
@@ -102,7 +103,11 @@ export default function UsersPage() {
   // Set (not a single id): overlapping ops on two rows must not clear
   // each other's busy flag — same pattern as statusBusy below.
   const [teamBusy, setTeamBusy] = useState<Set<number>>(new Set());
+  // D-044: personal MWR Life referral URL — inline editor per row.
+  const [mwrDraft, setMwrDraft] = useState<Record<number, string>>({});
+  const [mwrBusy, setMwrBusy] = useState<Set<number>>(new Set());
   const canEditStatus = usePermission("users:write");
+  const canWrite = usePermission("users:write");
   // Own account id: the status select is locked on the own row (lockout guard).
   const [ownId, setOwnId] = useState<number | null>(null);
   const [statusBusy, setStatusBusy] = useState<Set<number>>(() => new Set());
@@ -230,6 +235,33 @@ export default function UsersPage() {
       setError(e instanceof Error ? e.message : "ошибка");
     } finally {
       setTeamBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(userId);
+        return next;
+      });
+    }
+  }
+
+  async function saveMwrRef(userId: number) {
+    const url = (mwrDraft[userId] ?? "").trim();
+    setMwrBusy((prev) => new Set(prev).add(userId));
+    try {
+      await apiFetch(`/api/v1/users/${userId}/mwr-ref-url`, {
+        method: "PATCH",
+        body: JSON.stringify({ url: url || null }),
+      });
+      setMessage(url ? "Реф-ссылка MWR Life сохранена" : "Реф-ссылка очищена");
+      setError(null);
+      setMwrDraft((prev) => {
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
+      await load(offset, search);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setMwrBusy((prev) => {
         const next = new Set(prev);
         next.delete(userId);
         return next;
@@ -408,6 +440,7 @@ export default function UsersPage() {
             <th className="w-1/3 py-2">Роли</th>
             {canAssign && <th className="w-1/4 py-2">Назначить роль</th>}
             {canManageTeams && <th className="w-1/4 py-2">Команда</th>}
+            {canWrite && <th className="w-1/4 py-2">Реф-ссылка MWR</th>}
           </tr>
         </thead>
         <tbody>
@@ -531,6 +564,33 @@ export default function UsersPage() {
                       </select>
                     </div>
                   )}
+                </td>
+              )}
+              {canWrite && (
+                <td className="py-2">
+                  <div className="flex items-center gap-1">
+                    <input
+                      className="w-44 rounded border px-1 py-0.5 text-xs"
+                      placeholder="https://mwrlifekz.com/..."
+                      value={mwrDraft[u.id] ?? u.mwr_ref_url ?? ""}
+                      onChange={(e) =>
+                        setMwrDraft((prev) => ({ ...prev, [u.id]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void saveMwrRef(u.id);
+                      }}
+                      title="Персональная реф-ссылка MWR Life (D-044): делает «MWR Life» в приписке кликабельным и расширяет тег [[MWR]]"
+                      disabled={mwrBusy.has(u.id)}
+                    />
+                    <button
+                      className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                      disabled={mwrBusy.has(u.id)}
+                      title="Сохранить реф-ссылку"
+                      onClick={() => void saveMwrRef(u.id)}
+                    >
+                      ✓
+                    </button>
+                  </div>
                 </td>
               )}
             </tr>

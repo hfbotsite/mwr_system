@@ -33,6 +33,8 @@ from app.schemas.admin import (
     ConsentMini,
     RoleAssignIn,
     UserIntentMini,
+    UserMwrRefIn,
+    UserMwrRefOut,
     UserTeamEntry,
     UserListItem,
     UserListOut,
@@ -71,6 +73,7 @@ async def _user_to_out(user: User) -> UserOut:
         ],
         roles=[role.code for role in user.roles],
         interests=[interest.code for interest in user.interests],
+        mwr_ref_url=user.mwr_ref_url,
     )
 
 
@@ -301,6 +304,7 @@ async def list_users(
     for u in user_rows:
         item = UserListItem(
             id=u.id,
+            mwr_ref_url=u.mwr_ref_url,
             email=u.email,
             telegram_username=next(
                 (
@@ -320,6 +324,39 @@ async def list_users(
         )
         items.append(item)
     return UserListOut(total=total or 0, items=items)
+
+
+@router.patch(
+    "/users/{user_id}/mwr-ref-url",
+    response_model=UserMwrRefOut,
+    dependencies=[Depends(require_permission("users:write"))],
+)
+async def set_user_mwr_ref_url(
+    user_id: int,
+    payload: UserMwrRefIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> UserMwrRefOut:
+    """Set/clear the user's personal MWR Life referral URL (D-044). The
+    URL makes the «MWR Life» attribution mention clickable in delivered
+    Telegram posts and expands the [[MWR]] token in article bodies.
+    Referral credit follows the author — no cross-user fallback."""
+    await ensure_user_profile_access(principal, session, user_id)
+    url = (payload.url or "").strip() or None
+    if url is not None:
+        if len(url) > 500 or not url.lower().startswith(("http://", "https://")):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="url must be an http(s) link (max 500 chars) or null",
+            )
+    user = await session.get(User, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+    user.mwr_ref_url = url
+    await session.commit()
+    return UserMwrRefOut(user_id=user_id, mwr_ref_url=url)
 
 
 @router.get(

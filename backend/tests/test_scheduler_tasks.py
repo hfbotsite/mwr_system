@@ -617,16 +617,23 @@ async def test_scheduler_tasks_summary_week_window(
 
     today = date.today()
     week_end = today + timedelta(days=(6 - today.weekday()) % 7)
-    in_week = week_end.isoformat()
     after_week = (week_end + timedelta(days=1)).isoformat()
 
-    for payload in (
-        {"title": "на сегодня", "task_date": today.isoformat(), "assignee_user_id": owner["id"]},
-        {"title": "в конце недели", "task_date": in_week, "assignee_user_id": owner["id"]},
-        {"title": "после недели", "task_date": after_week, "assignee_user_id": owner["id"]},
-    ):
+    # On Sunday the week window is today only — the in-week and today
+    # dates collapse (date-dependent test fixed 06.12.2026).
+    if week_end == today:
+        dates = [today.isoformat(), after_week]
+        expect_today, expect_week = 1, 1
+    else:
+        dates = [today.isoformat(), week_end.isoformat(), after_week]
+        expect_today, expect_week = 1, 2
+
+    for i, d in enumerate(dates):
         r = await client.post(
-            "/api/v1/content/scheduler/tasks", json=payload, headers=headers
+            "/api/v1/content/scheduler/tasks",
+            json={"title": f"task {i}", "task_date": d,
+                  "assignee_user_id": owner["id"]},
+            headers=headers,
         )
         assert r.status_code == 201, r.text
 
@@ -635,6 +642,7 @@ async def test_scheduler_tasks_summary_week_window(
     )
     assert summary.status_code == 200, summary.text
     body = summary.json()
-    assert body["today_mine"] == 1, body
-    assert body["week_mine"] == 2, body  # today + end-of-week, after-week excluded
+    assert body["today_mine"] == expect_today, body
+    # today + end-of-week, after-week excluded
+    assert body["week_mine"] == expect_week, body
     assert body["overdue_mine"] == 0
