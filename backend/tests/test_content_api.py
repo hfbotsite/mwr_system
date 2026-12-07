@@ -531,8 +531,9 @@ async def test_media_file_serving(client, monkeypatch, tmp_path) -> None:
 
 
 async def test_publication_delete(client: httpx.AsyncClient, session) -> None:
-    """Owner request: non-published publications can be deleted from the DB;
-    published ones stay as append-only audit."""
+    """D-050: a publication is deletable in every status, delivered ones
+    included — and the delete erases the material with ALL its
+    publications."""
     from sqlalchemy import select
 
     from app.models.content import ContentPublication
@@ -578,25 +579,24 @@ async def test_publication_delete(client: httpx.AsyncClient, session) -> None:
 
     pub2_id = await mkpub()
 
-    forbidden = await client.delete(
+    ok = await client.delete(
         f"/api/v1/content/publications/{pub1_id}", headers=bearer(cm["token"])
     )
-    assert forbidden.status_code == 409  # published: audit stays
-
-    ok = await client.delete(
-        f"/api/v1/content/publications/{pub2_id}", headers=bearer(cm["token"])
-    )
     assert ok.status_code == 200
+    assert sorted(ok.json()["publication_ids"]) == sorted([pub1_id, pub2_id])
     lst = await client.get(
         "/api/v1/content/publications", headers=bearer(cm["token"])
     )
-    assert all(p["id"] != pub2_id for p in lst.json()["items"])
+    assert all(p["id"] not in (pub1_id, pub2_id) for p in lst.json()["items"])
+    gone = await client.get(
+        f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"])
+    )
+    assert gone.status_code == 404  # the material went with its publications
 
 
 async def test_content_item_delete(client: httpx.AsyncClient, session) -> None:
-    """Owner request: a material with no publications can be deleted with
-    all its info (translations + media). Materials with publications are
-    protected (409)."""
+    """A material is deleted with all its info (translations + media). D-050:
+    publications no longer protect it — they are erased together with it."""
     from sqlalchemy import select
 
     from app.models.content import ContentTranslation
@@ -637,14 +637,6 @@ async def test_content_item_delete(client: httpx.AsyncClient, session) -> None:
     )
     pub_id = pub.json()["id"]
 
-    protected = await client.delete(
-        f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"])
-    )
-    assert protected.status_code == 409
-
-    await client.delete(
-        f"/api/v1/content/publications/{pub_id}", headers=bearer(cm["token"])
-    )
     partner_denied = await client.delete(
         f"/api/v1/content/items/{item_id}", headers=bearer(partner["token"])
     )
@@ -654,6 +646,7 @@ async def test_content_item_delete(client: httpx.AsyncClient, session) -> None:
         f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"])
     )
     assert ok.status_code == 200
+    assert ok.json()["publication_ids"] == [pub_id]
     gone = await client.get(
         f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"])
     )

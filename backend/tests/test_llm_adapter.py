@@ -383,7 +383,9 @@ async def test_deliver_now_endpoint(client, monkeypatch) -> None:
         headers=bearer(cm["token"]),
     )
     assert res.status_code == 200
-    assert res.json() == {"outcome": {"delivered": 1, "failed": 0}, "status": "published"}
+    # The endpoint reports the ROW's status, not a guess from the outcome:
+    # the fake loop left the row untouched, so it is still "approved".
+    assert res.json() == {"outcome": {"delivered": 1, "failed": 0}, "status": "approved"}
     assert called["id"] == pub_id
 
 

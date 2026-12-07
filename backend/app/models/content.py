@@ -179,6 +179,14 @@ class ContentPublication(TimestampMixin, Base):
     cta_share_link_id: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("share_links.id", ondelete="SET NULL")
     )
+    # Approved-text snapshot (D-048): SHA-256 of the published title, body
+    # and CTA line exactly as approved (auto gate or human). Re-queue
+    # (resend) and delivery refuse text that no longer matches it.
+    # NULL = approved before the snapshot existed → re-queue falls back to
+    # the hard gates (D-047).
+    approved_text_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
 
 
 class CampaignExpense(TimestampMixin, Base):

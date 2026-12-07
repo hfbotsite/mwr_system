@@ -2,7 +2,7 @@
 
 Written by the independent QA gate; not part of the product test suite.
 Covers: whitespace-only cta_text, empty cta_text, deactivated link,
-failed-delivery retry with CTA, gates with cta_text, caption truncation,
+a second delivery with CTA, gates with cta_text, caption truncation,
 approval flow with CTA, blocked publication link creation.
 """
 
@@ -13,7 +13,6 @@ from app.models.marketing import ShareLink
 from app.services.content import (
     process_pending_publications,
     request_publication,
-    retry_failed_publication,
     set_publication_status,
 )
 from app.core.config import get_settings
@@ -111,8 +110,10 @@ async def test_qa_deactivated_link_not_appended(session, session_factory):
     assert captured[0] == f"{item.title}\n\n{item.body_text}"
 
 
-async def test_qa_retry_failed_publication_with_cta(session, session_factory):
-    """Retry of a failed CTA publication: no double append, no link dup."""
+async def test_qa_second_delivery_with_cta(session, session_factory):
+    """A CTA publication that failed once, delivered again (D-050: the
+    owner deletes the post and creates it anew — here the row is put back
+    to approved directly): no double append, no link dup."""
     channel = await make_channel(session, code="qa_retry_ch", chat_id="@qa_retry")
     item = await make_item(session, external_url="https://example.com/qa-retry")
     publication = await request_publication(
@@ -133,9 +134,9 @@ async def test_qa_retry_failed_publication_with_cta(session, session_factory):
     outcome = await process_pending_publications(BadBot(), session_factory)
     assert outcome == {"delivered": 0, "failed": 1}
     # the delivery loop committed 'failed' in another session — use a fresh one
-    async with session_factory() as fresh:
-        retried = await retry_failed_publication(fresh, publication.id)
-    assert retried is not None and retried.status == "approved"
+    from tests.test_content_pipeline import reapprove
+
+    await reapprove(session_factory, publication.id)
     outcome2 = await process_pending_publications(GoodBot(), session_factory)
     assert outcome2 == {"delivered": 1, "failed": 0}
     links = (
@@ -143,11 +144,11 @@ async def test_qa_retry_failed_publication_with_cta(session, session_factory):
             select(ShareLink).where(ShareLink.campaign == f"content-{item.id}")
         )
     ).scalars().all()
-    assert len(links) == 1, "retry must not duplicate the campaign link"
+    assert len(links) == 1, "a second delivery must not duplicate the campaign link"
     assert len(GoodBot.texts) == 1
     expected_tail = f"Начать: {_cta_tail(link.code)}"
     assert GoodBot.texts[0].endswith(expected_tail)
-    assert GoodBot.texts[0].count("Начать: ") == 1, "no double append on retry"
+    assert GoodBot.texts[0].count("Начать: ") == 1, "no double append on the second delivery"
 
 
 async def test_qa_gates_still_apply_with_cta(session):

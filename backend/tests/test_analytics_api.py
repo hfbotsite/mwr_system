@@ -6,7 +6,7 @@ partner → 403. Metrics computed from existing tables."""
 import httpx
 from sqlalchemy import select
 
-from app.models.content import ContentItem, ContentPublication
+from app.models.content import ContentItem, ContentPublication, MediaAsset
 from app.models.registration import RegistrationVerification
 from conftest import PROTECTED, bearer, make_user
 
@@ -252,9 +252,14 @@ async def test_analytics_service_key(client: httpx.AsyncClient) -> None:
     assert resp.json()["users_total"] >= 1
 
 
-async def test_retry_failed_publication(client: httpx.AsyncClient) -> None:
+async def test_delete_publication_permissions(
+    client: httpx.AsyncClient, session
+) -> None:
+    """D-050: the delete route needs content:publish; a publication that
+    does not exist is 404."""
     owner = await make_user(client, "owner-retry@example.com", role_codes=["owner"])
     cm = await make_user(client, "cm-retry@example.com", role_codes=["content_manager"])
+    partner = await make_user(client, "p-retry@example.com", role_codes=["partner"])
     channel = await client.post(
         "/api/v1/content/channels",
         json={"code": "telegram_retry", "chat_id": "@retry"},
@@ -272,49 +277,144 @@ async def test_retry_failed_publication(client: httpx.AsyncClient) -> None:
         headers=bearer(cm["token"]),
     )
     assert pub.json()["status"] == "approved"
-    # Emulate a failed delivery directly via the service layer is covered by
-    # pipeline tests; here the retry endpoint is validated for wrong status:
-    missing = await client.post(
-        f"/api/v1/content/publications/{pub.json()['id']}/retry",
-        headers=bearer(owner["token"]),
-    )
-    assert missing.status_code == 404  # approved is not retryable
-    nonexistent = await client.post(
-        "/api/v1/content/publications/999999/retry", headers=bearer(owner["token"])
+    url = f"/api/v1/content/publications/{pub.json()['id']}"
+    nonexistent = await client.delete(
+        "/api/v1/content/publications/999999", headers=bearer(owner["token"])
     )
     assert nonexistent.status_code == 404
+    denied = await client.delete(url, headers=bearer(partner["token"]))
+    assert denied.status_code == 403
+    still_there = await session.get(ContentPublication, pub.json()["id"])
+    assert still_there is not None
+
+    # Run as a non-owner holder of content:publish to pin the permission.
+    deleted = await client.delete(url, headers=bearer(cm["token"]))
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["publication_ids"] == [pub.json()["id"]]
+    assert await session.get(ContentItem, item.json()["id"]) is None
 
 
+CLAIMS_TEXT = (
+    "Гарантированный доход без усилий. "
+    "Материал подготовлен независимым дистрибьютором."
+)
 
-async def test_retry_service_requeues_failed(session) -> None:
-    from app.models.content import ContentItem, ContentPublication, PublishingChannel
+
+async def _approved_publication(
+    client: httpx.AsyncClient, owner: dict, mode: str, body_text: str
+) -> int:
+    """Item + publication in the given mode; a pending one is approved by
+    the owner. Returns the publication id."""
+    channel = await client.post(
+        "/api/v1/content/channels",
+        json={"code": f"telegram_snap_{mode}", "chat_id": "@snapshot"},
+        headers=bearer(owner["token"]),
+    )
+    item = await client.post(
+        "/api/v1/content/items",
+        json={"title": "Snapshot", "body_text": body_text},
+        headers=bearer(owner["token"]),
+    )
+    pub = await client.post(
+        "/api/v1/content/publications",
+        json={"content_item_id": item.json()["id"],
+              "channel_id": channel.json()["id"], "mode": mode},
+        headers=bearer(owner["token"]),
+    )
+    assert pub.status_code == 201, pub.text
+    pub_id = pub.json()["id"]
+    if pub.json()["status"] == "pending":
+        approved = await client.post(
+            f"/api/v1/content/publications/{pub_id}/approve",
+            headers=bearer(owner["token"]),
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "approved"
+    return pub_id
+
+
+async def test_resend_allows_unchanged_manual_review_claims(
+    client: httpx.AsyncClient, session
+) -> None:
+    """D-048: Manual Review IS the gate — a post a human approved WITH an
+    income claim keeps its approval: resend goes through as long as the
+    text is unchanged."""
+    owner = await make_user(client, "owner-mrsnap@example.com", role_codes=["owner"])
+    pub_id = await _approved_publication(client, owner, "manual_review", CLAIMS_TEXT)
+
+    row = await session.get(ContentPublication, pub_id)
+    assert row.approved_text_hash  # snapshotted at the human approval
+    row.status = "published"
+    await session.commit()
+    clone = await client.post(
+        f"/api/v1/content/publications/{pub_id}/resend",
+        headers=bearer(owner["token"]),
+    )
+    assert clone.status_code == 200, clone.text
+    assert clone.json()["status"] == "approved"
+    assert clone.json()["mode"] == "manual_review"
+
+
+async def test_resend_without_snapshot_falls_back_to_hard_gates(
+    client: httpx.AsyncClient, session
+) -> None:
+    """Rows approved before D-048 carry no snapshot: the re-queue falls
+    back to the hard gates on the CURRENT text (D-047)."""
+    owner = await make_user(client, "owner-nosnap@example.com", role_codes=["owner"])
+    pub_id = await _approved_publication(client, owner, "auto", CLEAN_TEXT)
+    row = await session.get(ContentPublication, pub_id)
+    assert row.approved_text_hash  # auto approval snapshots immediately
+    row.status = "published"
+    row.approved_text_hash = None  # legacy row
+    await session.commit()
+
+    item = await session.get(ContentItem, row.content_item_id)
+    item.body_text = CLAIMS_TEXT  # DB-level edit: items have no edit route
+    await session.commit()
+
+    refused = await client.post(
+        f"/api/v1/content/publications/{pub_id}/resend",
+        headers=bearer(owner["token"]),
+    )
+    assert refused.status_code == 422, refused.text
+    assert "income claims" in refused.json()["detail"]
+
+
+async def test_delivery_blocks_text_edited_after_approval(
+    session, session_factory
+) -> None:
+    """D-048 delivery check: an edit landing between the approval and the
+    delivery must not go out — the row is blocked under the row lock."""
+    from app.models.content import ContentItem, PublishingChannel
     from app.services.content import (
+        process_pending_publications,
         request_publication,
-        retry_failed_publication,
     )
 
-    channel = PublishingChannel(code="telegram_rt", chat_id="@rt")
-    session.add(channel)
-    item = ContentItem(title="Retry item", body_text=CLEAN_TEXT)
-    session.add(item)
+    channel = PublishingChannel(code="telegram_snap", chat_id="@snap")
+    item = ContentItem(title="Snap", body_text=CLEAN_TEXT)
+    session.add_all([channel, item])
     await session.commit()
     await session.refresh(item)
-    await session.refresh(channel)
     publication = await request_publication(
         session, item.id, None, channel.id, "auto", None
     )
     assert publication.status == "approved"
-    # Emulate a failed delivery (bot loop does this on Telegram errors).
-    publication.status = "failed"
-    publication.blocked_reason = "telegram down"
+    assert publication.approved_text_hash
+
+    item.body_text = "Отредактировано после согласования. " + CLEAN_TEXT
     await session.commit()
 
-    retried = await retry_failed_publication(session, publication.id)
-    assert retried is not None
-    assert retried.status == "approved"
-    assert retried.blocked_reason is None
-    # Non-failed publication is not retryable.
-    assert await retry_failed_publication(session, publication.id) is None
+    class SilentBot:
+        async def send_message(self, chat_id, text, entities=None, **kwargs):
+            raise AssertionError("text edited after approval must not be sent")
+
+    outcome = await process_pending_publications(SilentBot(), session_factory)
+    assert outcome == {"delivered": 0, "failed": 0}
+    await session.refresh(publication)
+    assert publication.status == "blocked"
+    assert "changed after approval" in (publication.blocked_reason or "")
+
 
 
 async def test_funnel_current_stage_distribution(client: httpx.AsyncClient) -> None:

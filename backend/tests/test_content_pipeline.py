@@ -21,7 +21,6 @@ from app.services.content import (
     ingest_source,
     process_pending_publications,
     request_publication,
-    retry_failed_publication,
     run_gates,
     set_publication_status,
     upsert_translation,
@@ -56,6 +55,17 @@ async def make_item(session, title="Обзор направления", body=CLE
     await session.commit()
     await session.refresh(item)
     return item
+
+
+async def reapprove(session_factory, publication_id):
+    """D-050 removed «Повторить»: a failed post is deleted and created
+    anew by the owner. Tests of the DELIVERY itself put the row back to
+    approved directly."""
+    async with session_factory() as fresh:
+        row = await fresh.get(ContentPublication, publication_id)
+        row.status = "approved"
+        row.blocked_reason = None
+        await fresh.commit()
 
 
 class FakeMessage:
@@ -364,8 +374,8 @@ async def test_delivery_unconfirmed_photo_falls_back_to_text(
 async def test_delivery_missing_photo_file_fails(
     session, session_factory, monkeypatch, tmp_path
 ) -> None:
-    """Confirmed asset whose stored file is gone → failed (retryable), NOT a
-    silent text-only fallback: approved content must not be altered."""
+    """Confirmed asset whose stored file is gone → failed, NOT a silent
+    text-only fallback: approved content must not be altered."""
     # Own storage root: the container cwd is not writable (non-root), so the
     # default ./media_storage would fail earlier with a different error.
     monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
@@ -396,12 +406,9 @@ async def test_delivery_missing_photo_file_fails(
     ).first()
     assert row.status == "failed"
     assert "gone/vanished.jpg" in row.blocked_reason
-    # Operational failure → retryable back to approved. Retry runs in a
-    # FRESH session (as in production DI): the delivery loop committed via
-    # another session, so the fixture session's identity map is stale.
-    async with session_factory() as fresh:
-        retried = await retry_failed_publication(fresh, publication.id)
-        assert retried is not None and retried.status == "approved"
+    # Operational failure: the row is `failed` (D-050: no re-queue — the
+    # post is deleted and created anew).
+    await reapprove(session_factory, publication.id)
 
 
 async def test_gates_caption_truncation_blocks_auto(session) -> None:
@@ -448,8 +455,8 @@ async def test_delivery_uses_latest_confirmed_asset(
     """Group delivery is all-or-nothing: a missing file of ANY confirmed
     asset fails the whole publication (approved content must not be
     altered — no silent photo drops). Recovery is an explicit decision:
-    deny the broken asset (PATCH rights) + retry → the newest remaining
-    confirmed asset is delivered."""
+    deny the broken asset (PATCH rights), then deliver again → the newest
+    remaining confirmed asset goes out."""
     from app.services.media_storage import save_media_file
 
     monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path))
@@ -485,13 +492,11 @@ async def test_delivery_uses_latest_confirmed_asset(
     outcome = await process_pending_publications(NoBot(), session_factory)
     assert outcome == {"delivered": 0, "failed": 1}
 
-    # Explicit recovery: deny the broken asset, retry → newest remaining
-    # confirmed asset goes out as a single photo.
+    # Explicit recovery: deny the broken asset, deliver again → newest
+    # remaining confirmed asset goes out as a single photo.
     stale_asset.rights_status = "denied"
     await session.commit()
-    async with session_factory() as fresh_session:
-        retried = await retry_failed_publication(fresh_session, publication.id)
-        assert retried is not None and retried.status == "approved"
+    await reapprove(session_factory, publication.id)
 
     class LatestBot:
         async def send_photo(self, chat_id, photo, caption=None, **kwargs):

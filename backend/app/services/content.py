@@ -16,20 +16,24 @@ The caller owns authentication; these functions contain no Telegram I/O
 (delivery lives in the bot outbox loop).
 """
 
+import hashlib
 import json
+import os
 import re
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.audience import AiResult
 from app.models.identity import User
-from app.models.marketing import ShareLink
+from app.models.marketing import ShareLink, TouchEvent
 from app.models.content import (
+    CampaignExpense,
     ContentItem,
     ContentPublication,
     ContentSource,
@@ -46,7 +50,7 @@ CLASSIFIER_MODEL = "content-classifier-v1"
 # inside it (attribution gate below).
 TELEGRAM_CAPTION_LIMIT = 1024
 # Telegram message limit for text-only posts (delivery must never exceed it,
-# otherwise the publication enters an unfixable failed/retry loop).
+# otherwise the publication can only end in a failed delivery).
 TELEGRAM_MESSAGE_LIMIT = 4096
 # Telegram media-group limit (MVP-014): 2–10 photos go out as one group;
 # the upload endpoint enforces the same cap per content item.
@@ -267,6 +271,176 @@ def classify_content(
     return topic, audience
 
 
+CAPTION_WINDOW_REFUSAL = (
+    "Пост с таким текстом под фото не доставится: под фотографией Telegram "
+    "помещается не более 1024 знаков вместе с заголовком, и обязательная "
+    "приписка в них не помещается ({size} знаков сейчас). Сократите текст "
+    "или уберите фото из материала, затем одобрите публикацию снова."
+)
+ATTRIBUTION_MISSING_REFUSAL = (
+    "Пост не доставится: в тексте нет обязательной приписки независимого "
+    "дистрибьютора. Добавьте приписку в конец текста, затем одобрите "
+    "публикацию снова."
+)
+MESSAGE_WINDOW_REFUSAL = (
+    "Пост с таким текстом не доставится: текст длиннее лимита Telegram для "
+    "сообщения (около 4000 знаков), и обязательная приписка в него не "
+    "помещается ({size} знаков сейчас). Сократите текст, затем одобрите "
+    "публикацию снова."
+)
+
+
+def _utf16_len(text: str) -> int:
+    """Length in UTF-16 code units — Telegram counts its limits this way
+    (most emoji cost 2 units)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _delivery_window_problem(
+    title: str, text: str, photo: bool, cta_suffix: str = ""
+) -> Optional[str]:
+    """Reason code of a post that can never be delivered as written, or
+    None (D-049). Mirrors the delivery guards character for character: the
+    body is cut to the window Telegram shows — the 1024-unit caption under
+    a photo or the message window, both less the CTA line — and the
+    delivered part must carry the attribution and fit the window in UTF-16
+    units (the cut itself is made in characters, so emoji can overshoot)."""
+    expanded = text.replace(MWR_TOKEN, MWR_MENTION)  # as at delivery
+    if not _has_attribution(expanded):
+        return "attribution missing"
+    shown = f"{title}\n\n{expanded}"[:4000]  # the _publication_text cap
+    limit = TELEGRAM_CAPTION_LIMIT if photo else TELEGRAM_MESSAGE_LIMIT
+    delivered = shown[: max(0, limit - len(cta_suffix))] + cta_suffix
+    if not _has_attribution(delivered) or _utf16_len(delivered) > limit:
+        return (
+            "attribution beyond photo caption limit" if photo
+            else "text beyond message window"
+        )
+    return None
+
+
+def _delivery_text_problem(
+    title: str, text: str, photo: bool, cta_suffix: str = ""
+) -> Optional[str]:
+    """Why a post with this text can never be delivered — a Russian,
+    user-facing explanation, or None (D-049)."""
+    code = _delivery_window_problem(title, text, photo, cta_suffix)
+    if code is None:
+        return None
+    if code == "attribution missing":
+        return ATTRIBUTION_MISSING_REFUSAL
+    template = CAPTION_WINDOW_REFUSAL if photo else MESSAGE_WINDOW_REFUSAL
+    shown = f"{title}\n\n{text.replace(MWR_TOKEN, MWR_MENTION)}"[:4000]
+    return template.format(size=_utf16_len(shown) + _utf16_len(cta_suffix))
+
+
+async def pending_delivery_problems(
+    session: AsyncSession, publications: list[ContentPublication]
+) -> dict[int, str]:
+    """D-049: for every PENDING publication among ``publications`` the
+    reason code of a text that can never be delivered (None when it is
+    deliverable) — the same check the approval will refuse. Computed at
+    read time: the photo set and the campaign link can change after the
+    publication was requested, so the request-time ``blocked_reason``
+    alone goes stale."""
+    pending = [p for p in publications if p.status == "pending"]
+    if not pending:
+        return {}
+    item_ids = [p.content_item_id for p in pending]
+    translation_ids = [p.translation_id for p in pending if p.translation_id]
+    link_ids = [p.cta_share_link_id for p in pending if p.cta_share_link_id]
+    items = {
+        row.id: row
+        for row in (
+            await session.execute(
+                select(ContentItem).where(ContentItem.id.in_(item_ids))
+            )
+        ).scalars()
+    }
+    translations = {
+        row.id: row
+        for row in (
+            await session.execute(
+                select(ContentTranslation).where(
+                    ContentTranslation.id.in_(translation_ids)
+                )
+            )
+        ).scalars()
+    } if translation_ids else {}
+    links = {
+        row.id: row
+        for row in (
+            await session.execute(select(ShareLink).where(ShareLink.id.in_(link_ids)))
+        ).scalars()
+    } if link_ids else {}
+    with_photo = set(
+        (
+            await session.execute(
+                select(MediaAsset.content_item_id).where(
+                    MediaAsset.content_item_id.in_(item_ids),
+                    MediaAsset.rights_status == "confirmed",
+                )
+            )
+        ).scalars()
+    )
+    problems: dict[int, str] = {}
+    for publication in pending:
+        item = items.get(publication.content_item_id)
+        source = (
+            translations.get(publication.translation_id)
+            if publication.translation_id is not None
+            else item
+        )
+        if item is None or source is None:
+            continue
+        cta_suffix = ""
+        link = links.get(publication.cta_share_link_id)
+        if publication.cta_text and link is not None and link.is_active:
+            cta_suffix = _cta_suffix(publication.cta_text, link.code)
+        code = _delivery_window_problem(
+            source.title, source.body_text,
+            publication.content_item_id in with_photo, cta_suffix,
+        )
+        problems[publication.id] = code
+    return problems
+
+
+async def _has_confirmed_photo(session: AsyncSession, item: ContentItem) -> bool:
+    confirmed = (
+        await session.execute(
+            select(MediaAsset.id).where(
+                MediaAsset.content_item_id == item.id,
+                MediaAsset.rights_status == "confirmed",
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    return confirmed is not None
+
+
+async def _attribution_beyond_caption(
+    session: AsyncSession, item: ContentItem, title: str, text: str
+) -> bool:
+    """Photo posts publish only the first 1024 chars (caption): True when a
+    confirmed photo exists and the attribution marker falls outside that
+    window — the published post would silently lose it (invariant 2 /
+    D-016). Text posts are not capped."""
+    if _has_attribution(
+        f"{title}\n\n{text.replace(MWR_TOKEN, MWR_TOKEN_RESERVE)}"[
+            :TELEGRAM_CAPTION_LIMIT
+        ]
+    ):
+        return False
+    confirmed = (
+        await session.execute(
+            select(MediaAsset.id).where(
+                MediaAsset.content_item_id == item.id,
+                MediaAsset.rights_status == "confirmed",
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    return confirmed is not None
+
+
 async def run_gates(
     session: AsyncSession,
     item: ContentItem,
@@ -288,27 +462,11 @@ async def run_gates(
         reasons.append(f"income claims detected ({claim}) — manual_review only")
     if not _has_attribution(text):
         reasons.append("attribution missing — manual_review only")
-    elif not _has_attribution(
-        f"{title}\n\n{text.replace(MWR_TOKEN, MWR_TOKEN_RESERVE)}"[
-            :TELEGRAM_CAPTION_LIMIT
-        ]
-    ):
-        # Photo posts publish only the first 1024 chars (caption): if the
-        # attribution marker falls beyond the caption window, the published
-        # post would silently lose it (invariant 2 / D-016) → hard gate.
-        # Only when a confirmed photo exists — text posts are not capped.
-        confirmed = (
-            await session.execute(
-                select(MediaAsset.id).where(
-                    MediaAsset.content_item_id == item.id,
-                    MediaAsset.rights_status == "confirmed",
-                ).limit(1)
-            )
-        ).scalar_one_or_none()
-        if confirmed is not None:
-            reasons.append(
-                "attribution beyond photo caption limit — manual_review only"
-            )
+    elif await _attribution_beyond_caption(session, item, title, text):
+        # Hard gate: the caption window would silently drop the attribution.
+        reasons.append(
+            "attribution beyond photo caption limit — manual_review only"
+        )
     unconfirmed = (
         (
             await session.execute(
@@ -607,11 +765,54 @@ async def request_publication(
         created_by=created_by,
         cta_text=cta_text,
         cta_share_link_id=cta_share_link_id,
+        # D-048: an auto-approved row snapshots its text right away; a
+        # pending row gets its snapshot at the human approval.
+        approved_text_hash=(
+            approved_text_hash(source_title, text, cta_text)
+            if status == "approved"
+            else None
+        ),
     )
     session.add(publication)
     await session.commit()
     await session.refresh(publication)
     return publication
+
+
+def approved_text_hash(
+    source_title: str, body_text: str, cta_text: Optional[str]
+) -> str:
+    """SHA-256 of everything an approval covers (D-048): the published
+    title, body and CTA line."""
+    payload = f"{source_title}\n\n{body_text}"
+    if cta_text:
+        payload += f"\n\n{cta_text}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+async def _approved_source(
+    session: AsyncSession, publication: ContentPublication
+) -> tuple[ContentItem, Optional[ContentTranslation]]:
+    """The item and the translation (None for item-language publications)
+    whose text this publication delivers."""
+    item = await session.get(ContentItem, publication.content_item_id)
+    if item is None:  # FK is RESTRICT — defensive only
+        raise ValueError("publication material no longer exists")
+    translation = (
+        await session.get(ContentTranslation, publication.translation_id)
+        if publication.translation_id is not None
+        else None
+    )
+    return item, translation
+
+
+def _snapshot_hash(
+    item: ContentItem,
+    translation: Optional[ContentTranslation],
+    publication: ContentPublication,
+) -> str:
+    source = translation if translation is not None else item
+    return approved_text_hash(source.title, source.body_text, publication.cta_text)
 
 
 async def set_publication_status(
@@ -633,6 +834,35 @@ async def set_publication_status(
     if status not in ("approved", "rejected"):
         raise ValueError(f"invalid publication status transition: {status!r}")
     publication.status = status
+    if status == "approved":
+        # Snapshot the approved text (D-048): re-queue and delivery refuse
+        # any text edited after this approval.
+        item, translation = await _approved_source(session, publication)
+        source = translation if translation is not None else item
+        # D-049 (owner request 07.12.2026): say it at approval time — a post
+        # whose text can never be delivered (attribution missing or outside
+        # the window Telegram shows) could only end in a failed delivery.
+        # Nothing is kept: the row stays pending. Read what the message
+        # needs before the rollback — it expires the loaded objects.
+        cta_suffix = ""
+        link = (
+            None
+            if publication.cta_share_link_id is None
+            else await session.get(ShareLink, publication.cta_share_link_id)
+        )
+        if publication.cta_text and link is not None and link.is_active:
+            cta_suffix = _cta_suffix(publication.cta_text, link.code)
+        problem = _delivery_text_problem(
+            source.title, source.body_text,
+            await _has_confirmed_photo(session, item),
+            cta_suffix,
+        )
+        if problem is not None:
+            await session.rollback()
+            raise ValueError(problem)
+        publication.approved_text_hash = _snapshot_hash(
+            item, translation, publication
+        )
     if actor_id is not None:
         publication.updated_at = datetime.now(timezone.utc)
     if status == "rejected" and publication.cta_share_link_id is not None:
@@ -668,6 +898,16 @@ def apply_mwr_token(text: str, mwr_ref_url: Optional[str]) -> str:
     if MWR_TOKEN not in text:
         return text
     return text.replace(MWR_TOKEN, MWR_MENTION)
+
+
+def _cta_suffix(cta_text: str, code: str) -> str:
+    """The campaign line appended to the body at delivery (D-035 Этап C):
+    "\n\n{cta}: {deep link}" — never cut off by the Telegram limits."""
+    return (
+        "\n\n"
+        + f"{cta_text}: "
+        + f"https://t.me/{get_settings().bot_username}?start={code}"
+    )
 
 
 def mwr_entities(text: str) -> list[tuple[int, int]]:
@@ -754,6 +994,36 @@ async def process_pending_publications(
                     )
                 )
             ).scalar_one_or_none() if publication.translation_id is not None else None
+            # D-048: the approval covered ONE text. Under the row lock,
+            # right before sending — an edit that landed between the
+            # approval (or re-queue) and this delivery must not go out.
+            if publication.approved_text_hash is not None and (
+                _snapshot_hash(item, translation, publication)
+                != publication.approved_text_hash
+            ):
+                publication.status = "blocked"
+                publication.blocked_reason = TEXT_CHANGED_REASON
+                if publication.cta_share_link_id is not None:
+                    # A blocked publication never delivers, so its campaign
+                    # link must stop creating touch events — unless the same
+                    # link is already live in the channel (a resend clone
+                    # shares it with the delivered original).
+                    live = (
+                        await db.execute(
+                            select(ContentPublication.id).where(
+                                ContentPublication.cta_share_link_id
+                                == publication.cta_share_link_id,
+                                ContentPublication.status == "published",
+                                ContentPublication.id != publication.id,
+                            ).limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if live is None:
+                        link = await db.get(ShareLink, publication.cta_share_link_id)
+                        if link is not None:
+                            link.is_active = False
+                await db.commit()
+                continue
             # CTA deep link (D-035 Этап C): the campaign line is appended
             # AFTER the body, so the attribution position inside the caption
             # window is unchanged (the gate checked it at request time).
@@ -767,11 +1037,8 @@ async def process_pending_publications(
                     )
                 ).scalar_one_or_none()
                 if cta_link is not None and cta_link.is_active:
-                    bot_username = get_settings().bot_username
-                    cta_suffix = (
-                        "\n\n"
-                        + f"{publication.cta_text}: "
-                        + f"https://t.me/{bot_username}?start={cta_link.code}"
+                    cta_suffix = _cta_suffix(
+                        publication.cta_text, cta_link.code
                     )
 
             # D-044: the creator's personal MWR Life referral URL — the
@@ -803,7 +1070,8 @@ async def process_pending_publications(
             text = _with_cta(TELEGRAM_MESSAGE_LIMIT)
             # Photo delivery (MVP-014): confirmed assets, NEWEST first
             # (highest id = most recent upload — re-uploading a fixed photo
-            # heals a failed delivery via retry). 1 photo → send_photo,
+            # replaces a broken one — the material is deleted and created
+            # anew, D-050). 1 photo → send_photo,
             # 2–10 → one send_media_group (caption on the first item), >10
             # is not reachable through the upload cap (defensive limit here).
             # ALL files are resolved and checked BEFORE the Telegram call:
@@ -924,7 +1192,8 @@ async def process_pending_publications(
                 publication.published_at = datetime.now(timezone.utc)
                 await db.commit()
                 delivered += 1
-            except Exception as exc:  # Telegram/network/storage error → failed; retry_failed_publication requeues it
+            except Exception as exc:  # Telegram/network/storage error → failed (the post is deleted and
+                # created anew, D-050)
                 publication.status = "failed"
                 publication.blocked_reason = str(exc)[:255]
                 await db.commit()
@@ -932,37 +1201,30 @@ async def process_pending_publications(
     return {"delivered": delivered, "failed": failed}
 
 
-async def resend_publication(
-    session: AsyncSession, publication_id: int, actor_id: Optional[int]
-) -> Optional[ContentPublication]:
-    """Resend an already DELIVERED post to its channel without changes
-    (D-045, owner request 07.12.2026): a NEW append-only publication row
-    is created (mode preserved, status approved — the content passed the
-    gates and was delivered unchanged) carrying the same item,
-    translation, channel and CTA link. Gates are NOT re-run: the text is
-    identical to the delivered one. The original row stays `published`
-    for the audit trail. Delivery-time guards (channel window,
-    attribution fail-safes, MWR link) apply as usual."""
-    publication = await session.get(ContentPublication, publication_id)
-    if publication is None:
-        return None
-    if publication.status != "published":
-        raise ValueError(
-            "only delivered (published) posts can be resent — "
-            "failed ones use retry"
-        )
-    channel = await session.get(PublishingChannel, publication.channel_id)
-    if channel is None or not channel.is_active:
-        raise ValueError("channel does not exist or is inactive")
-    # Compliance gates DO re-run at resend (review P1): the item/translation
-    # are mutable after delivery — a resend must never deliver text that
-    # would fail the income-claims / attribution gates today.
-    item = await session.get(ContentItem, publication.content_item_id)
-    translation = (
-        await session.get(ContentTranslation, publication.translation_id)
-        if publication.translation_id is not None
-        else None
-    )
+TEXT_CHANGED_REASON = "text changed after approval — create a new publication"
+
+
+async def _assert_requeue_allowed(
+    session: AsyncSession, publication: ContentPublication
+) -> str:
+    """Refuse (ValueError → HTTP 422) a re-queue (resend) when the
+    text is no longer the one that was approved (D-048). Returns the
+    snapshot hash of the text that IS re-queued.
+
+    With a snapshot the CURRENT title/body/CTA must hash to
+    ``approved_text_hash``: unchanged text keeps its approval whatever the
+    gates would say today (Manual Review IS the gate for income claims);
+    any edit after approval — compliant or not — means a new publication
+    is needed. Rows approved before the snapshot existed (NULL) fall back
+    to the hard gates (income claims, attribution) on the CURRENT text
+    (D-047) — the item/translation are only frozen while a publication is
+    pending/approved — and gain their snapshot from this re-queue on."""
+    item, translation = await _approved_source(session, publication)
+    current = _snapshot_hash(item, translation, publication)
+    if publication.approved_text_hash is not None:
+        if current != publication.approved_text_hash:
+            raise ValueError(TEXT_CHANGED_REASON)
+        return current
     text = (
         translation.body_text
         if translation is not None
@@ -982,6 +1244,35 @@ async def resend_publication(
             + "; ".join(hard)
             + ") — edit the material or create a new publication"
         )
+    return current
+
+
+async def resend_publication(
+    session: AsyncSession, publication_id: int, actor_id: Optional[int]
+) -> Optional[ContentPublication]:
+    """Resend an already DELIVERED post to its channel without changes
+    (D-045, owner request 07.12.2026): a NEW append-only publication row
+    is created (mode preserved, status approved) carrying the same item,
+    translation, channel, CTA link and approved-text snapshot. The CURRENT
+    text must still match that snapshot (D-048): text edited after the
+    approval — compliant or not — raises ValueError (HTTP 422), so a
+    resend only ever delivers what was approved. The original row stays
+    `published` for the audit trail. Delivery-time guards (channel
+    window, attribution fail-safes, MWR link) apply as usual."""
+    publication = await session.get(ContentPublication, publication_id)
+    if publication is None:
+        return None
+    if publication.status != "published":
+        raise ValueError(
+            "only delivered (published) posts can be resent — "
+            "failed ones are deleted and created anew"
+        )
+    channel = await session.get(PublishingChannel, publication.channel_id)
+    if channel is None or not channel.is_active:
+        raise ValueError("channel does not exist or is inactive")
+    # The item/translation are mutable after delivery — a resend must
+    # never carry text that differs from the approved one.
+    snapshot = await _assert_requeue_allowed(session, publication)
     clone = ContentPublication(
         content_item_id=publication.content_item_id,
         translation_id=publication.translation_id,
@@ -991,6 +1282,7 @@ async def resend_publication(
         created_by=actor_id,
         cta_text=publication.cta_text,
         cta_share_link_id=publication.cta_share_link_id,
+        approved_text_hash=snapshot,
     )
     session.add(clone)
     await session.commit()
@@ -998,27 +1290,123 @@ async def resend_publication(
     return clone
 
 
-async def retry_failed_publication(
-    session: AsyncSession, publication_id: int
-) -> Optional[ContentPublication]:
-    """Requeue a failed delivery: failed -> approved (the bot loop delivers).
+async def delete_content_item_everywhere(
+    session: AsyncSession, item_id: int
+) -> Optional[list[int]]:
+    """D-050: erase a material with everything the system keeps about it —
+    its publications in every status (approved and published included),
+    translations, media rows and stored files, and the campaign links the
+    publications were created with. Returns the ids of the deleted
+    publications, or None when there is no such material.
 
-    Gates are NOT re-run — the material was already approved; a failed
-    delivery is an operational (Telegram/network) state, not a compliance
-    decision. Other statuses are not retryable (return None).
-    """
-    publication = (
+    Kept on purpose (owner decision 07.12.2026): the messages already
+    delivered to the Telegram channels; touch events and campaign
+    expenses — they describe leads and money, not the post — so a campaign
+    link that still has either is deactivated, not deleted.
+
+    The material row is locked first: the delivery loop takes the same
+    lock through its publications, and a publication requested for the
+    material at the same moment waits for this transaction and then
+    fails its foreign key — the material is gone. The database goes
+    before the files: only once every row is erased are the stored files
+    removed, so a failed delete never leaves rows pointing at missing
+    files."""
+    item = (
         await session.execute(
-            select(ContentPublication).where(ContentPublication.id == publication_id)
+            select(ContentItem).where(ContentItem.id == item_id).with_for_update()
         )
     ).scalar_one_or_none()
-    if publication is None or publication.status != "failed":
+    if item is None:
         return None
-    publication.status = "approved"
-    publication.blocked_reason = None
-    await session.commit()
-    await session.refresh(publication)
-    return publication
+    # Publications are erased BEFORE their links are touched: the delivery
+    # loop locks in the same order (publication, then link).
+    link_ids = {
+        link_id
+        for (link_id,) in (
+            await session.execute(
+                select(ContentPublication.cta_share_link_id).where(
+                    ContentPublication.content_item_id == item_id,
+                    ContentPublication.cta_share_link_id.is_not(None),
+                )
+            )
+        ).all()
+    }
+    # Bulk deletes by material, not by the rows read above: a publication
+    # requested for the material a moment ago goes with the rest.
+    publication_ids = [
+        pub_id
+        for (pub_id,) in (
+            await session.execute(
+                select(ContentPublication.id).where(
+                    ContentPublication.content_item_id == item_id
+                )
+            )
+        ).all()
+    ]
+    await session.execute(
+        delete(ContentPublication).where(
+            ContentPublication.content_item_id == item_id
+        )
+    )
+    for link_id in link_ids:
+        link = await session.get(ShareLink, link_id)
+        if link is None:
+            continue
+        touches = (
+            await session.scalar(
+                select(func.count())
+                .select_from(TouchEvent)
+                .where(TouchEvent.share_link_id == link_id)
+            )
+        ) or 0
+        expenses = (
+            await session.scalar(
+                select(func.count())
+                .select_from(CampaignExpense)
+                .where(CampaignExpense.share_link_id == link_id)
+            )
+        ) or 0
+        if touches or expenses:
+            link.is_active = False
+        else:
+            await session.delete(link)
+
+    await session.execute(
+        delete(ContentTranslation).where(
+            ContentTranslation.content_item_id == item_id
+        )
+    )
+    file_keys = [
+        file_key
+        for (file_key,) in (
+            await session.execute(
+                select(MediaAsset.file_key).where(
+                    MediaAsset.content_item_id == item_id
+                )
+            )
+        ).all()
+    ]
+    await session.execute(
+        delete(MediaAsset).where(MediaAsset.content_item_id == item_id)
+    )
+    await session.delete(item)
+    try:
+        await session.commit()
+    except IntegrityError:
+        # An expense recorded on a campaign link a moment ago (invisible
+        # to this transaction) keeps that link: start over — the second
+        # pass sees the expense and deactivates the link instead.
+        await session.rollback()
+        return await delete_content_item_everywhere(session, item_id)
+
+    from app.services.media_storage import resolve_media_path
+
+    for file_key in file_keys:
+        try:
+            os.remove(resolve_media_path(file_key))
+        except Exception:  # noqa: BLE001 — the rows are gone; a file left behind harms nothing
+            pass
+    return publication_ids
 
 
 async def process_scheduled_ingestion(

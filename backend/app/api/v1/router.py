@@ -48,7 +48,6 @@ requirement explicitly —
                                          require_permission("leads:read") + scope
 * ``GET /analytics/*`` (MVP-009)         require_permission("analytics:read")
                                          (owner/TM global-team scope; analyst aggregated)
-* ``POST /content/publications/{id}/retry``  require_permission("content:publish") (failed only)
 
 Row-level scoping lives in app.services.access (MVP-002); share-link
 scoping is implemented in app.api.v1.links (MVP-004).

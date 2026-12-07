@@ -58,6 +58,137 @@ def _normalize_title(title: str, text: str) -> str:
     return head or "Пост"
 
 
+# D-049 (owner request 07.12.2026): a generated post must fit as a Telegram
+# photo caption TOGETHER with the mandatory attribution — the text is
+# capped at 1024 minus the attribution length. The title is counted too,
+# so the caption gate can never reject a fresh draft for length.
+GENERATED_ATTRIBUTIONS = {
+    "ru": "Материал подготовлен независимым дистрибьютором MWR Life.",
+    "en": "Material prepared by an independent distributor of MWR Life.",
+}
+
+
+def _utf16_len(text: str) -> int:
+    """Telegram counts its caption limit in UTF-16 code units (most emoji
+    cost 2), so the fitter measures the same way."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def generated_post_budget() -> int:
+    """Max length of ``title + blank line + text`` WITHOUT the attribution
+    line (and its separating blank line)."""
+    from app.services.content import TELEGRAM_CAPTION_LIMIT
+
+    longest = max(len(value) for value in GENERATED_ATTRIBUTIONS.values())
+    return TELEGRAM_CAPTION_LIMIT - longest - 2
+
+
+_SENTENCE_SEPARATORS = (". ", "! ", "? ", "… ", "\n")
+
+# The attribution wordings the prompt asks for (GENERATED_ATTRIBUTIONS),
+# matched from the start of the sentence so a marker word inside the body
+# («путешествуйте независимо») is never taken for the attribution.
+_ATTRIBUTION_PATTERNS = (
+    # One sentence: a sentence continuing after the attribution on the same
+    # line is body text, not part of it.
+    re.compile(r"материал подготовлен независимым дистрибьютором[^.!?\n]*[.!?]?"),
+    re.compile(r"material prepared by an independent[^.!?\n]*[.!?]?"),
+)
+# An unknown wording: the marker words together (a lone «независимо» in the
+# body is not an attribution).
+_FALLBACK_PATTERNS = (
+    re.compile(r"независим\w*\s+дистрибьютор\w*"),
+    re.compile(r"independent\s+distributor"),
+)
+
+
+def _sentence_start(text: str, pos: int) -> int:
+    """Start of the sentence containing ``pos`` (0 when there is none)."""
+    best, offset = -1, 0
+    for sep in _SENTENCE_SEPARATORS:
+        found = text.rfind(sep, 0, pos)
+        if found > best:
+            best, offset = found, len(sep)
+    return best + offset if best != -1 else 0
+
+
+def _sentence_end(text: str, pos: int) -> int:
+    """End of the sentence starting at ``pos`` (its terminator excluded,
+    a line break excluded too)."""
+    for index in range(pos, len(text)):
+        if text[index] == "\n":
+            return index
+        if text[index] in ".!?":
+            return index + 1
+    return len(text)
+
+
+def _split_attribution(text: str) -> tuple[str, str, str]:
+    """(text before, attribution sentence, text after it). The attribution
+    is the LAST sentence that names the company; a marker word inside the
+    body must not be mistaken for it. ("", "", text) when the model
+    omitted it."""
+    lowered = text.lower()
+    spans = [
+        match.span()
+        for pattern in _ATTRIBUTION_PATTERNS
+        for match in pattern.finditer(lowered)
+    ]
+    if not spans:  # an unknown wording: the sentence carrying the markers
+        for pattern in _FALLBACK_PATTERNS:
+            for match in pattern.finditer(lowered):
+                spans.append(
+                    (
+                        _sentence_start(text, match.start()),
+                        _sentence_end(text, match.end()),
+                    )
+                )
+    if not spans:
+        return "", "", text
+    with_company = [span for span in spans if "mwr life" in lowered[span[0]: span[1]]]
+    start, end = with_company[-1] if with_company else spans[-1]
+    return text[:start].rstrip(), text[start:end].strip(), text[end:].strip()
+
+
+def fit_generated_post(title: str, text: str) -> tuple[str, str]:
+    """D-049: keep a generated draft inside the photo-caption budget. A
+    draft that already fits is returned byte-identical; a longer one is
+    cut at the last sentence boundary that fits, with the attribution kept
+    intact at the end (a cut without a boundary ends with «…»)."""
+    from app.services.content import TELEGRAM_CAPTION_LIMIT
+
+    def trim(value: str, limit: int) -> str:
+        while _utf16_len(value) > limit:  # emoji-heavy tails
+            value = value[:-1].rstrip()
+        return value
+
+    body, attribution, _tail = _split_attribution(text)
+    if not attribution or not body:
+        # Not the fitter's case: no attribution, or it opens the post
+        # (nothing to cut before it) — the approval check will refuse.
+        return title, text
+    if _utf16_len(title) + 2 + _utf16_len(text) <= TELEGRAM_CAPTION_LIMIT:
+        return title, text
+    room = max(
+        TELEGRAM_CAPTION_LIMIT
+        - _utf16_len(attribution) - 2 - _utf16_len(title) - 2,
+        1,
+    )
+    if _utf16_len(body) > room:
+        window = body[: room + 1]  # code points ≥ UTF-16 units: never short
+        cut = max(window.rfind(sep) for sep in _SENTENCE_SEPARATORS)
+        if cut > room // 2:
+            body = trim(body[: cut + 1].rstrip(), room)
+        else:
+            # No sentence boundary in reach: end on a whole word with «…».
+            word_end = window.rstrip().rfind(" ")
+            candidate = window[:word_end] if word_end > room // 2 else window
+            body = trim(candidate, max(room - 1, 1)).rstrip(",;: ") + "…"
+        if not body.endswith((".", "!", "?", "…")):
+            body = trim(body.rstrip(",;: "), max(room - 1, 1)) + "…"
+    return title, f"{body}\n\n{attribution}" if body else attribution
+
+
 class LLMAdapter:
     """OpenAI-compatible chat-completions client (D-008: Z.ai GLM first)."""
 
@@ -151,19 +282,22 @@ class LLMAdapter:
         lang_name = {"ru": "русском языке", "en": "English"}.get(
             language, language
         )
+        budget = generated_post_budget()
         system_prompt = (
             "Ты — копирайтер туристической платформы World Travel Insider. "
             f"Напиши пост для Telegram на {lang_name} по сценарию "
             "пользователя. Обязательные правила: 1) в конце текста должна "
-            "быть приписка «Материал подготовлен независимым дистрибьютором "
-            "MWR Life» "
-            "(для английского — 'Material prepared by an independent MWR Life "
-            "distributor'); 2) никаких обещаний гарантированного или "
+            f"быть приписка «{GENERATED_ATTRIBUTIONS['ru']}» "
+            f"(для английского — '{GENERATED_ATTRIBUTIONS['en']}'); "
+            "2) никаких обещаний гарантированного или "
             "пассивного дохода; 3) факты не выдумывай — при нехватке данных "
             "используй общие формулировки; 4) стиль — живой, дружелюбный, "
             "без канцелярита; эмодзи умеренно; 5) сначала подбери короткий "
             "цепляющий заголовок поста — до 80 символов, без кавычек и "
-            "хэштегов. "
+            f"хэштегов; 6) заголовок и текст поста без приписки вместе — не "
+            f"более {budget} символов: с припиской они должны "
+            "целиком помещаться под фотографией в Telegram (лимит подписи "
+            "1024 символа). "
             'Ответь строго JSON: {"title": "заголовок", "text": "текст поста"}'
         )
         started = time_module.monotonic()
@@ -205,9 +339,14 @@ class LLMAdapter:
         if not isinstance(title, str) or not title.strip():
             title = _derive_title(text)
         duration_ms = int((time_module.monotonic() - started) * 1000)
+        # D-049: the draft lands in the Studio form already inside the
+        # photo-caption budget.
+        title, text = fit_generated_post(
+            _normalize_title(title, text), str(text)
+        )
         return {
-            "title": _normalize_title(title, text),
-            "text": str(text),
+            "title": title,
+            "text": text,
             "model": cfg["model"],
             "duration_ms": duration_ms,
             "tokens": usage,

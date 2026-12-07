@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.core.config import get_settings
 from app.core.auth import (
@@ -23,7 +24,7 @@ from app.core.auth import (
     require_permission,
     user_permissions,
 )
-from app.core.db import get_session, get_session_factory, get_session_factory
+from app.core.db import get_session, get_session_factory
 from app.models.audience import AiResult
 from app.models.identity import User
 from app.models.content import (
@@ -85,7 +86,8 @@ from app.services.content import (
     ingest_source,
     request_publication,
     resend_publication,
-    retry_failed_publication,
+    delete_content_item_everywhere,
+    pending_delivery_problems,
     set_publication_status,
     upsert_translation,
 )
@@ -271,52 +273,14 @@ async def delete_content_item(
     item_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Delete a material that was never published (owner request): removes
-    the item with its translations and media (DB rows + stored files).
-    Only allowed while the material has no publications."""
-    item = (
-        await session.execute(select(ContentItem).where(ContentItem.id == item_id))
-    ).scalar_one_or_none()
-    if item is None:
+    """D-050: erase the material with everything the system keeps about
+    it — publications in every status (delivered ones included),
+    translations, media rows and files. The messages already delivered
+    to Telegram stay in the channels."""
+    deleted = await delete_content_item_everywhere(session, item_id)
+    if deleted is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
-    pubs = (
-        await session.execute(
-            select(ContentPublication).where(
-                ContentPublication.content_item_id == item_id
-            )
-        )
-    ).scalars().all()
-    if pubs:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "По материалу есть публикации — удаление недоступно",
-        )
-    import os
-
-    from app.services.media_storage import resolve_media_path
-
-    translations = (
-        await session.execute(
-            select(ContentTranslation).where(
-                ContentTranslation.content_item_id == item_id
-            )
-        )
-    ).scalars().all()
-    for t in translations:
-        await session.delete(t)
-    assets = (
-        await session.execute(
-            select(MediaAsset).where(MediaAsset.content_item_id == item_id)
-        )
-    ).scalars().all()
-    for a in assets:
-        try:
-            os.remove(resolve_media_path(a.file_key))
-        except (OSError, ValueError):
-            pass  # файл уже отсутствует / некорректный ключ — строку всё равно удаляем
-    await session.delete(item)
-    await session.commit()
-    return {"deleted": item_id}
+    return {"deleted": item_id, "publication_ids": deleted}
 
 
 @router.delete("/content/publications/{publication_id}",
@@ -325,8 +289,10 @@ async def delete_publication(
     publication_id: int,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Delete a publication that was NEVER published to Telegram (owner
-    request). Published rows stay as append-only audit."""
+    """D-050: erase the post — the material of the publication with every
+    its publication (delivered ones included), translations, media rows
+    and files. The messages already delivered to Telegram stay in the
+    channels."""
     publication = (
         await session.execute(
             select(ContentPublication).where(
@@ -336,15 +302,11 @@ async def delete_publication(
     ).scalar_one_or_none()
     if publication is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Publication not found")
-    if publication.status in ("published", "approved"):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Опубликованные и одобренные (ждут доставки) публикации удалить "
-            "нельзя — удаление доступно только для ещё не ушедших в Telegram",
-        )
-    await session.delete(publication)
-    await session.commit()
-    return {"deleted": publication_id}
+    item_id = publication.content_item_id
+    deleted = await delete_content_item_everywhere(session, item_id)
+    if deleted is None:  # unreachable through the FK — kept for safety
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Content item not found")
+    return {"deleted": item_id, "publication_ids": deleted}
 
 
 @router.post("/content/publications/{publication_id}/deliver",
@@ -352,10 +314,14 @@ async def delete_publication(
 async def deliver_publication_immediately(
     publication_id: int,
     session: AsyncSession = Depends(get_session),
+    session_factory=Depends(get_session_factory),
 ) -> dict:
     """Deliver ONE approved publication to Telegram right now (owner
     request), bypassing the bot outbox poll. Requires BOT_TOKEN; the
-    publication must be in status approved (failed -> retry first)."""
+    publication must be in status approved (a failed post is deleted and
+    created anew, D-050). The
+    response carries the row's REAL status: a row whose text no longer
+    matches the approved snapshot is `blocked` at delivery (D-048)."""
     publication = (
         await session.execute(
             select(ContentPublication).where(
@@ -371,12 +337,12 @@ async def deliver_publication_immediately(
     settings = get_settings()
     try:
         outcome = await deliver_publication_now(
-            publication_id, get_session_factory, settings.bot_token
+            publication_id, session_factory, settings.bot_token
         )
     except RuntimeError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
-    await session.commit()
-    return {"outcome": outcome, "status": "published" if outcome["delivered"] else "failed"}
+    await session.refresh(publication)
+    return {"outcome": outcome, "status": publication.status}
 
 
 @router.post("/content/generate",
@@ -605,6 +571,18 @@ async def upsert_item_translation(
             payload.body_text,
             _actor_id(principal),
         )
+    except StaleDataError as exc:
+        # The material (or its translation) was deleted while this request
+        # was running (D-050): the update matched no row.
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "Content item not found"
+        ) from exc
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Translation already exists"
+        ) from exc
     except ValueError as exc:
         raise _value_error_422(exc) from exc
     return TranslationOut.model_validate(row)
@@ -749,7 +727,16 @@ async def create_publication(
         )
     except ValueError as exc:
         raise _value_error_422(exc) from exc
+    except IntegrityError as exc:
+        # The material was deleted while this request was running (D-050).
+        await session.rollback()
+        raise _value_error_422(
+            ValueError("Content item not found")
+        ) from exc
     return PublicationOut.model_validate(publication)
+
+
+_NOT_PENDING = object()  # list marker: the row is not pending (not re-checked)
 
 
 @router.get("/content/publications", response_model=PublicationListOut,
@@ -786,9 +773,26 @@ async def list_publications(
             .group_by(TouchEvent.share_link_id)
         )
         returns = {lid: cnt for lid, cnt in counts.all()}
+    # D-049: a pending post that the approval will refuse is reported here
+    # too, so Studio can mark it before the click. The caption reason is
+    # re-checked now (the photo set and the [[MWR]] count may differ from
+    # the request time) and replaces its request-time wording in the
+    # response; the stored row is not touched.
+    problems = await pending_delivery_problems(session, publications)
     items = []
     for r in publications:
         out = PublicationOut.model_validate(r)
+        code = problems.get(r.id, _NOT_PENDING)
+        if code is not _NOT_PENDING:
+            parts = [
+                part.strip()
+                for part in (out.blocked_reason or "").split(";")
+                if part.strip()
+                and "attribution beyond photo caption limit" not in part
+            ]
+            if code is not None and code not in parts:
+                parts.append(code)
+            out.blocked_reason = "; ".join(parts) or None
         if r.cta_share_link_id is not None:
             out.cta_returns = returns.get(r.cta_share_link_id, 0)
         items.append(out)
@@ -804,9 +808,14 @@ async def approve_publication(
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_session),
 ) -> PublicationOut:
-    publication = await set_publication_status(
-        session, publication_id, "approved", _actor_id(principal)
-    )
+    try:
+        publication = await set_publication_status(
+            session, publication_id, "approved", _actor_id(principal)
+        )
+    except ValueError as exc:
+        # D-049: a post whose attribution does not fit under its photo is
+        # refused at approval with an explanation (it could never deliver).
+        raise _value_error_422(exc) from exc
     if publication is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, "Pending publication not found"
@@ -871,8 +880,10 @@ async def resend_publication_endpoint(
 ) -> PublicationOut:
     """Resend a delivered (published) post to its channel without changes
     (D-045): a new append-only publication row (approved) is created for
-    the same item/translation/channel with the same CTA link; gates are
-    not re-run — the text is identical to the delivered one."""
+    the same item/translation/channel with the same CTA link and
+    approved-text snapshot; the CURRENT text must still match that
+    snapshot — edited after approval → 422 (D-048; rows without a
+    snapshot fall back to the hard gates, D-047)."""
     try:
         clone = await resend_publication(
             session, publication_id, _actor_id(principal)
