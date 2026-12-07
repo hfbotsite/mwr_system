@@ -19,7 +19,7 @@ MENU_LABELS: Final[dict[str, dict[str, str]]] = {
     "income": {"ru": "Доход", "en": "Income"},
     "consultation": {"ru": "Консультация", "en": "Consultation"},
     "my_status": {"ru": "Мой статус", "en": "My status"},
-    "language": {"ru": "Сменить язык", "en": "Language"},
+    "language": {"ru": "RU / EN", "en": "RU / EN"},
     "country": {"ru": "Сменить страну", "en": "Country"},
 }
 
@@ -94,14 +94,7 @@ TEXTS: Final[dict[str, dict[str, str]]] = {
         "free_text_hint": (
             "Я пока понимаю только кнопки меню — выберите раздел ниже."
         ),
-        "first_touch_greeting": (
-            "Привет! 👋\n\nДобро пожаловать!\nЗдесь мы собираем интересные "
-            "направления для путешествий, рассказываем о возможностях "
-            "туристического клуба Travel Advantage и делимся полезными "
-            "материалами.\nЧтобы показывать тебе действительно интересную "
-            "информацию, давай немного познакомимся.\n\nЧто тебе сейчас "
-            "интереснее всего?"
-        ),
+        "first_touch_greeting": "Привет! 👋\n\nДобро пожаловать!\nЗдесь мы собираем интересные направления для путешествий, рассказываем о возможностях туристического клуба MWR Life и программы лояльности Travel Advantage, делимся полезными материалами, рассказываем о специальных ценах и предложениях на отели, авиабилеты, круизы, аренду авто и другие туристические услуги.\nЧтобы показывать тебе действительно интересную информацию, давай немного познакомимся.\n\nЧто тебе сейчас интереснее всего?",
         "channel_rec_travel": (
             "У нас есть канал с подборками направлений, туристическими "
             "новостями, интересными местами и материалами о возможностях "
@@ -157,13 +150,7 @@ TEXTS: Final[dict[str, dict[str, str]]] = {
         "free_text_hint": (
             "For now I only understand the menu buttons — please pick a section below."
         ),
-        "first_touch_greeting": (
-            "Hi! 👋\n\nWelcome!\nHere we collect interesting travel "
-            "destinations, share insights about the Travel Advantage travel "
-            "club and publish useful materials.\nTo show you information "
-            "that really interests you, let's get to know each other a "
-            "little.\n\nWhat interests you most right now?"
-        ),
+        "first_touch_greeting": "Hi! 👋\n\nWelcome!\nHere we collect interesting travel destinations, tell you about the opportunities of the MWR Life travel club and the Travel Advantage loyalty program, share useful materials, and cover special prices and offers on hotels, flights, cruises, car rentals and other travel services.\nTo show you information that really interests you, let's get to know each other a little.\n\nWhat interests you most right now?",
         "channel_rec_travel": (
             "We have a channel with destination picks, travel news, "
             "interesting places and materials about travel opportunities. "
