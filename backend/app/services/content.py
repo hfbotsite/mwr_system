@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -118,7 +118,9 @@ CHANNEL_CONTENT_TARGETS: list[dict[str, object]] = [
     {"category": "hotels", "target_pct": 20, "label_ru": "Отели, отдых, туристические идеи", "label_en": "Hotels, vacation, travel ideas"},
     {"category": "tips", "target_pct": 15, "label_ru": "Полезные советы и планирование поездок", "label_en": "Travel tips and planning"},
     {"category": "travel_advantage", "target_pct": 15, "label_ru": "Travel Advantage и возможности клуба", "label_en": "Travel Advantage and club benefits"},
-    {"category": "stories", "target_pct": 10, "label_ru": "Истории путешественников и опыт", "label_en": "Traveler stories and experience"},
+    # D-063: renamed by the owner; the category code, the share and the
+    # classifier keywords are unchanged ("stories" stays the bucket).
+    {"category": "stories", "target_pct": 10, "label_ru": "События клуба, истории путешественников", "label_en": "Club events, traveler stories"},
     {"category": "partnership", "target_pct": 10, "label_ru": "Партнёрская модель и развитие команды", "label_en": "Partnership model and team building"},
 ]
 
@@ -305,7 +307,8 @@ def _delivery_window_problem(
     a photo or the message window, both less the CTA line — and the
     delivered part must carry the attribution and fit the window in UTF-16
     units (the cut itself is made in characters, so emoji can overshoot)."""
-    expanded = text.replace(MWR_TOKEN, MWR_MENTION)  # as at delivery
+    # As at delivery: the [[MWR]] token in words, `[label](url)` as label.
+    expanded, _ = expand_text_links(text.replace(MWR_TOKEN, MWR_MENTION))
     if not _has_attribution(expanded):
         return "attribution missing"
     shown = f"{title}\n\n{expanded}"[:4000]  # the _publication_text cap
@@ -373,16 +376,28 @@ async def pending_delivery_problems(
             await session.execute(select(ShareLink).where(ShareLink.id.in_(link_ids)))
         ).scalars()
     } if link_ids else {}
-    with_photo = set(
-        (
+    media_languages: dict[int, set] = {}
+    for asset_item_id, asset_language in (
+        await session.execute(
+            select(MediaAsset.content_item_id, MediaAsset.language).where(
+                MediaAsset.content_item_id.in_(item_ids),
+                MediaAsset.rights_status == "confirmed",
+            )
+        )
+    ).all():
+        media_languages.setdefault(asset_item_id, set()).add(asset_language)
+    channel_languages = {
+        channel.id: channel.language
+        for channel in (
             await session.execute(
-                select(MediaAsset.content_item_id).where(
-                    MediaAsset.content_item_id.in_(item_ids),
-                    MediaAsset.rights_status == "confirmed",
+                select(PublishingChannel).where(
+                    PublishingChannel.id.in_(
+                        [p.channel_id for p in pending]
+                    )
                 )
             )
         ).scalars()
-    )
+    }
     problems: dict[int, str] = {}
     for publication in pending:
         item = items.get(publication.content_item_id)
@@ -399,18 +414,44 @@ async def pending_delivery_problems(
             cta_suffix = _cta_suffix(publication.cta_text, link.code)
         code = _delivery_window_problem(
             source.title, source.body_text,
-            publication.content_item_id in with_photo, cta_suffix,
+            _language_filter(
+                channel_languages.get(publication.channel_id)
+            ) is not None
+            and _media_for(
+                media_languages.get(publication.content_item_id, set()),
+                channel_languages.get(publication.channel_id),
+            ),
+            cta_suffix,
         )
         problems[publication.id] = code
     return problems
 
 
-async def _has_confirmed_photo(session: AsyncSession, item: ContentItem) -> bool:
+def _media_for(asset_languages: set, channel_language: Optional[str]) -> bool:
+    """D-061: does the material have confirmed media for this channel?"""
+    return None in asset_languages or channel_language in asset_languages
+
+
+def _language_filter(channel_language: Optional[str]):
+    """D-061: media made for every channel (no language) plus the media made
+    for the publication's channel language."""
+    if channel_language is None:
+        return MediaAsset.language.is_(None)
+    return or_(
+        MediaAsset.language.is_(None), MediaAsset.language == channel_language
+    )
+
+
+async def _has_confirmed_photo(
+    session: AsyncSession, item: ContentItem, channel_language: Optional[str] = None
+) -> bool:
+    """A photo OR a video under the post (both use the 1024-unit caption)."""
     confirmed = (
         await session.execute(
             select(MediaAsset.id).where(
                 MediaAsset.content_item_id == item.id,
                 MediaAsset.rights_status == "confirmed",
+                _language_filter(channel_language),
             ).limit(1)
         )
     ).scalar_one_or_none()
@@ -815,6 +856,76 @@ def _snapshot_hash(
     return approved_text_hash(source.title, source.body_text, publication.cta_text)
 
 
+async def _publication_cta_suffix(
+    session: AsyncSession, publication: ContentPublication
+) -> str:
+    """The campaign line the delivery appends to this publication
+    ("" when the publication has no active campaign link)."""
+    if not publication.cta_text or publication.cta_share_link_id is None:
+        return ""
+    link = await session.get(ShareLink, publication.cta_share_link_id)
+    if link is None or not link.is_active:
+        return ""
+    return _cta_suffix(publication.cta_text, link.code)
+
+
+async def _refuse_if_undeliverable(
+    session: AsyncSession,
+    publication: ContentPublication,
+    item: ContentItem,
+    translation: Optional[ContentTranslation],
+) -> None:
+    """D-049: raise ValueError with a Russian explanation when the post can
+    never be delivered (attribution missing or outside the window)."""
+    source = translation if translation is not None else item
+    channel = await session.get(PublishingChannel, publication.channel_id)
+    problem = _delivery_text_problem(
+        source.title,
+        source.body_text,
+        await _has_confirmed_photo(
+            session, item, channel.language if channel is not None else None
+        ),
+        await _publication_cta_suffix(session, publication),
+    )
+    if problem is not None:
+        raise ValueError(problem)
+
+
+async def approve_publications_together(
+    session: AsyncSession, publication_ids: list[int], actor_id: int | None = None
+) -> Optional[list[ContentPublication]]:
+    """D-060: one human click approves several pending publications (the
+    Russian post and its English sibling) — all of them or none. Each text
+    must be deliverable (D-049) and gets its approved-text snapshot
+    (D-048). None when any of the rows is missing or not pending."""
+    ids = sorted(set(publication_ids))
+    rows = (
+        await session.execute(
+            select(ContentPublication)
+            .where(ContentPublication.id.in_(ids))
+            .with_for_update()
+        )
+    ).scalars().all()
+    if len(rows) != len(ids) or any(row.status != "pending" for row in rows):
+        return None
+    for publication in rows:  # checks first: a refusal changes nothing
+        item, translation = await _approved_source(session, publication)
+        await _refuse_if_undeliverable(session, publication, item, translation)
+    now = datetime.now(timezone.utc)
+    for publication in rows:
+        publication.status = "approved"
+        item, translation = await _approved_source(session, publication)
+        publication.approved_text_hash = _snapshot_hash(
+            item, translation, publication
+        )
+        if actor_id is not None:
+            publication.updated_at = now
+    await session.commit()
+    for publication in rows:
+        await session.refresh(publication)
+    return rows
+
+
 async def set_publication_status(
     session: AsyncSession,
     publication_id: int,
@@ -844,22 +955,11 @@ async def set_publication_status(
         # the window Telegram shows) could only end in a failed delivery.
         # Nothing is kept: the row stays pending. Read what the message
         # needs before the rollback — it expires the loaded objects.
-        cta_suffix = ""
-        link = (
-            None
-            if publication.cta_share_link_id is None
-            else await session.get(ShareLink, publication.cta_share_link_id)
-        )
-        if publication.cta_text and link is not None and link.is_active:
-            cta_suffix = _cta_suffix(publication.cta_text, link.code)
-        problem = _delivery_text_problem(
-            source.title, source.body_text,
-            await _has_confirmed_photo(session, item),
-            cta_suffix,
-        )
-        if problem is not None:
+        try:
+            await _refuse_if_undeliverable(session, publication, item, translation)
+        except ValueError:
             await session.rollback()
-            raise ValueError(problem)
+            raise
         publication.approved_text_hash = _snapshot_hash(
             item, translation, publication
         )
@@ -927,18 +1027,81 @@ def mwr_entities(text: str) -> list[tuple[int, int]]:
     return result
 
 
+_TEXT_LINK_MARKUP = re.compile(r"\[([^\[\]\n]+)\]\((https?://[^\s()]+)\)")
+
+
+def expand_text_links(text: str) -> tuple[str, list[tuple[int, int, str]]]:
+    """D-059: `[label](url)` becomes the label alone, with the URL hidden
+    behind it — exactly what a Telegram text_link does. Returns the plain
+    text and the link spans as (offset, length, url) in UTF-16 code units
+    (Telegram entity offsets)."""
+    plain: list[str] = []
+    spans: list[tuple[int, int, str]] = []
+    position = 0
+    units = 0
+    for match in _TEXT_LINK_MARKUP.finditer(text):
+        chunk = text[position : match.start()]
+        plain.append(chunk)
+        units += _utf16_len(chunk)
+        label, url = match.group(1), match.group(2)
+        spans.append((units, _utf16_len(label), url))
+        plain.append(label)
+        units += _utf16_len(label)
+        position = match.end()
+    plain.append(text[position:])
+    return "".join(plain), spans
+
+
+def _link_entities(
+    text: str,
+    spans: list[tuple[int, int, str]],
+    cta_suffix: str = "",
+) -> list["object"]:
+    """Telegram text_link entities for the spans that lie inside the BODY
+    of ``text`` (a label cut by a caption/message limit is dropped whole —
+    with a CTA line appended, a label must not run into that line and a
+    cut-away label must not land on it)."""
+    from aiogram.types import MessageEntity
+
+    body = (
+        text[: len(text) - len(cta_suffix)]
+        if cta_suffix and text.endswith(cta_suffix)
+        else text
+    )
+    limit = _utf16_len(body)
+    return [
+        MessageEntity(type="text_link", offset=offset, length=length, url=url)
+        for offset, length, url in spans
+        if offset + length <= limit
+    ]
+
+
+def _publication_text_with_links(
+    publication: ContentPublication,
+    item: ContentItem,
+    translation: Optional[ContentTranslation],
+    mwr_ref_url: Optional[str] = None,
+) -> tuple[str, list[tuple[int, int, str]]]:
+    """The delivered text (token expanded, link markup removed, capped at
+    4000 chars) and the spans of its `[label](url)` links."""
+    source = translation if translation is not None else item
+    raw = apply_mwr_token(f"{source.title}\n\n{source.body_text}", mwr_ref_url)
+    text, spans = expand_text_links(raw)
+    return text[:4000], spans
+
+
 def _publication_text(
     publication: ContentPublication,
     item: ContentItem,
     translation: Optional[ContentTranslation],
     mwr_ref_url: Optional[str] = None,
 ) -> str:
-    source = translation if translation is not None else item
     # Expand BEFORE truncating: a token straddling the cap must never leak
     # a raw fragment, and the attribution tail must not be pushed out by
     # the expansion (the delivery fail-safe below still guards it).
-    text = apply_mwr_token(f"{source.title}\n\n{source.body_text}", mwr_ref_url)
-    return text[:4000]
+    return _publication_text_with_links(
+        publication, item, translation, mwr_ref_url
+    )[0]
 
 
 async def process_pending_publications(
@@ -1052,10 +1215,10 @@ async def process_pending_publications(
                         User.id == publication.created_by
                     )
                 )
-            text = _publication_text(
+            base_text, link_spans = _publication_text_with_links(
                 publication, item, translation, mwr_ref_url
             )
-            base_text = text
+            text = base_text
 
             def _with_cta(limit: int) -> str:
                 """Body truncated to leave room for the CTA line, then the
@@ -1076,13 +1239,14 @@ async def process_pending_publications(
             # is not reachable through the upload cap (defensive limit here).
             # ALL files are resolved and checked BEFORE the Telegram call:
             # a missing file fails the whole publication (no partial sends).
-            photos = (
+            media = (
                 (
                     await db.execute(
                         select(MediaAsset)
                         .where(
                             MediaAsset.content_item_id == item.id,
                             MediaAsset.rights_status == "confirmed",
+                            _language_filter(channel.language),
                         )
                         .order_by(MediaAsset.id.desc())
                         .limit(MAX_PHOTOS_PER_POST)
@@ -1091,9 +1255,13 @@ async def process_pending_publications(
                 .scalars()
                 .all()
             )
+            # D-061: a post carries photos OR a video; when both were
+            # uploaded the video is the post and the photos stay unused.
+            videos = [asset for asset in media if asset.kind == "video"]
+            photos = [asset for asset in media if asset.kind != "video"]
             try:
                 caption_entity = None
-                if photos:
+                if media:
                     # Fail-safe (invariant 2): the photo caption is only the
                     # first 1024 chars — if the attribution marker falls
                     # outside it (e.g. a publication approved before the
@@ -1119,7 +1287,11 @@ async def process_pending_publications(
                                 )
                                 for off, length in spans
                             ]
-                if not photos:
+                    # D-059: `[label](url)` links hidden behind their label.
+                    hidden = _link_entities(caption, link_spans, cta_suffix)
+                    if hidden:
+                        caption_entity = hidden + (caption_entity or [])
+                if not media:
                     # Symmetric fail-safe (invariant 2): the message path
                     # truncates at 4096 — if the [[MWR]] expansion pushed the
                     # attribution mention out, the post must NOT go out.
@@ -1143,8 +1315,23 @@ async def process_pending_publications(
                                 )
                                 for off, length in spans
                             ]
+                    hidden = _link_entities(text, link_spans, cta_suffix)  # D-059
+                    if hidden:
+                        entities = hidden + (entities or [])
                     message = await bot.send_message(
                         chat_id=channel.chat_id, text=text, entities=entities
+                    )
+                elif videos:
+                    from aiogram.types import FSInputFile
+
+                    file_path = resolve_media_path(videos[0].file_key)
+                    if not file_path.is_file():
+                        raise FileNotFoundError(videos[0].file_key)
+                    message = await bot.send_video(
+                        chat_id=channel.chat_id,
+                        video=FSInputFile(file_path),
+                        caption=caption,
+                        caption_entities=caption_entity or None,
                     )
                 elif len(photos) == 1:
                     file_path = resolve_media_path(photos[0].file_key)

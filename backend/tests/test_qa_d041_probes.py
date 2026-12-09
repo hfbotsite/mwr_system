@@ -249,6 +249,8 @@ async def test_leadout_key_surface_no_extra_pii(client: httpx.AsyncClient) -> No
         "created_by", "created_at", "updated_at",
         "user_name", "assigned_user_name", "assigned_user_teams",
         "stage_code", "stage_name_ru",  # D-042
+        "interests", "consultation_open",  # D-052 (no personal data)
+        "telegram_username", "email", "phone",  # D-057 (None without users:read)
         "source", "source_campaign", "qualified",
         "qualification_basis",  # D-043
     }

@@ -319,12 +319,19 @@ class LLMAdapter:
             raise LLMError(f"LLM provider unreachable: {exc}") from exc
         if resp.status_code != 200:
             raise LLMError(f"LLM provider HTTP {resp.status_code}")
-        payload = resp.json()
-        usage = (payload.get("usage") or {}).get("total_tokens")
+        # An abnormal answer (a non-JSON body, no text — e.g. a reasoning
+        # model answering with ``content: null``) is a provider failure the
+        # route turns into a readable 502, never an unhandled 500.
         try:
+            payload = resp.json()
             content = payload["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
+        except ValueError as exc:
+            raise LLMError("LLM provider returned a non-JSON answer") from exc
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise LLMError("LLM provider returned an unexpected payload") from exc
+        if not isinstance(content, str):
+            raise LLMError("LLM provider returned no text")
+        usage = (payload.get("usage") or {}).get("total_tokens")
         match = re.search(r"\{.*\}", content, re.S)
         if not match:
             raise LLMError("LLM provider returned no JSON text")

@@ -18,6 +18,10 @@ from pathlib import Path
 ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+# D-061: Telegram accepts a video of up to 50 MB from a bot.
+VIDEO_CONTENT_TYPE = "video/mp4"
+VIDEO_EXTENSION = ".mp4"
+MAX_VIDEO_SIZE = 50 * 1024 * 1024
 
 
 def _storage_root() -> Path:
@@ -26,6 +30,12 @@ def _storage_root() -> Path:
 
 def validate_upload(content_type: str, filename: str, size: int) -> str | None:
     """Return an error reason, or None if the upload is acceptable."""
+    if content_type == VIDEO_CONTENT_TYPE:
+        if Path(filename).suffix.lower() != VIDEO_EXTENSION:
+            return f"Unsupported file extension for a video: {filename}"
+        if size > MAX_VIDEO_SIZE:
+            return f"File too large: a video may be up to {MAX_VIDEO_SIZE} bytes"
+        return None
     if content_type not in ALLOWED_CONTENT_TYPES:
         return f"Unsupported content type: {content_type}"
     ext = Path(filename).suffix.lower()
@@ -46,6 +56,13 @@ def sniff_media_magic(content: bytes) -> str | None:
     if content[:4] == b"RIFF" and content[8:12] == b"WEBP":  # WebP
         return None
     return "File content does not look like a JPEG/PNG/WebP image"
+
+
+def sniff_video_magic(content: bytes) -> str | None:
+    """D-061: byte-header check of an MP4 video (ISO base media file)."""
+    if content[4:8] == b"ftyp":
+        return None
+    return "File content does not look like an MP4 video"
 
 
 def save_media_file(

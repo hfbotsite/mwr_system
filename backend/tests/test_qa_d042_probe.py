@@ -222,7 +222,7 @@ async def test_b7_both_funnels_customer_counts(client: httpx.AsyncClient, sessio
 
 
 async def test_b7_key_surface_13_keys(client: httpx.AsyncClient) -> None:
-    """GET /leads rows carry exactly the 13 LeadOut keys."""
+    """GET /leads rows carry exactly the LeadOut keys."""
     owner = await make_user(client, "qa-keys-owner@example.com", role_codes=["owner"])
     await client.post("/api/v1/leads", json={"type": "central"}, headers=PROTECTED)
     rows = (await client.get("/api/v1/leads", headers=bearer(owner["token"]))).json()
@@ -232,8 +232,10 @@ async def test_b7_key_surface_13_keys(client: httpx.AsyncClient) -> None:
         "created_by", "created_at", "updated_at",
         "user_name", "assigned_user_name", "assigned_user_teams",
         "stage_code", "stage_name_ru",
+        "interests", "consultation_open",  # D-052
+        "telegram_username", "email", "phone",  # D-057
     "source", "source_campaign", "qualified",
     "qualification_basis",
 }
     assert set(rows[0].keys()) == expected
-    assert len(expected) == 17
+    assert len(expected) == 22  # + interests, consultation_open (D-052), contacts (D-057)

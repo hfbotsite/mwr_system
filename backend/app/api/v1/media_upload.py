@@ -5,7 +5,14 @@ media storage directory, creates a MediaAsset row with rights_status='confirmed'
 (own staff upload — rights owned by the platform).
 """
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Form,
+    HTTPException,
+    UploadFile,
+    status,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +20,7 @@ from app.core.auth import Principal, ServicePrincipal, get_principal, require_pe
 from app.core.db import get_session
 from app.models.content import ContentItem, MediaAsset
 from app.services.content import MAX_PHOTOS_PER_POST
+from app.services.media_storage import VIDEO_CONTENT_TYPE, sniff_video_magic
 from app.services.media_storage import (
     validate_upload,
     sniff_media_magic,
@@ -35,10 +43,19 @@ def _actor_id(principal: Principal) -> int | None:
 async def upload_media(
     item_id: int,
     file: UploadFile,
+    language: str = Form(""),
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Upload a photo for a content item (multipart/form-data, field: file)."""
+    """Upload a photo or a video (mp4, up to 50 MB) for a content item
+    (multipart/form-data, field: file; D-061: optional field ``language``
+    — "ru" or "en" — makes the file specific to that language's channel;
+    without it the file goes to every channel)."""
+    if language not in ("", "ru", "en"):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "language must be empty, ru or en",
+        )
     item = (
         await session.execute(
             select(ContentItem).where(ContentItem.id == item_id)
@@ -76,7 +93,12 @@ async def upload_media(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, error)
 
     content = await file.read()
-    magic_error = sniff_media_magic(content)
+    # The bytes must match the DECLARED type: a picture named .mp4 is not
+    # stored as a video (delivery would fail on it later).
+    is_video = file.content_type == VIDEO_CONTENT_TYPE
+    magic_error = (
+        sniff_video_magic(content) if is_video else sniff_media_magic(content)
+    )
     if magic_error:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, magic_error)
 
@@ -88,6 +110,8 @@ async def upload_media(
         rights_status="confirmed",  # own staff upload
         rights_note="own staff upload",
         created_by=_actor_id(principal),
+        kind="video" if is_video else "photo",
+        language=language or None,
     )
     session.add(asset)
     await session.commit()
@@ -97,4 +121,6 @@ async def upload_media(
         "file_key": asset.file_key,
         "rights_status": asset.rights_status,
         "content_type": file.content_type,
+        "kind": asset.kind,
+        "language": asset.language,
     }

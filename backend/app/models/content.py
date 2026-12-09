@@ -91,6 +91,13 @@ class MediaAsset(TimestampMixin, Base):
     file_key: Mapped[str] = mapped_column(String(255))
     rights_status: Mapped[str] = mapped_column(String(16), default="unknown")
     rights_note: Mapped[str | None] = mapped_column(String(255))
+    # D-061: photo | video, and the channel language the file is made for
+    # (None = every channel; "ru"/"en" = only that language's channel — e.g.
+    # a picture or a video with text in that language).
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="photo", server_default="photo"
+    )
+    language: Mapped[str | None] = mapped_column(String(8), nullable=True)
     created_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -229,6 +236,9 @@ class SchedulerTask(TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     task_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # D-065: execution time (the team's local wall clock); None only for
+    # the tasks the system creates for itself (control, reminders).
+    task_time: Mapped[time | None] = mapped_column(Time, nullable=True)
     channel_id: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("publishing_channels.id", ondelete="SET NULL")
     )

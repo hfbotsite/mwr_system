@@ -113,6 +113,8 @@ class MediaOut(BaseModel):
     file_key: str
     rights_status: str
     rights_note: str | None
+    kind: str = "photo"  # D-061
+    language: str | None = None
 
 
 class ChannelIn(BaseModel):
@@ -207,6 +209,7 @@ class SchedulerTaskIn(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     task_date: date
+    task_time: time  # D-065: required for a task created by a person
     note: str | None = Field(default=None, max_length=2000)
     channel_id: int | None = None
     assignee_user_id: int | None = None
@@ -220,6 +223,7 @@ class SchedulerTaskPatch(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
     task_date: date | None = None
+    task_time: time | None = None
     note: str | None = Field(default=None, max_length=2000)
     channel_id: int | None = None
     assignee_user_id: int | None = None
@@ -234,6 +238,7 @@ class SchedulerTaskOut(BaseModel):
     title: str
     note: str | None
     task_date: date
+    task_time: time | None
     channel_id: int | None
     is_done: bool
     created_at: datetime

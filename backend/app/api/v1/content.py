@@ -86,6 +86,7 @@ from app.services.content import (
     ingest_source,
     request_publication,
     resend_publication,
+    approve_publications_together,
     delete_content_item_everywhere,
     pending_delivery_problems,
     set_publication_status,
@@ -799,6 +800,52 @@ async def list_publications(
     return PublicationListOut(total=total or 0, items=items)
 
 
+@router.post("/content/publications/{publication_id}/approve-pair",
+             dependencies=[Depends(require_permission("content:publish"))])
+async def approve_publication_pair(
+    publication_id: int,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """D-060: approve this publication together with the pending
+    publication of the same material for the other language's channel
+    (the Russian post and its English version) — all or nothing."""
+    publication = await session.get(ContentPublication, publication_id)
+    if publication is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Publication not found")
+    channel = await session.get(PublishingChannel, publication.channel_id)
+    others = (
+        await session.execute(
+            select(ContentPublication.id)
+            .join(
+                PublishingChannel,
+                PublishingChannel.id == ContentPublication.channel_id,
+            )
+            .where(
+                ContentPublication.content_item_id == publication.content_item_id,
+                ContentPublication.status == "pending",
+                ContentPublication.id != publication.id,
+                # The pair is the ENGLISH version: the channel of the other
+                # language, carrying a translation (never the RU text).
+                PublishingChannel.language == "en",
+                PublishingChannel.is_active.is_(True),
+                ContentPublication.translation_id.is_not(None),
+            )
+            .limit(1)
+        )
+    ).scalars().all()
+    try:
+        rows = await approve_publications_together(
+            session, [publication.id, *others], _actor_id(principal)
+        )
+    except ValueError as exc:
+        await session.rollback()
+        raise _value_error_422(exc) from exc
+    if rows is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Publication not found")
+    return {"approved": [row.id for row in rows]}
+
+
 @router.post("/content/publications/{publication_id}/approve",
              response_model=PublicationOut,
              dependencies=[Depends(require_permission("content:publish"))])
@@ -1119,6 +1166,7 @@ async def _ensure_task_patch_allowed(
             for f in (
                 "title",
                 "task_date",
+                "task_time",
                 "note",
                 "channel_id",
                 "assignee_user_id",
@@ -1172,6 +1220,7 @@ async def _scheduler_task_out(
         title=row.title,
         note=row.note,
         task_date=row.task_date,
+        task_time=row.task_time,
         channel_id=row.channel_id,
         is_done=row.is_done,
         created_at=row.created_at,
@@ -1224,7 +1273,9 @@ async def list_scheduler_tasks(
         await session.execute(
             select(SchedulerTask)
             .where(*filters)
-            .order_by(SchedulerTask.task_date, SchedulerTask.id)
+            # D-065: inside a day — by time (system tasks without a
+            # time come first), then by creation order.
+            .order_by(SchedulerTask.task_date, SchedulerTask.task_time, SchedulerTask.id)
         )
     ).scalars().all()
     return [await _scheduler_task_out(session, r) for r in rows]
@@ -1320,7 +1371,7 @@ async def create_scheduler_task(
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_session),
 ) -> SchedulerTaskOut:
-    """Add an organizer task (title + date, optional note, channel and
+    """Add an organizer task (title + date + time, optional note, channel and
     assignees per the D-034 rules — including self-assignment)."""
     # Assignment rules first (QA gate D-034): the existence checks below
     # must not leak channel/user ids to unauthorized callers.
@@ -1334,6 +1385,7 @@ async def create_scheduler_task(
         title=payload.title,
         note=payload.note,
         task_date=payload.task_date,
+        task_time=payload.task_time,
         channel_id=payload.channel_id,
         assignee_user_id=payload.assignee_user_id,
         assignee_role_code=payload.assignee_role_code,
@@ -1387,6 +1439,8 @@ async def patch_scheduler_task(
         row.title = payload.title
     if payload.task_date is not None:
         row.task_date = payload.task_date
+    if payload.task_time is not None:
+        row.task_time = payload.task_time
     if payload.note is not None:
         row.note = payload.note or None
     if "channel_id" in payload.model_fields_set:
