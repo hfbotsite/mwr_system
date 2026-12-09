@@ -24,13 +24,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.bot.texts import text
-from app.models.audience import Intent
-from app.models.crm import Lead
+from app.bot.texts import TEXTS, text
+from app.models.audience import Intent, UserIntent
+from app.models.crm import Lead, Team
 from app.models.geo import Country
 from app.models.identity import TelegramAccount, User
 from app.models.marketing import ShareLink, TouchEvent
@@ -48,6 +48,7 @@ from app.services.intents import (
     set_ai_result_review,
     set_user_intent,
 )
+from app.services.names import resolve_user_teams
 from app.services.registration import build_registration_summary
 
 SUPPORTED_LOCALES = ("ru", "en")
@@ -305,14 +306,42 @@ async def get_registration_summary(session: AsyncSession, user_id: int):
     return await build_registration_summary(session, user_id)
 
 
+async def open_consultation(
+    session: AsyncSession, user_id: int
+) -> Optional[Consultation]:
+    """The person's consultation request still waiting for an employee
+    (D-053) — the earliest one, or None."""
+    return await session.scalar(
+        select(Consultation)
+        .where(Consultation.user_id == user_id, Consultation.status == "new")
+        .order_by(Consultation.id)
+        .limit(1)
+    )
+
+
 async def request_consultation(
     session: AsyncSession, user_id: int
-) -> tuple[Consultation, Notification]:
-    """Record the consultation fact (ТЗ §4.7 п.3, append-only) and enqueue
-    the acknowledgement notification (delivered by the bot's outbox)."""
+) -> tuple[Consultation, Optional[Notification]]:
+    """Record the consultation fact (ТЗ §4.7 п.3, append-only) and the
+    acknowledgement in the user's notification history. The handler answers
+    the acknowledgement inline (at once, before the menu message), so the
+    row is stored as already sent — the outbox must not repeat it.
+
+    D-053: one open request per person. While the previous request is still
+    «new», a repeated press creates nothing — the open request is returned
+    with notification None (the handler then says the request is already
+    in). A new request can be made once the open one is handled."""
     user = await session.get(User, user_id)
     if user is None:
         raise ValueError("user not found")
+    # The person's row is locked first: two near-simultaneous presses
+    # wait for each other, so the second one sees the open request.
+    await session.execute(
+        select(User.id).where(User.id == user_id).with_for_update()
+    )
+    existing = await open_consultation(session, user_id)
+    if existing is not None:
+        return existing, None
     consultation = Consultation(
         user_id=user_id,
         summary=CONSULTATION_VIA_BOT_SUMMARY,
@@ -320,9 +349,12 @@ async def request_consultation(
     )
     session.add(consultation)
     await session.flush()
+    await ensure_pool_lead(session, user_id)
     notification = Notification(
         user_id=user_id,
         text=text(user.locale, "consultation_requested"),
+        status="sent",
+        sent_at=datetime.now(timezone.utc),
     )
     session.add(notification)
     await session.commit()
@@ -413,12 +445,41 @@ class IntentClassification:
         return self.suggestion.intent_code
 
 
+async def ensure_pool_lead(session: AsyncSession, user_id: int) -> None:
+    """D-052: a person who showed interest in the bot (an interest button or
+    a consultation request) holds a lead. An existing lead stays as it is
+    (a partner's Personal lead included); without one a Central-pool lead
+    without an assignee is created — the team lead distributes it like any
+    other. The chosen interest itself is the mark (UserIntent, source
+    'bot') and is shown with the lead. The person's row is locked first:
+    two simultaneous updates (a double press) wait for each other, so the
+    second one sees the lead the first one created."""
+    await session.execute(
+        select(User.id).where(User.id == user_id).with_for_update()
+    )
+    has_lead = await session.scalar(
+        select(Lead.id).where(Lead.user_id == user_id).limit(1)
+    )
+    if has_lead is None:
+        session.add(
+            Lead(
+                type="central",
+                user_id=user_id,
+                assigned_user_id=None,
+                created_by=None,
+            )
+        )
+        await session.flush()
+
+
 async def record_menu_intent(
     session: AsyncSession, user_id: int, intent_code: str
 ) -> None:
     """Fix an intent from an explicit menu-button press (self-declaration,
-    source='bot'). The button's own reply text is sent by the handler."""
+    source='bot'). The button's own reply text is sent by the handler.
+    D-052: the person also gets a pool lead (see ensure_pool_lead)."""
     await set_user_intent(session, user_id, intent_code, source="bot")
+    await ensure_pool_lead(session, user_id)
 
 
 async def classify_message(
@@ -536,3 +597,179 @@ async def choose_intent_manually(
         )
     await session.commit()
     return review
+
+
+# --- D-055: «Мой профиль» ------------------------------------------------------
+
+
+@dataclass
+class PartnerBlock:
+    """What a partner (a person with own links or a team member) sees."""
+
+    link_url: Optional[str]
+    mwr_ref_url: Optional[str]
+    touches: int
+    contacts: int
+    teams: list[str]
+
+
+@dataclass
+class BotProfile:
+    """Everything «Мой профиль» shows (D-055, owner decision 08.12.2026)."""
+
+    locale: str
+    full_name: Optional[str]
+    username: Optional[str]
+    country_code: Optional[str]
+    interests: list[str]
+    membership: str
+    consultation_open: bool
+    partner: Optional[PartnerBlock]
+
+
+async def build_profile(session: AsyncSession, user_id: int) -> BotProfile:
+    user = await session.get(User, user_id)
+    if user is None:
+        raise ValueError("user not found")
+    locale = user.locale
+    account = (
+        await session.execute(
+            select(TelegramAccount)
+            .where(
+                TelegramAccount.user_id == user_id,
+                TelegramAccount.is_primary.is_(True),
+            )
+            .limit(1)
+        )
+    ).scalars().first()
+    full_name = " ".join(
+        part for part in ((account.first_name if account else None),
+                          (account.last_name if account else None)) if part
+    ) or None
+    name_column = Intent.name_ru if locale == "ru" else Intent.name_en
+    interests: list[str] = []
+    for (label,) in (
+        await session.execute(
+            select(name_column)
+            .join(UserIntent, UserIntent.intent_id == Intent.id)
+            .where(UserIntent.user_id == user_id)
+            .order_by(UserIntent.id)
+        )
+    ).all():
+        if label and label not in interests:
+            interests.append(label)
+    membership = (await build_registration_summary(session, user_id)).current_status
+    consultation_open = await open_consultation(session, user_id) is not None
+
+    links = (
+        await session.execute(
+            select(ShareLink)
+            .where(
+                ShareLink.referrer_user_id == user_id,
+                ShareLink.is_active.is_(True),
+            )
+            .order_by(ShareLink.id)
+        )
+    ).scalars().all()
+    # A team owner who has no membership row still sees their team.
+    owned = (
+        await session.execute(
+            select(Team.name).where(Team.owner_user_id == user_id)
+        )
+    ).scalars().all()
+    teams = list(dict.fromkeys(
+        [name for _, name in (await resolve_user_teams(session, [user_id])).get(user_id, [])]
+        + list(owned)
+    ))
+    partner = None
+    if links or teams:
+        from app.core.config import get_settings
+
+        link_ids = [link.id for link in links]
+        touches = contacts = 0
+        if link_ids:
+            touches = (
+                await session.scalar(
+                    select(func.count()).select_from(TouchEvent).where(
+                        TouchEvent.share_link_id.in_(link_ids)
+                    )
+                )
+            ) or 0
+            contacts = (
+                await session.scalar(
+                    select(func.count(func.distinct(TouchEvent.user_id))).where(
+                        TouchEvent.share_link_id.in_(link_ids),
+                        TouchEvent.user_id.is_not(None),
+                    )
+                )
+            ) or 0
+        partner = PartnerBlock(
+            link_url=(
+                f"https://t.me/{get_settings().bot_username}?start={links[0].code}"
+                if links else None
+            ),
+            mwr_ref_url=user.mwr_ref_url or None,
+            touches=touches,
+            contacts=contacts,
+            teams=teams,
+        )
+    return BotProfile(
+        locale=locale,
+        full_name=full_name,
+        username=account.username if account else None,
+        country_code=user.country_code,
+        interests=interests,
+        membership=membership,
+        consultation_open=consultation_open,
+        partner=partner,
+    )
+
+
+def profile_lines(profile: BotProfile) -> list[str]:
+    """The «Мой профиль» message, line by line."""
+    t = lambda key, **values: text(profile.locale, key, **values)  # noqa: E731
+    lines = [t("profile_title"), ""]
+    if profile.full_name:
+        lines.append(t("profile_name", name=profile.full_name))
+    if profile.username:
+        lines.append(t("profile_telegram", username=profile.username))
+    lines.append(t("profile_language"))
+    lines.append(
+        t("my_status_country", country=profile.country_code)
+        if profile.country_code else t("my_status_country_unset")
+    )
+    lines += [
+        "",
+        t("profile_interests", interests=", ".join(profile.interests))
+        if profile.interests else t("profile_interests_empty"),
+        t(
+            "profile_membership",
+            # An unknown stored status never shows its technical code.
+            status=t(label)
+            if (label := "membership_" + profile.membership) in TEXTS[profile.locale]
+            else t("membership_unknown"),
+        ),
+    ]
+    if profile.consultation_open:
+        lines.append(t("profile_consultation_open"))
+    if profile.partner is not None:
+        partner = profile.partner
+        lines += ["", t("profile_partner_header")]
+        lines.append(
+            t("profile_partner_link", url=partner.link_url)
+            if partner.link_url else t("profile_partner_no_link")
+        )
+        lines.append(
+            t("profile_partner_ref", url=partner.mwr_ref_url)
+            if partner.mwr_ref_url else t("profile_partner_ref_unset")
+        )
+        lines.append(
+            t("profile_partner_stats", touches=partner.touches, contacts=partner.contacts)
+        )
+        if partner.teams:
+            lines.append(t("profile_partner_teams", teams=", ".join(partner.teams)))
+    if profile.consultation_open:
+        lines += ["", t("profile_hint_wait")]
+    elif profile.membership == "not_started":
+        lines += ["", t("profile_hint_register")]
+    return lines

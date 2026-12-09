@@ -40,7 +40,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.bot.services import locale_from_telegram
+from app.bot.services import (
+    ensure_pool_lead,
+    locale_from_telegram,
+    open_consultation,
+)
 from app.bot.texts import text
 from app.core.config import Settings
 from app.core.security import generate_session_token, hash_token
@@ -325,16 +329,28 @@ async def request_consultation(
     column documents the acting STAFF member, and a self-service request
     has none (same as service principals).
     """
-    consultation = Consultation(
-        user_id=user.id,
-        summary=summary or CONSULTATION_VIA_MINI_APP_SUMMARY,
-        created_by=None,
+    # D-053: one open request per person — a repeated request while the
+    # previous one is still «new» adds no row; the acknowledgement goes out.
+    await session.execute(
+        select(User.id).where(User.id == user.id).with_for_update()
     )
-    session.add(consultation)
-    await session.flush()
+    consultation = await open_consultation(session, user.id)
+    created_now = consultation is None
+    if consultation is None:
+        consultation = Consultation(
+            user_id=user.id,
+            summary=summary or CONSULTATION_VIA_MINI_APP_SUMMARY,
+            created_by=None,
+        )
+        session.add(consultation)
+        await session.flush()
+    await ensure_pool_lead(session, user.id)  # D-052
     notification = Notification(
         user_id=user.id,
-        text=text(user.locale, "consultation_requested"),
+        text=text(
+            user.locale,
+            "consultation_requested" if created_now else "consultation_already_open",
+        ),
     )
     session.add(notification)
     await session.commit()

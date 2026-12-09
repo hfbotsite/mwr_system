@@ -14,9 +14,11 @@ import logging
 from datetime import datetime, timezone
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from app.bot.handlers import router as bot_router
+from app.bot.survey_handlers import router as survey_router
 from app.bot.services import process_pending_notifications
 from app.core.config import get_settings
 from app.core.db import get_session_factory
@@ -97,8 +99,28 @@ def build_dispatcher() -> Dispatcher:
     registered on the router (unexpected exceptions are answered with the
     localized error text, handlers.py::on_unexpected_error)."""
     dispatcher = Dispatcher(storage=MemoryStorage())
+    # D-066: the survey router is first — it takes the survey screens and
+    # the two bottom buttons (language, country) in any state.
+    dispatcher.include_router(survey_router)
     dispatcher.include_router(bot_router)
     return dispatcher
+
+
+async def wait_for_telegram(bot: Bot) -> None:
+    """Wait until Telegram answers. After a reboot of the owner's PC the
+    containers start before the network is up: the first Telegram call
+    used to fail, polling stopped silently and the process stayed alive on
+    its background tasks (observed 08–09.12.2026). Every 5 seconds."""
+    warned = False
+    while True:
+        try:
+            await bot.get_me()
+            return
+        except TelegramNetworkError as exc:
+            if not warned:
+                logger.warning("Telegram is unreachable — waiting for the network: %s", exc)
+                warned = True
+            await asyncio.sleep(5)
 
 
 async def main() -> int:
@@ -111,6 +133,7 @@ async def main() -> int:
         return 0
 
     bot = Bot(token=settings.bot_token)
+    await wait_for_telegram(bot)
     dispatcher = build_dispatcher()
     session_factory = get_session_factory()
 

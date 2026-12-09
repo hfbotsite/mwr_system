@@ -396,7 +396,10 @@ async def test_request_consultation_creates_record_and_notification(
     assert consultation.summary == "requested via bot"
     assert consultation.created_by is None
     assert notification.user_id == result.user.id
-    assert notification.status == "pending"
+    # The handler answers the acknowledgement inline: the row only records
+    # it (the outbox picks pending rows only, so nothing is sent twice).
+    assert notification.status == "sent"
+    assert notification.sent_at is not None
     assert notification.text == text("ru", "consultation_requested")
 
     en_user = await start(session, language_code="en")

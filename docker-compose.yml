@@ -77,6 +77,9 @@ services:
     volumes:
       - tgi_media:/app/media_storage
     command: python -m app.bot
+    # 09.12.2026: a bot that exits with an error (e.g. the network is
+    # still down after a PC reboot) is started again by Docker.
+    restart: unless-stopped
 
   # pytest against PostgreSQL, out of the box: docker compose run --rm api-test
   api-test:

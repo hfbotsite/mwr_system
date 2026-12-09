@@ -98,3 +98,27 @@ async def test_error_handler_english_when_user_unresolved(monkeypatch) -> None:
     handled = await on_unexpected_error(_error_event())
     assert handled is True
     assert sent == [text("en", "error")]  # failure logged only, reply still sent
+
+
+async def test_bot_waits_for_the_network_before_polling(monkeypatch) -> None:
+    """09.12.2026: after a PC reboot the network comes up later than the
+    containers — the bot must wait for Telegram, not lose its polling."""
+    import app.bot.__main__ as bot_main
+    from aiogram.exceptions import TelegramNetworkError
+
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    class FakeBot:
+        async def get_me(self):
+            calls.append(1)
+            if len(calls) < 3:
+                raise TelegramNetworkError(method=object(), message="network is down")
+            return object()
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(bot_main.asyncio, "sleep", fake_sleep)
+    await bot_main.wait_for_telegram(FakeBot())
+    assert len(calls) == 3 and sleeps == [5, 5]
