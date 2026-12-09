@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect -- data-fetch-on-mount (auth-gated admin page) */
 "use client";
 
+import { collapseResends } from "@/lib/publications";
 import { useCallback, useEffect, useState } from "react";
 
 
@@ -118,7 +119,9 @@ export default function ContentPage() {
             </thead>
             <tbody>
               {items.items.map((i) => {
-                const pubs = publications.filter((p) => p.content_item_id === i.id);
+                const pubs = collapseResends(
+                  publications.filter((p) => p.content_item_id === i.id),
+                );
                 const enTr = translations.find(
                   (t) => t.content_item_id === i.id && t.language === "en",
                 );

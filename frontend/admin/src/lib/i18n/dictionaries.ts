@@ -3,6 +3,7 @@ export type Locale = "ru" | "en";
 const ru = {
   nav_dashboard: "Дашборд",
   nav_leads: "Лиды (CRM)",
+  nav_consultations: "Консультации",
   nav_users: "Пользователи и роли",
   nav_teams: "Команды",
   nav_customer_funnel: "Воронка клиентов",
@@ -11,7 +12,7 @@ const ru = {
   nav_geo: "Geo-аналитика",
   nav_content: "Контент",
   nav_studio: "Студия контента",
-  nav_scheduler: "Планировщик постов",
+  nav_scheduler: "Органайзер",
   nav_translations: "AI-генерация",
   nav_reports: "Отчёты",
   nav_audience: "Аудитория",
@@ -61,6 +62,7 @@ const ru = {
 const en: typeof ru = {
   nav_dashboard: "Dashboard",
   nav_leads: "Leads CRM",
+  nav_consultations: "Consultations",
   nav_users: "Users & Roles",
   nav_teams: "Team Management",
   nav_customer_funnel: "Customer Funnel",
@@ -69,7 +71,7 @@ const en: typeof ru = {
   nav_geo: "Geo Analytics",
   nav_content: "Content",
   nav_studio: "Content Studio",
-  nav_scheduler: "Publication Scheduler",
+  nav_scheduler: "Organizer",
   nav_translations: "AI-генерация",
   nav_reports: "Reports",
   nav_audience: "Audience",

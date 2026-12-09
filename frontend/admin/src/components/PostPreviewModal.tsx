@@ -31,13 +31,32 @@ interface Asset {
   id: number;
   content_item_id: number | null;
   rights_status: string;
+  file_key: string;
 }
 
 function autolink(text: string, mwrRefUrl?: string | null) {
   // D-044: «MWR Life» mentions render as links hidden behind the words
   // (mirrors the Telegram text_link entity), URLs stay plain autolinks.
-  const parts = text.split(/(https?:\/\/\S+|MWR Life)/g);
+  // D-059: `[label](url)` renders as the label with the URL behind it.
+  const parts = text.split(
+    /(\[[^\]\n]+\]\(https?:\/\/[^\s()]+\)|https?:\/\/\S+|MWR Life)/g,
+  );
   return parts.map((part, i) => {
+    const hiddenLink = /^\[([^\]\n]+)\]\((https?:\/\/[^\s()]+)\)$/.exec(part);
+    if (hiddenLink) {
+      return (
+        <a
+          key={i}
+          href={hiddenLink[2]}
+          target="_blank"
+          rel="noreferrer"
+          title={hiddenLink[2]}
+          className="text-primary underline underline-offset-2"
+        >
+          {hiddenLink[1]}
+        </a>
+      );
+    }
     if (/^https?:\/\/\S+$/.test(part)) {
       return (
         <a key={i} href={part} target="_blank" rel="noreferrer" className="text-primary underline">
@@ -70,6 +89,7 @@ export default function PostPreviewModal({
     body: "Загрузка…",
   });
   const [photos, setPhotos] = useState<string[]>([]);
+  const [hasVideo, setHasVideo] = useState(false);  // D-061
   const [mwrRefUrl, setMwrRefUrl] = useState<string | null>(null);
   const [status, setStatus] = useState(pubStatus);
   const [busy, setBusy] = useState(false);
@@ -91,8 +111,11 @@ export default function PostPreviewModal({
         const assets = await apiFetch<Asset[]>(
           `/api/v1/media/assets?content_item_id=${itemId}`,
         );
-        const mine = assets
-          .filter((a) => a.rights_status === "confirmed")
+        const confirmed = assets.filter((a) => a.rights_status === "confirmed");
+        setHasVideo(confirmed.some((a) => /\.mp4$/i.test(a.file_key)));
+        const mine = confirmed
+          // A video has no preview picture here: the note below stands for it.
+          .filter((a) => !/\.mp4$/i.test(a.file_key))
           .sort((a, b) => b.id - a.id)
           .slice(0, 10);
         const token = getToken();
@@ -171,6 +194,12 @@ export default function PostPreviewModal({
           <span>Предпросмотр публикации (Telegram)</span>
           <button className="rounded px-1 hover:bg-accent" onClick={onClose}>✕</button>
         </div>
+        {hasVideo && (
+          <div className="mb-2 rounded bg-muted/40 p-2 text-xs">
+            В посте есть видео: в Telegram оно идёт первым, а подпись — под
+            ним.
+          </div>
+        )}
         {photos.length > 0 && (
           <div className="mb-2 space-y-1">
             {photos.map((src, i) => (

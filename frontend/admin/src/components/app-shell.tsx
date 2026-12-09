@@ -25,12 +25,16 @@ const NAV_GROUPS: {
 }[] = [
   {
     title: "Главное",
-    items: [{ href: "/dashboard", key: "nav_dashboard" }],
+    items: [
+      { href: "/dashboard", key: "nav_dashboard" },
+      { href: "/scheduler", key: "nav_scheduler" },
+    ],
   },
   {
     title: "CRM",
     items: [
       { href: "/leads", key: "nav_leads" },
+      { href: "/consultations", key: "nav_consultations" },
       { href: "/users", key: "nav_users" },
       { href: "/teams", key: "nav_teams" },
       { href: "/funnels?type=customer", key: "nav_customer_funnel" },
@@ -57,13 +61,12 @@ const NAV_GROUPS: {
     items: [
       { href: "/content", key: "nav_content" },
       { href: "/studio", key: "nav_studio" },
-      { href: "/scheduler", key: "nav_scheduler" },
-      { href: "/translations", key: "nav_translations" },
     ],
   },
   {
     title: "Аналитика",
     items: [
+      { href: "/translations", key: "nav_translations" },
       { href: "/reports", key: "nav_reports" },
       { href: "/compliance", key: "nav_compliance" },
     ],

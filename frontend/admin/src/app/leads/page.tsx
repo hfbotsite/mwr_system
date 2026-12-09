@@ -17,6 +17,14 @@ interface Lead {
   type: "personal" | "central";
   user_id: number | null;
   user_name?: string | null;
+  // D-052: interests chosen in the bot and an open consultation request.
+  interests?: string[];
+  consultation_open?: boolean;
+  // D-066: the answers to the bot survey (every question).
+  survey?: { question: string; answer: string }[];
+  telegram_username?: string | null;
+  email?: string | null;
+  phone?: string | null;
   stage_code?: string | null;
   stage_name_ru?: string | null;
   source?: string | null;
@@ -143,9 +151,53 @@ export default function LeadsPage() {
   const [newType, setNewType] = useState<"central" | "personal">("central");
   const [assigneeId, setAssigneeId] = useState("");
   const [assignTarget, setAssignTarget] = useState("");
+  // Owner request 09.12.2026: the curator is chosen from a list — the
+  // owner, the team managers and the partners — instead of a user id.
+  const [curators, setCurators] = useState<{ id: number; label: string; role: string }[]>([]);
   const unassignedOnly = typeFilter === "central_unassigned";
   const canCreate = usePermission("leads:create");
   const canAssign = usePermission("leads:assign");
+
+  useEffect(() => {
+    if (!canAssign) return;
+    const ROLE_NAME: Record<string, string> = {
+      owner: "владелец",
+      team_manager: "руководитель команды",
+      partner: "партнёр",
+    };
+    const ROLE_ORDER = ["owner", "team_manager", "partner"];
+    apiFetch<{
+      items: {
+        id: number;
+        display_name: string | null;
+        email: string | null;
+        telegram_username?: string | null;
+        roles: string[];
+      }[];
+    }>("/api/v1/users?limit=500")
+      .then((r) =>
+        setCurators(
+          r.items
+            .map((u) => ({
+              id: u.id,
+              label:
+                u.display_name ??
+                (u.telegram_username
+                  ? `@${u.telegram_username}`
+                  : (u.email ?? `Участник #${u.id}`)),
+              role: ROLE_ORDER.find((code) => u.roles.includes(code)) ?? "",
+            }))
+            .filter((u) => u.role !== "")
+            .sort(
+              (a, b) =>
+                ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) ||
+                a.label.localeCompare(b.label, "ru"),
+            )
+            .map((u) => ({ ...u, role: ROLE_NAME[u.role] })),
+        ),
+      )
+      .catch(() => setCurators([]));
+  }, [canAssign]);
 
   const load = useCallback(async () => {
     try {
@@ -475,23 +527,28 @@ export default function LeadsPage() {
             title="Назначить выбранные central-лиды участнику"
           >
             <option value="">— участник —</option>
-            {(leads ?? [])
-              .filter((l) => l.assigned_user_id !== null)
-              .reduce<{ id: number; name: string }[]>((acc, l) => {
-                if (!acc.some((a) => a.id === l.assigned_user_id)) {
-                  acc.push({
-                    id: l.assigned_user_id as number,
-                    name:
-                      l.assigned_user_name ?? `Участник #${l.assigned_user_id}`,
-                  });
-                }
-                return acc;
-              }, [])
-              .map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
+            {curators.length > 0
+              ? curators.map((c) => (
+                  <option key={c.id} value={String(c.id)} title={c.role}>
+                    {c.label}
+                  </option>
+                ))
+              : (leads ?? [])
+                  .filter((l) => l.assigned_user_id !== null)
+                  .reduce<{ id: number; name: string }[]>((acc, l) => {
+                    if (!acc.some((x) => x.id === l.assigned_user_id)) {
+                      acc.push({
+                        id: l.assigned_user_id as number,
+                        name: l.assigned_user_name ?? `Участник #${l.assigned_user_id}`,
+                      });
+                    }
+                    return acc;
+                  }, [])
+                  .map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
           </select>
           <button
             className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
@@ -516,11 +573,12 @@ export default function LeadsPage() {
               <th className="py-2">ID</th>
               <th className="py-2">Тип</th>
               <th className="py-2">Пользователь</th>
+              <th className="py-2" title="Что человек выбрал или подтвердил в боте, и его состояние">Намерения</th>
               <th className="py-2">Источник</th>
               <th className="py-2">Ответственный</th>
               {canReadFunnel && <th className="py-2">Стадия</th>}
               <th className="py-2">Создан</th>
-              {canAssign && <th className="py-2">Действия</th>}
+              {canAssign && <th className="py-2">Назначить куратора</th>}
             </tr>
           </thead>
           <tbody>
@@ -546,13 +604,55 @@ export default function LeadsPage() {
                       <Link href={`/users/${l.user_id}`} className="underline">
                         {l.user_name ?? `Участник #${l.user_id}`}
                       </Link>
+                      {[l.telegram_username ? `@${l.telegram_username}` : null, l.email, l.phone]
+                        .filter(Boolean).length > 0 && (
+                        <span className="text-xs text-muted-foreground">
+                          {[l.telegram_username ? `@${l.telegram_username}` : null, l.email, l.phone]
+                            .filter(Boolean).join(" · ")}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+                <td className="py-2">
+                  {l.user_id ? (
+                    <div className="flex flex-col gap-1">
+                      {l.consultation_open && (
+                        <span className="w-fit rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-400">
+                          Запросил консультацию
+                        </span>
+                      )}
+                      {(l.interests ?? []).length > 0 && (
+                        <span className="flex flex-wrap gap-1">
+                          {(l.interests ?? []).map((name) => (
+                            <span key={name} className="rounded-full bg-muted px-2 py-0.5 text-xs">
+                              {name}
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                      {(l.survey ?? []).length > 0 && (
+                        <dl className="space-y-0.5 text-xs">
+                          {(l.survey ?? []).map((item, index) => (
+                            <div key={index} className="flex gap-1">
+                              <dt className="shrink-0 text-muted-foreground">{item.question}:</dt>
+                              <dd>{item.answer}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      )}
                       {l.qualified && (
                         <span
-                          className="text-xs font-medium text-primary"
+                          className="w-fit text-xs font-medium text-primary"
                           title={l.qualification_basis ?? "квалифицирован"}
                         >
                           ● квалифицирован
                         </span>
+                      )}
+                      {!l.consultation_open && !(l.interests ?? []).length && !l.qualified && (
+                        <span className="text-xs text-muted-foreground">—</span>
                       )}
                     </div>
                   ) : (
@@ -628,14 +728,32 @@ export default function LeadsPage() {
                   <td className="py-2">
                     {l.type === "central" && (
                       <div className="flex items-center gap-1">
-                        <input
-                          className="w-24 rounded border px-1 py-0.5"
-                          placeholder="ID пользователя"
-                          value={assignTarget}
-                          onChange={(e) => setAssignTarget(e.target.value)}
-                        />
+                        {curators.length > 0 ? (
+                          <select
+                            className="max-w-56 rounded border px-1 py-0.5"
+                            value={assignTarget}
+                            title="Куратор: владелец, руководитель команды или партнёр"
+                            onChange={(e) => setAssignTarget(e.target.value)}
+                          >
+                            <option value="">— выберите куратора —</option>
+                            {curators.map((c) => (
+                              <option key={c.id} value={String(c.id)} title={c.role}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          // No right to read the user list: the id is typed.
+                          <input
+                            className="w-24 rounded border px-1 py-0.5"
+                            placeholder="ID пользователя"
+                            value={assignTarget}
+                            onChange={(e) => setAssignTarget(e.target.value)}
+                          />
+                        )}
                         <button
-                          className="rounded-full bg-primary px-2 py-0.5 text-primary-foreground hover:bg-primary/90"
+                          className="rounded-full bg-primary px-2 py-0.5 text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                          disabled={!assignTarget}
                           onClick={() => void assign(l.id)}
                         >
                           Назначить

@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/set-state-in-effect -- data-fetch-on-mount (auth-gated admin page) */
 "use client";
 
+import { collapseResends } from "@/lib/publications";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
@@ -44,6 +45,23 @@ interface Publication {
   blocked_reason: string | null;
   cta_text?: string | null;
   cta_returns?: number;
+  translation_id?: number | null;
+}
+
+// D-060: two pending publications of one material for channels of two
+// different languages — approved together with one button.
+function pendingPair(
+  pubs: Publication[], channels: Channel[],
+): { ru: Publication; en: Publication } | null {
+  const languageOf = (p: Publication) =>
+    channels.find((c) => c.id === p.channel_id)?.language ?? null;
+  const pending = pubs.filter((p) => p.status === "pending");
+  const ru = pending.find((p) => languageOf(p) === "ru");
+  const en = pending.find(
+    (p) => languageOf(p) === "en" && p.translation_id != null,
+  );
+  // Exactly these two: the English text must exist to be shown and approved.
+  return ru && en && pending.length === 2 ? { ru, en } : null;
 }
 
 const STATUS_RU: Record<string, string> = {
@@ -65,6 +83,10 @@ export default function StudioPage() {
   const [language, setLanguage] = useState<"ru" | "en">("en");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  // D-061: media made for the EN channel only (a picture or a video with
+  // English text instead of the Russian one).
+  const [enMediaFor, setEnMediaFor] = useState<number | null>(null);
+  const enMediaInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const canManage = hasPermission("content:manage");
@@ -257,8 +279,9 @@ export default function StudioPage() {
   }
 
   async function createPhotoPost() {
-    if (!postChannel) {
-      setError("Выберите канал публикации");
+    const ruChannel = channels.find((c) => c.language === "ru" && c.is_active);
+    if (!ruChannel) {
+      setError("Нет активного RU-канала — добавьте его в списке каналов");
       return;
     }
     if (photos.length > 10) {
@@ -270,8 +293,13 @@ export default function StudioPage() {
         setError(`Фото ${f.name} больше 10 МБ — сервер отклонит файл`);
         return;
       }
-      if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
-        setError(`${f.name}: поддерживаются только JPEG/PNG/WebP`);
+      const isVideo = f.type === "video/mp4";
+      if (isVideo && f.size > 50 * 1024 * 1024) {
+        setError(`${f.name}: видео больше 50 МБ — Telegram не примет файл`);
+        return;
+      }
+      if (!isVideo && !["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
+        setError(`${f.name}: поддерживаются JPEG/PNG/WebP или видео MP4 до 50 МБ`);
         return;
       }
     }
@@ -296,23 +324,39 @@ export default function StudioPage() {
           body: form,
         });
       }
+      // D-060: the English channel runs by itself — an AI draft is made at
+      // once and the publications go to both channels (approval stays human).
+      const enDraft = await apiFetch<{ id: number }>(
+        `/api/v1/content/items/${created.id}/translations/ai-draft`,
+        { method: "POST", body: JSON.stringify({ target_language: "en" }) },
+      ).catch(() => null);
       const publication = await apiFetch<Publication>("/api/v1/content/publications", {
         method: "POST",
         body: JSON.stringify({
           content_item_id: created.id,
-          channel_id: Number(postChannel),
-          mode: postMode,
+          channel_id: ruChannel.id,
+          mode: "manual_review",
           cta_text: postCta.trim() || null,
         }),
       });
       let extra = "";
-      if (withAiTranslate) {
-        const tgt = postLanguage === "ru" ? "en" : "ru";
-        await apiFetch(`/api/v1/content/items/${created.id}/translations/ai-draft`, {
+      const enChannel = channels.find((c) => c.language === "en" && c.is_active);
+      if (enDraft && enChannel) {
+        await apiFetch("/api/v1/content/publications", {
           method: "POST",
-          body: JSON.stringify({ target_language: tgt }),
+          body: JSON.stringify({
+            content_item_id: created.id,
+            channel_id: enChannel.id,
+            mode: "manual_review",
+            translation_id: enDraft.id,
+            cta_text: postCta.trim() || null,
+          }),
         });
-        extra = `; AI-черновик ${tgt.toUpperCase()} создан — проверьте в разделе 2 (Материал #${created.id})`;
+        extra = "; EN-перевод готов, публикация в EN-канал ждёт одобрения";
+      } else if (!enDraft) {
+        extra = "; AI-перевод недоступен — публикация создана только для RU-канала";
+      } else {
+        extra = "; EN-канал не найден — публикация для него не создана";
       }
       const where = publication.status === "approved"
         ? "одобрена — доставит бот"
@@ -371,6 +415,77 @@ export default function StudioPage() {
       setError(e instanceof Error ? e.message : "ошибка");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function uploadEnMedia(itemId: number, file: File) {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("language", "en");
+    try {
+      await apiFetch(`/api/v1/content/items/${itemId}/media/upload`, {
+        method: "POST",
+        body: form,
+      });
+      setMessage(`Медиа для EN-канала добавлено к материалу #${itemId}`);
+      setError(null);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
+  // D-060: publications for both channels; the EN text is the AI draft.
+  async function publishBoth(itemId: number) {
+    try {
+      const ruChannel = channels.find((c) => c.language === "ru" && c.is_active);
+      const enChannel = channels.find((c) => c.language === "en" && c.is_active);
+      if (!ruChannel) throw new Error("Нет активного RU-канала");
+      const make = (channel_id: number, translation_id: number | null) =>
+        apiFetch("/api/v1/content/publications", {
+          method: "POST",
+          body: JSON.stringify({
+            content_item_id: itemId, channel_id, mode: "manual_review",
+            translation_id,
+          }),
+        });
+      await make(ruChannel.id, null);
+      if (enChannel) {
+        const existing = translations.find(
+          (t) => t.content_item_id === itemId && t.language === "en",
+        );
+        const draft =
+          existing ??
+          (await apiFetch<Translation>(
+            `/api/v1/content/items/${itemId}/translations/ai-draft`,
+            {
+              method: "POST",
+              body: JSON.stringify({ target_language: "en" }),
+            },
+          ));
+        await make(enChannel.id, draft.id);
+      }
+      setMessage(`Публикации для материала #${itemId} созданы — одобрите их ниже`);
+      setError(null);
+      await loadPublications();
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
+    }
+  }
+
+  async function approvePair(id: number) {
+    try {
+      await apiFetch(`/api/v1/content/publications/${id}/approve-pair`, {
+        method: "POST",
+      });
+      setMessage("RU и EN одобрены — доставит бот");
+      setError(null);
+      const d = await apiFetch<{ items: Publication[] }>("/api/v1/content/publications");
+      setPublications(d.items);
+    } catch (e) {
+      setMessage(null);
+      setError(e instanceof Error ? e.message : "ошибка");
     }
   }
 
@@ -436,7 +551,7 @@ export default function StudioPage() {
     try {
       await apiFetch(
         `/api/v1/content/publications/${id}/${action}${
-          action === "approve" ? `?auto_translate=${autoTranslate}` : ""
+          ""
         }`,
         { method: "POST" },
       );
@@ -556,28 +671,49 @@ export default function StudioPage() {
           >
             Вставить [[MWR]]
           </button>
-          <span className="text-muted-foreground">
-            [[MWR]] в тексте → реф-ссылка автора материала; «MWR Life» в
-            приписке тоже станет ссылкой, если реф-ссылка задана автору
-            (страница «Пользователи и группы», колонка «Реф-ссылка MWR»)
-          </span>
+          <button
+            type="button"
+            className="rounded border px-2 py-0.5 hover:bg-accent"
+            title="Вставить в конец текста заготовку [текст ссылки](ссылка) — замените текст и адрес"
+            onClick={() =>
+              setPostBody((v) =>
+                `${v}${v.endsWith("\n") || !v ? "" : "\n"}[Текст ссылки](https://)`,
+              )
+            }
+          >
+            Вставить ссылку
+          </button>
+        </div>
+        <details className="rounded border p-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer font-medium text-foreground">
+            Как вставить приписку MWR со ссылкой и другие ссылки
+          </summary>
+          <ol className="mt-2 list-decimal space-y-1 pl-5">
+            <li>
+              Приписка с ссылкой: поставьте курсор в конец текста и нажмите
+              «Вставить [[MWR]]». В Telegram тег превратится в слова
+              «MWR Life» со скрытой за ними реферальной ссылкой автора
+              материала. Ссылка берётся со страницы «Пользователи и группы»,
+              колонка «Реф-ссылка MWR».
+            </li>
+            <li>
+              Любая другая ссылка: напишите в тексте
+              <code className="mx-1 rounded bg-muted px-1">[видимый текст](https://адрес)</code>
+              или нажмите «Вставить ссылку» и замените текст и адрес.
+              Пример: <code className="rounded bg-muted px-1">[Подробности](https://t.me/wti_ru)</code>.
+              В Telegram будет виден только «Подробности», адрес скрыт за ним.
+            </li>
+            <li>
+              Ссылки работают и в основном тексте, и в подписи под фото.
+              Адреса видны в предпросмотре при наведении на текст ссылки.
+            </li>
+          </ol>
+        </details>
+        <div className="text-xs text-muted-foreground">
+          Пост создаётся на русском. Английский перевод готовится
+          автоматически, публикации уходят в RU- и EN-каналы после одобрения.
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <select className="rounded border px-2 py-1" value={postLanguage} onChange={(e) => setPostLanguage(e.target.value as "ru" | "en")}>
-            <option value="ru">ru</option>
-            <option value="en">en</option>
-          </select>
-          <select className="rounded border px-2 py-1" value={postChannel} onChange={(e) => setPostChannel(e.target.value ? Number(e.target.value) : "")}>
-            <option value="">— канал —</option>
-            {channels.map((c) => (
-              <option key={c.id} value={c.id}>{c.code} ({c.chat_id})</option>
-            ))}
-          </select>
-          <select className="rounded border px-2 py-1" value={postMode} onChange={(e) => setPostMode(e.target.value as "auto" | "conditional" | "manual_review")}>
-            <option value="manual_review">manual review</option>
-            <option value="conditional">conditional</option>
-            <option value="auto">auto</option>
-          </select>
           <input
             className="w-56 rounded border px-2 py-1"
             placeholder="CTA-строка (необязательно), до 120 симв."
@@ -586,19 +722,21 @@ export default function StudioPage() {
             onChange={(e) => setPostCta(e.target.value)}
             title="Призыв к действию: добавляется в конец опубликованного поста со ссылкой на бота (например: «Хотите так же? Пишите мне»). Возвраты считаются по кампанской ссылке."
           />
-          <input ref={fileInputRef} className="hidden" type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={(e) => setPhotos(Array.from(e.target.files ?? []))} />
+          <input ref={fileInputRef} className="hidden" type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4" onChange={(e) => setPhotos(Array.from(e.target.files ?? []))} />
           <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90" onClick={() => fileInputRef.current?.click()}>
-            Выбрать фото
+            Выбрать фото или видео
           </button>
+          <span
+            className="cursor-help rounded-full border px-1.5 text-xs text-muted-foreground"
+            title="Telegram принимает от бота видео до 50 МБ (MP4). В посте будет либо видео, либо фотографии. Если на файле есть русский текст — загрузите для EN-канала отдельный файл (кнопка «Медиа для EN» в колонке «Канал»)."
+          >
+            ?
+          </span>
           <span className="text-xs text-muted-foreground">
             {photos.length > 0 ? `выбрано файлов: ${photos.length} (до 10)` : "до 10 фото"}
           </span>
         </div>
-        <label className="flex items-center gap-2 text-sm" title="После создания поста модель GLM подготовит черновик перевода на второй язык пары (ru↔en). Черновик появится в списке переводов ниже и на странице AI-переводы для проверки фактов (ТЗ §7.2-12).">
-          <input type="checkbox" checked={withAiTranslate} onChange={(e) => setWithAiTranslate(e.target.checked)} />
-          Создать также AI-перевод на второй язык (черновик)
-        </label>
-        <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={posting || !postTitle || !postBody} onClick={() => void createPhotoPost()}>
+                <button className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50" disabled={posting || !postTitle || !postBody} onClick={() => void createPhotoPost()}>
           {posting ? "Создаём…" : "Создать пост и отправить на публикацию"}
         </button>
         {!posting && (!postTitle || !postBody) && (
@@ -671,18 +809,7 @@ export default function StudioPage() {
       <section className="space-y-2 rounded-lg border bg-card p-4 shadow-sm">
         <h2 className="font-semibold">
           3. Одобрение публикаций
-          <label
-            className="ml-4 inline-flex items-center gap-2 text-sm font-normal"
-            title="Вкл: при одобрении RU-публикации автоматически создаётся EN-черновик AI-перевода (если его ещё нет). Выкл: публикация уходит только на русском."
-          >
-            <input
-              type="checkbox"
-              checked={autoTranslate}
-              onChange={(e) => setAutoTranslatePref(e.target.checked)}
-            />
-            Авто-перевод EN при одобрении
-          </label>
-        </h2>
+                  </h2>
         <p className="text-xs text-muted-foreground" title="Одобрение отправляет публикацию боту для доставки в канал. Для материала автоматически создаётся EN-черновик AI-перевода, если его ещё нет (несколько секунд).">
           Одобрение отправляет публикацию боту для доставки в канал. Для
           материала автоматически создаётся EN-черновик AI-перевода, если его
@@ -702,8 +829,8 @@ export default function StudioPage() {
             </thead>
             <tbody>
               {items.map((item) => {
-                const pubs = (publications ?? []).filter(
-                  (p) => p.content_item_id === item.id,
+                const pubs = collapseResends(
+                  (publications ?? []).filter((p) => p.content_item_id === item.id),
                 );
                 const enTr = allTranslations.find(
                   (t) =>
@@ -755,8 +882,31 @@ export default function StudioPage() {
                       )}
                       {pubs.map((p) => {
                         const ch = channels.find((x) => x.id === p.channel_id);
+                        const pair = pendingPair(pubs, channels);
+                        const enText = pair
+                          ? translations.find((t) => t.id === pair.en.translation_id)
+                          : undefined;
                         return (
                           <div key={p.id} className="flex items-center gap-2">
+                            {pair && p.id === pair.ru.id && canPublish && (
+                              <span className="flex flex-wrap items-center gap-2">
+                                <button
+                                  className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
+                                  title="Одобрить русскую и английскую публикации одним шагом — английский текст рядом"
+                                  onClick={() => void approvePair(p.id)}
+                                >
+                                  Одобрить RU и EN
+                                </button>
+                                <details className="text-xs">
+                                  <summary className="cursor-pointer text-muted-foreground">
+                                    английский текст
+                                  </summary>
+                                  <div className="mt-1 max-w-xs whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">
+                                    {enText ? `${enText.title}\n\n${enText.body_text}` : "—"}
+                                  </div>
+                                </details>
+                              </span>
+                            )}
                             <span className="text-xs font-medium text-muted-foreground">
                               {(ch?.language ?? "?").toUpperCase()}:
                             </span>
@@ -790,7 +940,7 @@ export default function StudioPage() {
                                     : "не доставится под фото"}
                               </span>
                             )}
-                            {canPublish && p.status === "pending" && (
+                            {canPublish && p.status === "pending" && !pair && (
                               <button
                                 className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90"
                                 title="Одобрить публикацию"
@@ -814,44 +964,45 @@ export default function StudioPage() {
                     </td>
                     <td className="p-3">
                       {canPublish && pubs.length === 0 ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <select
-                            className="rounded border px-2 py-1 text-sm"
-                            value={choice}
-                            onChange={(e) =>
-                              setRowChannel((d) => ({
-                                ...d,
-                                [item.id]: e.target.value as "ru" | "en" | "both",
-                              }))
-                            }
-                          >
-                            <option value="ru">RU канал</option>
-                            <option value="en">
-                              EN канал{enTr ? "" : " (нужен перевод)"}
-                            </option>
-                            <option value="both">Оба канала</option>
-                          </select>
-                          <button
-                            className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90"
-                            title="Создаёт публикации для выбранных каналов (manual review). Для EN-канала используется EN-перевод материала."
-                            onClick={() =>
-                              void publishItem(item.id, choice, enTr?.id ?? null)
-                            }
-                          >
-                            Опубликовать
-                          </button>
-                        </div>
+                        <button
+                          className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90"
+                          title="Создать публикации для RU- и EN-каналов (EN-перевод — AI-черновик). Одобрение — в разделе ниже."
+                          onClick={() => void publishBoth(item.id)}
+                        >
+                          Опубликовать в RU и EN
+                        </button>
                       ) : (
-                        <span className="text-xs text-muted-foreground">
-                          публикации созданы —{" "}
-                          <Link
-                            href="/content"
-                            className="text-primary underline-offset-2 hover:underline"
-                          >
-                            статусы
-                          </Link>
-                        </span>
+                        <Link
+                          href="/content"
+                          className="text-xs text-primary underline-offset-2 hover:underline"
+                        >
+                          Контент
+                        </Link>
                       )}
+                      {canManage && (
+                        <button
+                          type="button"
+                          className="ml-2 rounded border px-2 py-1 text-sm hover:bg-accent"
+                          title="Если на фото или видео есть русский текст — загрузите отдельный файл для EN-канала. Без него в оба канала уходит один и тот же файл."
+                          onClick={() => {
+                            setEnMediaFor(item.id);
+                            enMediaInputRef.current?.click();
+                          }}
+                        >
+                          Медиа для EN
+                        </button>
+                      )}
+                      <input
+                        ref={enMediaInputRef}
+                        className="hidden"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,video/mp4"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file && enMediaFor) void uploadEnMedia(enMediaFor, file);
+                          e.target.value = "";
+                        }}
+                      />
                     </td>
                     <td className="p-3">
                       {canPublish && canManage && (

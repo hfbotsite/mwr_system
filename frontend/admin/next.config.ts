@@ -37,6 +37,12 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  experimental: {
+    // The dev server caps a proxied API request at 30 s by default and
+    // answers 500. AI generation takes up to 90 s (the adapter timeout), so a
+    // finished draft was lost on the way back to the Studio.
+    proxyTimeout: 120_000,
+  },
   async rewrites() {
     // Same-origin API proxy for local dev (and prod-behind-proxy): the
     // browser talks to the Next.js origin only, so no CORS setup is needed

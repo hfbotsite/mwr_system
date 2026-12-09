@@ -3,6 +3,7 @@ export const RESERVED_SECTIONS = [] as const;
 export const SECTIONS = [
   { href: "/dashboard", key: "nav_dashboard" },
   { href: "/leads", key: "nav_leads" },
+  { href: "/consultations", key: "nav_consultations" },
   { href: "/users", key: "nav_users" },
   { href: "/teams", key: "nav_teams" },
   { href: "/funnels?type=customer", key: "nav_customer_funnel" },

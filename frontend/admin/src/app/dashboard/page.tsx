@@ -20,6 +20,7 @@ interface Stats {
   bot_returns: number;
   consultations_total: number;
   consultations_new: number;
+  consultations_open?: number;
   consultations_pending: number;
 }
 
@@ -342,11 +343,14 @@ export default function DashboardPage() {
     },
     {
       label: "Консультации",
-      value: stats.consultations_new,
-      hint: periodHint,
-      secondary: `ждут подтверждения: ${stats.consultations_pending}`,
-      href: "/users?verification=awaiting_confirmation",
-      title: "Открыть пользователей с фильтром «ожидают подтверждения»",
+      value: stats.consultations_open ?? "—",
+      hint: "ждут ответа сотрудника",
+      secondary: `за период: ${stats.consultations_new ?? 0}`,
+      // D-052: the tile opens the consultations queue (bot requests), not
+      // the registration-confirmation filter it pointed to before.
+      href: "/consultations?status=new",
+      title: "Открыть новые запросы консультаций",
+      alarm: (stats.consultations_open ?? 0) > 0,
     },
     { label: "Активные ссылки", value: stats.share_links_active, hint: "share links" },
     {

@@ -21,6 +21,7 @@ interface Task {
   title: string;
   note: string | null;
   task_date: string; // YYYY-MM-DD
+  task_time: string | null; // "HH:MM:SS" (D-065), null = a system task
   channel_id: number | null;
   is_done: boolean;
   created_at: string;
@@ -74,6 +75,11 @@ function toISO(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+// D-065: the API sends "HH:MM:SS"; people read "HH:MM".
+function ruTime(value: string | null): string {
+  return value ? value.slice(0, 5) : "";
+}
+
 function ruDate(iso: string): string {
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("ru-RU", {
@@ -109,6 +115,7 @@ interface TaskForm {
   id: number | null;
   title: string;
   date: string;
+  time: string; // HH:MM (D-065)
   note: string;
   channel: string;
   assigneeUser: string; // "" = без исполнителя, "me" = себе, иначе id
@@ -277,6 +284,7 @@ export default function SchedulerPage() {
       const payload = {
         title: form.title,
         task_date: form.date,
+        task_time: form.time,
         note: form.note,
         channel_id: form.channel ? Number(form.channel) : null,
         assignee_user_id: assigneeUserId,
@@ -389,7 +397,7 @@ export default function SchedulerPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-xl font-semibold">Планировщик постов</h1>
+      <h1 className="text-xl font-semibold">Органайзер</h1>
       {error && <div className="text-destructive">{error}</div>}
       {message && <div className="text-sm text-green-600">{message}</div>}
 
@@ -534,6 +542,11 @@ export default function SchedulerPage() {
                                   setForm(null);
                                 }}
                               >
+                                {t.task_time && (
+                                  <span className="text-[10px] text-muted-foreground">
+                                    {ruTime(t.task_time)}{" "}
+                                  </span>
+                                )}
                                 {t.title}
                               </div>
                             ))}
@@ -570,6 +583,7 @@ export default function SchedulerPage() {
                     id: null,
                     title: "",
                     date: selectedDate,
+                    time: "",
                     note: "",
                     channel: "",
                     assigneeUser: "me",
@@ -591,7 +605,8 @@ export default function SchedulerPage() {
                   </button>
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  {ruDate(selectedTask.task_date)} ·{" "}
+                  {ruDate(selectedTask.task_date)}
+                  {selectedTask.task_time && `, ${ruTime(selectedTask.task_time)}`} ·{" "}
                   {selectedTask.is_done ? (
                     "выполнена"
                   ) : selectedTask.task_date < toISO(new Date()) ? (
@@ -640,6 +655,7 @@ export default function SchedulerPage() {
                             id: selectedTask.id,
                             title: selectedTask.title,
                             date: selectedTask.task_date,
+                            time: ruTime(selectedTask.task_time),
                             note: selectedTask.note ?? "",
                             channel: selectedTask.channel_id ? String(selectedTask.channel_id) : "",
                             assigneeUser: selectedTask.assignee_user_id
@@ -694,12 +710,25 @@ export default function SchedulerPage() {
                   value={form.title}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
                 />
-                <input
-                  type="date"
-                  className="w-full rounded border px-2 py-1"
-                  value={form.date}
-                  onChange={(e) => setForm({ ...form, date: e.target.value })}
-                />
+                <div>
+                  <div className="text-xs text-muted-foreground">Дата</div>
+                  <input
+                    type="date"
+                    className="w-full rounded border px-2 py-1"
+                    value={form.date}
+                    onChange={(e) => setForm({ ...form, date: e.target.value })}
+                  />
+                </div>
+                {/* D-065 (owner): every task has an execution time. */}
+                <div>
+                  <div className="text-xs text-muted-foreground">Время</div>
+                  <input
+                    type="time"
+                    className="w-full rounded border px-2 py-1"
+                    value={form.time}
+                    onChange={(e) => setForm({ ...form, time: e.target.value })}
+                  />
+                </div>
                 <textarea
                   className="min-h-16 w-full rounded border px-2 py-1"
                   placeholder="Описание (необязательно)"
@@ -752,7 +781,12 @@ export default function SchedulerPage() {
                 <div className="flex gap-2">
                   <button
                     className="rounded-full bg-primary px-3 py-1 text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                    disabled={busyTask || form.title.trim().length === 0 || form.date.length !== 10}
+                    disabled={
+                    busyTask ||
+                    form.title.trim().length === 0 ||
+                    form.date.length !== 10 ||
+                    form.time.length !== 5
+                  }
                     onClick={() => void submitTask()}
                   >
                     {busyTask ? "…" : "Сохранить"}
@@ -796,7 +830,12 @@ export default function SchedulerPage() {
                       setForm(null);
                     }}
                   >
-                    <span className={t.is_done ? "text-muted-foreground line-through" : ""}>{t.title}</span>
+                    <span className={t.is_done ? "text-muted-foreground line-through" : ""}>
+                      {t.task_time && (
+                        <span className="text-xs text-muted-foreground">{ruTime(t.task_time)} </span>
+                      )}
+                      {t.title}
+                    </span>
                     {(t.assignee_user_name || t.assignee_role_name) && (
                       <span className="ml-1 text-xs text-muted-foreground">
                         · {t.assignee_user_name ?? t.assignee_role_name}
