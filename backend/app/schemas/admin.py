@@ -108,6 +108,7 @@ class AdminStatsOut(BaseModel):
     bot_returns: int = 0
     consultations_total: int
     consultations_new: int = 0
+    consultations_open: int = 0  # D-052: still waiting for an employee
     # Registrations awaiting manual confirmation (awaiting_confirmation)
     # — the actionable part of the consultations story (D-038).
     consultations_pending: int = 0

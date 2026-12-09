@@ -93,6 +93,7 @@ class ConsultationOut(BaseModel):
     consultation_date: Optional[datetime] = None
     summary: Optional[str] = None
     note: Optional[str] = None
+    status: str = "new"
     created_by: Optional[int] = None
     created_at: datetime
 
@@ -114,3 +115,59 @@ class MentorAssignmentOut(BaseModel):
     assigned_at: datetime
     ended_at: Optional[datetime] = None
     end_note: Optional[str] = None
+
+
+# D-067 (owner, 09.12.2026): what a consultation ended with. A consultation
+# is not marked «handled» until the employee chooses one of these.
+CONSULTATION_OUTCOMES: dict[str, str] = {
+    "presentation": "Презентация",
+    "come_back_later": "Вернуться позже",
+    "in_progress": "В работе",
+    "payment": "Оплата",
+    "team_member": "Член команды",
+}
+
+
+class ConsultationUpdate(BaseModel):
+    """D-052: mark a consultation request handled (or new again), add a
+    note. D-067: ``outcome`` — the result of the consultation; it must be
+    present (here or already stored) when ``status`` is «handled»."""
+
+    status: str
+    note: Optional[str] = None
+    outcome: Optional[str] = None
+
+
+class SurveyAnswerOut(BaseModel):
+    """One answer of the bot survey (D-066) for the staff: the Russian name
+    of the question and of the chosen options."""
+
+    question: str
+    answer: str
+
+
+class ConsultationQueueOut(BaseModel):
+    """One row of the consultations queue (D-052; D-066 adds the booked Zoom
+    consultation and the survey answers)."""
+
+    id: int
+    user_id: int
+    user_name: Optional[str] = None
+    telegram_username: Optional[str] = None
+    telegram_user_id: Optional[int] = None
+    locale: Optional[str] = None
+    country_code: Optional[str] = None
+    status: str
+    summary: Optional[str] = None
+    note: Optional[str] = None
+    created_at: datetime
+    interests: list[str] = []
+    # D-053: open requests the person made in total (the queue shows one row).
+    open_requests: int = 1
+    # D-067: the result of the consultation (a code of CONSULTATION_OUTCOMES).
+    outcome: Optional[str] = None
+    # D-066: the booked Zoom consultation in the CLIENT's time (None — the
+    # person asked for a consultation without choosing a moment) and the
+    # answers the person gave to the bot survey.
+    consultation_date: Optional[datetime] = None
+    survey: list[SurveyAnswerOut] = []

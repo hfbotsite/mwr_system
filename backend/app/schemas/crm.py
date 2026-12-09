@@ -5,6 +5,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.registration import SurveyAnswerOut
+
 TeamRole = Literal["manager", "partner"]
 LeadType = Literal["personal", "central"]
 FunnelType = Literal["customer", "partner"]
@@ -110,6 +112,19 @@ class LeadOut(BaseModel):
     # no linked user or no stage history yet.
     stage_code: Optional[str] = None
     stage_name_ru: Optional[str] = None
+    # D-052: interests the person chose in the bot (Russian names,
+    # earliest first) and whether a consultation request is open.
+    interests: list[str] = []
+    consultation_open: bool = False
+    # D-066 (owner, 09.12.2026): the person's answers to the bot survey —
+    # every question under its Russian name; empty when there is no survey.
+    survey: list[SurveyAnswerOut] = []
+    # D-057: contact line of the person. Telegram handle and email are
+    # personal data: filled only for users:read holders. The system
+    # collects no phone numbers yet — always None.
+    telegram_username: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
     # Attribution + qualification (D-043, wave C): the lead's person's
     # latest touch (denormalized source/campaign at touch time) and the
     # INTERIM qualified criterion of D-036 (any fixed intent — the

@@ -98,6 +98,14 @@ class Consultation(Base):
     )
     summary: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # D-067: how the consultation ended — the employee's choice from the
+    # fixed list (CONSULTATION_OUTCOMES in the schema); a consultation is
+    # not marked «handled» without it. None while the request is «new».
+    outcome: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    # D-052: «Новая» until a responsible employee marks it handled.
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="new", server_default="new"
+    )
     created_by: Mapped[Optional[int]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

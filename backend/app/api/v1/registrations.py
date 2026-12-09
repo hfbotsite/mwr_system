@@ -19,11 +19,12 @@ BUSINESS_REQUIREMENTS §2 / ТЗ §4.6, consultations and mentor assignments
   ``ensure_user_access`` (server-side, AGENTS.md invariant 9).
 """
 
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,15 +37,28 @@ from app.models.registration import (
     RegistrationVerification,
 )
 from app.schemas.registration import (
+    CONSULTATION_OUTCOMES,
+    SurveyAnswerOut,
     ConsultationCreate,
     ConsultationOut,
+    ConsultationQueueOut,
+    ConsultationUpdate,
     MentorAssign,
     MentorAssignmentOut,
     RegistrationSummaryOut,
     VerificationCreate,
     VerificationOut,
 )
-from app.services.access import ensure_user_access, get_user_or_404
+from app.services.access import (
+    ensure_user_access,
+    get_user_or_404,
+    lead_scope_conditions,
+)
+from app.models.audience import Intent, UserIntent
+from app.models.crm import Lead
+from app.bot.survey import answers_ru
+from app.models.identity import BotSurvey, TelegramAccount
+from app.services.names import resolve_user_names
 from app.services.registration import build_registration_summary
 
 router = APIRouter()
@@ -209,6 +223,226 @@ async def list_consultations(
         )
     )
     return list((await session.execute(stmt)).scalars().all())
+
+
+# --- Consultations queue (D-052) --------------------------------------------
+
+
+async def _queue_rows(
+    session: AsyncSession, rows: list[Consultation], can_see_email: bool
+) -> list[ConsultationQueueOut]:
+    user_ids = sorted({row.user_id for row in rows})
+    names = await resolve_user_names(session, user_ids, can_see_email)
+    accounts = {}
+    locales = {}
+    countries = {}
+    if user_ids:
+        for acc in (
+            await session.execute(
+                select(TelegramAccount).where(
+                    TelegramAccount.user_id.in_(user_ids),
+                    TelegramAccount.is_primary.is_(True),
+                )
+            )
+        ).scalars():
+            accounts.setdefault(acc.user_id, acc)
+        for uid, locale, country in (
+            await session.execute(
+                select(User.id, User.locale, User.country_code).where(
+                    User.id.in_(user_ids)
+                )
+            )
+        ).all():
+            locales[uid] = locale
+            countries[uid] = country
+    interests: dict[int, list[str]] = {}
+    if user_ids:
+        for uid, name, code in (
+            await session.execute(
+                select(UserIntent.user_id, Intent.name_ru, Intent.code)
+                .join(Intent, Intent.id == UserIntent.intent_id)
+                .where(UserIntent.user_id.in_(user_ids))
+                .order_by(UserIntent.id)
+            )
+        ).all():
+            label = name or code
+            if label not in interests.setdefault(uid, []):
+                interests[uid].append(label)
+    surveys: dict[int, list[SurveyAnswerOut]] = {}
+    if user_ids:
+        for uid, answers in (
+            await session.execute(
+                select(BotSurvey.user_id, BotSurvey.answers).where(
+                    BotSurvey.user_id.in_(user_ids)
+                )
+            )
+        ).all():
+            surveys[uid] = [
+                SurveyAnswerOut(question=question, answer=answer)
+                for question, answer in answers_ru(answers or {})
+            ]
+    result = []
+    for row in rows:
+        account = accounts.get(row.user_id)
+        result.append(
+            ConsultationQueueOut(
+                id=row.id,
+                user_id=row.user_id,
+                user_name=names.get(row.user_id),
+                telegram_username=account.username if account else None,
+                telegram_user_id=account.telegram_user_id if account else None,
+                locale=locales.get(row.user_id),
+                country_code=countries.get(row.user_id),
+                status=row.status,
+                summary=row.summary,
+                note=row.note,
+                created_at=row.created_at,
+                interests=interests.get(row.user_id, []),
+                consultation_date=row.consultation_date,
+                survey=surveys.get(row.user_id, []),
+                outcome=row.outcome,
+            )
+        )
+    return result
+
+
+def _can_see_email(principal: Principal) -> bool:
+    from app.core.auth import user_permissions
+
+    return not isinstance(principal, ServicePrincipal) and (
+        "users:read" in user_permissions(principal)
+    )
+
+
+@router.get("/consultations")
+async def list_consultation_queue(
+    consultation_status: Optional[str] = Query(None, alias="status"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    principal: Principal = Depends(require_permission("leads:read")),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Consultations queue (D-052). A request is visible with the same
+    scope as the person's lead (team managers and partners see their own
+    people); ``status`` filters new / handled rows."""
+    conditions = await lead_scope_conditions(principal, session)
+    filters = []
+    if conditions is not None:
+        scoped_users = select(Lead.user_id).where(or_(*conditions))
+        filters.append(Consultation.user_id.in_(scoped_users))
+    if consultation_status:
+        filters.append(Consultation.status == consultation_status)
+    can_see_email = _can_see_email(principal)
+    if consultation_status == "new":
+        # D-053: one row per person — several open requests (made before the
+        # rule) collapse into the earliest one and are counted on it.
+        every = (
+            await session.execute(
+                select(Consultation)
+                .where(*filters)
+                .order_by(Consultation.created_at, Consultation.id)
+            )
+        ).scalars().all()
+        earliest: dict[int, Consultation] = {}
+        for row in every:
+            earliest.setdefault(row.user_id, row)
+        rows = list(earliest.values())
+        total = len(rows)
+        page = rows[offset : offset + limit]
+        items = await _queue_rows(session, page, can_see_email)
+        open_count = Counter(row.user_id for row in every)
+        for item in items:
+            item.open_requests = open_count[item.user_id]
+        return {"total": total, "items": items}
+    total = await session.scalar(
+        select(func.count()).select_from(Consultation).where(*filters)
+    )
+    rows = (
+        await session.execute(
+            select(Consultation)
+            .where(*filters)
+            .order_by(Consultation.created_at.desc(), Consultation.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).scalars().all()
+    return {"total": total or 0, "items": await _queue_rows(session, list(rows), can_see_email)}
+
+
+@router.patch("/consultations/{consultation_id}", response_model=ConsultationQueueOut)
+async def update_consultation(
+    consultation_id: int,
+    payload: ConsultationUpdate,
+    principal: Principal = Depends(require_permission("funnel:write")),
+    session: AsyncSession = Depends(get_session),
+) -> ConsultationQueueOut:
+    """Mark a consultation request handled (or new again), add a note
+    (D-052). The caller must also have access to the person.
+    D-067: «handled» needs the result of the consultation — chosen in this
+    request or stored earlier; «new» again clears it (it is chosen anew)."""
+    if payload.status not in ("new", "handled"):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Статус консультации может быть только «new» или «handled»",
+        )
+    row = await session.get(Consultation, consultation_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Consultation not found")
+    await ensure_user_access(principal, session, row.user_id)
+    if payload.outcome is not None and payload.outcome not in CONSULTATION_OUTCOMES:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Неизвестный результат консультации",
+        )
+    if payload.status == "handled" and payload.outcome is None and row.outcome is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Выберите результат консультации",
+        )
+    row.status = payload.status
+    if payload.note is not None:
+        row.note = payload.note
+    if payload.outcome is not None:
+        row.outcome = payload.outcome
+    elif payload.status == "new":
+        row.outcome = None
+    if payload.status == "handled":
+        # D-053: «handled» closes the person's request as a whole — every
+        # other open request of the same person is handled with it.
+        siblings = (
+            await session.execute(
+                select(Consultation).where(
+                    Consultation.user_id == row.user_id,
+                    Consultation.status == "new",
+                    Consultation.id != row.id,
+                )
+            )
+        ).scalars().all()
+        for sibling in siblings:
+            sibling.status = "handled"
+            # The person's request is closed as a whole (D-053): the result
+            # of the consultation applies to every closed request of them.
+            sibling.outcome = sibling.outcome or row.outcome
+    await session.commit()
+    await session.refresh(row)
+    return (await _queue_rows(session, [row], _can_see_email(principal)))[0]
+
+
+@router.delete("/consultations/{consultation_id}")
+async def delete_consultation(
+    consultation_id: int,
+    principal: Principal = Depends(require_permission("funnel:write")),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Erase a consultation record (D-056, owner request: get rid of stale
+    rows). Same permission and access scope as marking it handled."""
+    row = await session.get(Consultation, consultation_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Consultation not found")
+    await ensure_user_access(principal, session, row.user_id)
+    await session.delete(row)
+    await session.commit()
+    return {"deleted": consultation_id}
 
 
 # --- Mentor assignments (ТЗ §4.7 п.4) ---------------------------------------

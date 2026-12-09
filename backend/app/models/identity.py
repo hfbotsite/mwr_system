@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Table,
     func,
@@ -205,3 +206,24 @@ class Session(Base):
         DateTime(timezone=True), nullable=True
     )
     user_agent: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+
+class BotSurvey(TimestampMixin, Base):
+    """D-066 (owner, 08.12.2026): the bot survey that replaced the main
+    menu. One row per person: the current question (``step``) and the
+    answers ``{step: [option codes]}``. Stored in the database — not in the
+    dialog memory — so a returning person resumes where they stopped and
+    is never asked the same question again after completing the survey."""
+
+    __tablename__ = "bot_surveys"
+    __table_args__ = (Index("ix_bot_surveys_step", "step"),)
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        BIGINT_PK, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    step: Mapped[str] = mapped_column(String(32), nullable=False)
+    answers: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

@@ -87,6 +87,7 @@ async def admin_stats(
                 bot_returns=0,
                 consultations_total=0,
                 consultations_new=0,
+                consultations_open=0,
                 consultations_pending=0,
             )
         user_condition = User.id.in_(team_users)
@@ -129,6 +130,11 @@ async def admin_stats(
         Consultation,
         consultation_condition,
         Consultation.created_at >= cutoff if cutoff else None,
+    )
+    # D-052: requests still waiting for an employee — the consultations
+    # queue tile (the period counter above is reported separately).
+    consultations_open = await _count(
+        Consultation, consultation_condition, Consultation.status == "new"
     )
     # Returns into the bot (D-035): touches through share links within the
     # period (rows with share_link_id NULL — link deleted via SET NULL — are
@@ -209,5 +215,6 @@ async def admin_stats(
         bot_returns=bot_returns,
         consultations_total=consultations_total,
         consultations_new=consultations_new,
+        consultations_open=consultations_open,
         consultations_pending=consultations_pending,
     )

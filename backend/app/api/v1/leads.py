@@ -27,9 +27,12 @@ from app.core.auth import (
 from app.core.db import get_session
 from app.models.crm import FunnelStage, Lead, UserFunnelStageHistory
 from app.models.audience import Intent, UserIntent
-from app.models.identity import User
+from app.bot.survey import answers_ru
+from app.models.identity import BotSurvey, TelegramAccount, User
+from app.models.registration import Consultation
 from app.models.marketing import TouchEvent
 from app.schemas.crm import LeadAssign, LeadCreate, LeadOut, LeadType
+from app.schemas.registration import SurveyAnswerOut
 from app.services.names import resolve_user_names, resolve_user_teams
 from app.services.access import (
     lead_scope_conditions,
@@ -219,8 +222,61 @@ async def list_leads(
         )
     ).all() if lead_user_ids else []
     intent_map = {}
+    interests_map: dict[int, list[str]] = {}
     for uid, name, code in intent_rows:
         intent_map.setdefault(uid, (name or code))
+        label = name or code
+        if label not in interests_map.setdefault(uid, []):
+            interests_map[uid].append(label)
+    # D-066: the answers the person gave to the bot survey (all questions).
+    survey_map: dict[int, list[SurveyAnswerOut]] = {}
+    if lead_user_ids:
+        for uid, answers in (
+            await session.execute(
+                select(BotSurvey.user_id, BotSurvey.answers).where(
+                    BotSurvey.user_id.in_(lead_user_ids)
+                )
+            )
+        ).all():
+            survey_map[uid] = [
+                SurveyAnswerOut(question=question, answer=answer)
+                for question, answer in answers_ru(answers or {})
+            ]
+    # D-057: the person's contact line (Telegram handle, email) — personal
+    # data, resolved only for users:read holders.
+    contacts: dict[int, dict[str, Optional[str]]] = {}
+    if can_see_email and lead_user_ids:
+        accounts = (
+            await session.execute(
+                select(TelegramAccount.user_id, TelegramAccount.username).where(
+                    TelegramAccount.user_id.in_(lead_user_ids),
+                    TelegramAccount.username.is_not(None),
+                    TelegramAccount.is_primary.is_(True),
+                )
+            )
+        ).all()
+        for uid, username in accounts:
+            contacts.setdefault(uid, {})["telegram_username"] = username
+        mails = (
+            await session.execute(
+                select(User.id, User.email).where(
+                    User.id.in_(lead_user_ids), User.email.is_not(None)
+                )
+            )
+        ).all()
+        for uid, email in mails:
+            contacts.setdefault(uid, {})["email"] = email
+    # D-052: a consultation request that is still open marks the lead.
+    open_consultations = set(
+        (
+            await session.execute(
+                select(Consultation.user_id).where(
+                    Consultation.status == "new",
+                    Consultation.user_id.in_(lead_user_ids),
+                )
+            )
+        ).scalars()
+    ) if lead_user_ids else set()
     return [
         LeadOut(
             id=lead.id,
@@ -248,6 +304,13 @@ async def list_leads(
                 if lead.user_id in stage_map
                 else None
             ),
+            interests=interests_map.get(lead.user_id, []),
+            telegram_username=(contacts.get(lead.user_id, {}).get("telegram_username")
+                              if lead.user_id else None),
+            email=(contacts.get(lead.user_id, {}).get("email")
+                   if lead.user_id else None),
+            consultation_open=lead.user_id in open_consultations,
+            survey=survey_map.get(lead.user_id, []) if lead.user_id else [],
             source=(
                 source_map[lead.user_id][0]
                 if lead.user_id in source_map

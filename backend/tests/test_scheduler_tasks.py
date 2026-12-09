@@ -12,7 +12,7 @@ async def test_scheduler_tasks_requires_auth(client: httpx.AsyncClient) -> None:
     assert (
         await client.post(
             "/api/v1/content/scheduler/tasks",
-            json={"title": "x", "task_date": "2026-12-05"},
+            json={"title": "x", "task_date": "2026-12-05", "task_time": "10:00"},
         )
     ).status_code == 401
 
@@ -25,7 +25,7 @@ async def test_scheduler_task_crud(client: httpx.AsyncClient) -> None:
         "/api/v1/content/scheduler/tasks",
         json={
             "title": "Написать пост о Дубае",
-            "task_date": "2026-12-05",
+            "task_date": "2026-12-05", "task_time": "10:00",
             "note": "подобрать фото",
         },
         headers=headers,
@@ -56,7 +56,7 @@ async def test_scheduler_task_crud(client: httpx.AsyncClient) -> None:
     # Toggle done + reschedule (a task can move to the next month).
     patched = await client.patch(
         f"/api/v1/content/scheduler/tasks/{task_id}",
-        json={"is_done": True, "task_date": "2027-01-10"},
+        json={"is_done": True, "task_date": "2027-01-10", "task_time": "10:00"},
         headers=headers,
     )
     assert patched.status_code == 200, patched.text
@@ -80,14 +80,14 @@ async def test_scheduler_task_payload_validation(client: httpx.AsyncClient) -> N
 
     bad_channel = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "x", "task_date": "2026-12-06", "channel_id": 999999},
+        json={"title": "x", "task_date": "2026-12-06", "task_time": "10:00", "channel_id": 999999},
         headers=headers,
     )
     assert bad_channel.status_code == 422
 
     bad_title = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "", "task_date": "2026-12-06"},
+        json={"title": "", "task_date": "2026-12-06", "task_time": "10:00"},
         headers=headers,
     )
     assert bad_title.status_code == 422
@@ -108,7 +108,7 @@ async def test_scheduler_tasks_permission_model(client: httpx.AsyncClient) -> No
 
     created = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Снять фото для поста", "task_date": "2026-12-07"},
+        json={"title": "Снять фото для поста", "task_date": "2026-12-07", "task_time": "10:00"},
         headers=headers,
     )
     assert created.status_code == 201, created.text
@@ -148,7 +148,7 @@ async def test_scheduler_task_absent_channel_field_keeps_link(
 
     created = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Согласовать план публикаций", "task_date": "2026-12-09"},
+        json={"title": "Согласовать план публикаций", "task_date": "2026-12-09", "task_time": "10:00"},
         headers=headers,
     )
     assert created.status_code == 201, created.text
@@ -192,7 +192,7 @@ async def test_scheduler_task_channel_link_and_clear(
         "/api/v1/content/scheduler/tasks",
         json={
             "title": "Согласовать план публикаций",
-            "task_date": "2026-12-09",
+            "task_date": "2026-12-09", "task_time": "10:00",
             "channel_id": channel_id,
         },
         headers=headers,
@@ -230,7 +230,7 @@ async def test_scheduler_task_self_assignment(client: httpx.AsyncClient) -> None
 
     mine = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Подготовить отчёт", "task_date": "2026-12-10",
+        json={"title": "Подготовить отчёт", "task_date": "2026-12-10", "task_time": "10:00",
               "assignee_user_id": partner["id"]},
         headers=headers,
     )
@@ -241,7 +241,7 @@ async def test_scheduler_task_self_assignment(client: httpx.AsyncClient) -> None
 
     other_task = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Чужое поручение", "task_date": "2026-12-10",
+        json={"title": "Чужое поручение", "task_date": "2026-12-10", "task_time": "10:00",
               "assignee_user_id": other["id"]},
         headers=headers,
     )
@@ -249,7 +249,7 @@ async def test_scheduler_task_self_assignment(client: httpx.AsyncClient) -> None
 
     role_task = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Ролевое поручение", "task_date": "2026-12-10",
+        json={"title": "Ролевое поручение", "task_date": "2026-12-10", "task_time": "10:00",
               "assignee_role_code": "partner"},
         headers=headers,
     )
@@ -339,7 +339,7 @@ async def test_scheduler_task_team_manager_scope(client: httpx.AsyncClient) -> N
     # To the team member — allowed; the assignee sees the task.
     to_member = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Позвонить клиенту", "task_date": "2026-12-11",
+        json={"title": "Позвонить клиенту", "task_date": "2026-12-11", "task_time": "10:00",
               "assignee_user_id": member["id"]},
         headers=bearer(tm["token"]),
     )
@@ -355,7 +355,7 @@ async def test_scheduler_task_team_manager_scope(client: httpx.AsyncClient) -> N
     # To an outsider — refused.
     to_outsider = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Чужое", "task_date": "2026-12-11",
+        json={"title": "Чужое", "task_date": "2026-12-11", "task_time": "10:00",
               "assignee_user_id": outsider["id"]},
         headers=bearer(tm["token"]),
     )
@@ -364,7 +364,7 @@ async def test_scheduler_task_team_manager_scope(client: httpx.AsyncClient) -> N
     # To a role — refused (owner only).
     to_role = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Роль", "task_date": "2026-12-11",
+        json={"title": "Роль", "task_date": "2026-12-11", "task_time": "10:00",
               "assignee_role_code": "partner"},
         headers=bearer(tm["token"]),
     )
@@ -389,7 +389,7 @@ async def test_scheduler_task_role_assignment_owner_only(
 
     created = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Свести отчёт по кампаниям", "task_date": "2026-12-12",
+        json={"title": "Свести отчёт по кампаниям", "task_date": "2026-12-12", "task_time": "10:00",
               "assignee_role_code": "analyst"},
         headers=bearer(owner["token"]),
     )
@@ -416,13 +416,13 @@ async def test_scheduler_task_unknown_assignee_422(client: httpx.AsyncClient) ->
     owner = await make_user(client, "owner-unk@example.com", role_codes=["owner"])
     bad_user = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "x", "task_date": "2026-12-13", "assignee_user_id": 999999},
+        json={"title": "x", "task_date": "2026-12-13", "task_time": "10:00", "assignee_user_id": 999999},
         headers=bearer(owner["token"]),
     )
     assert bad_user.status_code == 422
     bad_role = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "x", "task_date": "2026-12-13", "assignee_role_code": "nope"},
+        json={"title": "x", "task_date": "2026-12-13", "task_time": "10:00", "assignee_role_code": "nope"},
         headers=bearer(owner["token"]),
     )
     assert bad_role.status_code == 422
@@ -457,7 +457,7 @@ async def test_scheduler_task_tm_patch_out_of_scope_403(
 
     foreign = await client.post(
         "/api/v1/content/scheduler/tasks",
-        json={"title": "Задача владельца", "task_date": "2026-12-14",
+        json={"title": "Задача владельца", "task_date": "2026-12-14", "task_time": "10:00",
               "assignee_user_id": outsider["id"]},
         headers=bearer(owner["token"]),
     )
@@ -562,13 +562,13 @@ async def test_scheduler_tasks_summary(
     # Tasks: mine (today, overdue), subordinate's (today, overdue), an
     # outsider's (never counted for the owner), a done one (never counted).
     cases = [
-        {"title": "мне сегодня", "task_date": today, "assignee_user_id": owner["id"]},
-        {"title": "мне просрочено", "task_date": yesterday, "assignee_user_id": owner["id"]},
-        {"title": "мне завтра", "task_date": tomorrow, "assignee_user_id": owner["id"]},
-        {"title": "подчиненному сегодня", "task_date": today, "assignee_user_id": sub["id"]},
-        {"title": "подчиненному просрочено", "task_date": yesterday, "assignee_user_id": sub["id"]},
-        {"title": "чужому", "task_date": today, "assignee_user_id": outsider["id"]},
-        {"title": "выполненная", "task_date": today, "assignee_user_id": owner["id"]},
+        {"title": "мне сегодня", "task_date": today, "task_time": "10:00", "assignee_user_id": owner["id"]},
+        {"title": "мне просрочено", "task_date": yesterday, "task_time": "10:00", "assignee_user_id": owner["id"]},
+        {"title": "мне завтра", "task_date": tomorrow, "task_time": "10:00", "assignee_user_id": owner["id"]},
+        {"title": "подчиненному сегодня", "task_date": today, "task_time": "10:00", "assignee_user_id": sub["id"]},
+        {"title": "подчиненному просрочено", "task_date": yesterday, "task_time": "10:00", "assignee_user_id": sub["id"]},
+        {"title": "чужому", "task_date": today, "task_time": "10:00", "assignee_user_id": outsider["id"]},
+        {"title": "выполненная", "task_date": today, "task_time": "10:00", "assignee_user_id": owner["id"]},
     ]
     created_ids: dict[str, int] = {}
     for payload in cases:
@@ -631,7 +631,7 @@ async def test_scheduler_tasks_summary_week_window(
     for i, d in enumerate(dates):
         r = await client.post(
             "/api/v1/content/scheduler/tasks",
-            json={"title": f"task {i}", "task_date": d,
+            json={"title": f"task {i}", "task_date": d, "task_time": "10:00",
                   "assignee_user_id": owner["id"]},
             headers=headers,
         )
@@ -646,3 +646,46 @@ async def test_scheduler_tasks_summary_week_window(
     # today + end-of-week, after-week excluded
     assert body["week_mine"] == expect_week, body
     assert body["overdue_mine"] == 0
+
+
+async def test_scheduler_task_time_is_required_and_ordered(client: httpx.AsyncClient) -> None:
+    """D-065 (owner): every task has an execution time."""
+    owner = await make_user(client, "owner-time@example.com", role_codes=["owner"])
+    headers = bearer(owner["token"])
+    no_time = await client.post(
+        "/api/v1/content/scheduler/tasks",
+        headers=headers, json={"title": "Без времени", "task_date": "2026-12-20"},
+    )
+    assert no_time.status_code == 422
+    bad_time = await client.post(
+        "/api/v1/content/scheduler/tasks",
+        headers=headers,
+        json={"title": "x", "task_date": "2026-12-20", "task_time": "вечером"},
+    )
+    assert bad_time.status_code == 422
+
+    ids = {}
+    for title, clock in (("Поздняя", "18:30"), ("Ранняя", "09:00")):
+        created = await client.post(
+            "/api/v1/content/scheduler/tasks",
+            headers=headers,
+            json={"title": title, "task_date": "2026-12-20", "task_time": clock},
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["task_time"].startswith(clock)
+        ids[title] = created.json()["id"]
+
+    listed = await client.get(
+        "/api/v1/content/scheduler/tasks",
+        params={"from": "2026-12-20", "to": "2026-12-20"},
+        headers=headers,
+    )
+    assert [row["title"] for row in listed.json() if row["task_date"] == "2026-12-20"] == [
+        "Ранняя", "Поздняя",
+    ], "inside a day the tasks follow their time"
+
+    moved = await client.patch(
+        f"/api/v1/content/scheduler/tasks/{ids['Ранняя']}",
+        headers=headers, json={"task_time": "20:00"},
+    )
+    assert moved.status_code == 200 and moved.json()["task_time"].startswith("20:00")
