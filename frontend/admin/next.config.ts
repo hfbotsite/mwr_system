@@ -4,11 +4,10 @@ import type { NextConfig } from "next";
  * Web Admin security headers (mirrors the Mini App config, hardened for an
  * internal staff tool — no Telegram iframe, frame-ancestors 'none').
  *
- * NOTE before public deployment (DECISION_LOG tech item 15): the CSP below
- * has no nonce/'unsafe-inline' for script-src; Next.js App Router inline
- * hydration scripts may be blocked in a real browser. Add a nonce-based
- * middleware (official Next.js CSP pattern) and verify the app renders in
- * a real browser before exposing this over HTTPS.
+ * NOTE (DECISION_LOG D-070): script-src allows 'unsafe-inline' because the
+ * Next.js App Router pages carry inline scripts; without it the production
+ * build does not react to user actions. A nonce-based middleware (official
+ * Next.js CSP pattern) is the stricter option for a later release.
  */
 const isProd = process.env.NODE_ENV === "production";
 
@@ -18,7 +17,7 @@ if (isProd && process.env.NEXT_PUBLIC_DEV_INITDATA) {
 
 const csp = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   `connect-src 'self'${process.env.NEXT_PUBLIC_API_BASE_URL?.startsWith("https://") ? ` ${process.env.NEXT_PUBLIC_API_BASE_URL}` : ""}`,
