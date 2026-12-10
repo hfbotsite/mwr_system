@@ -22,6 +22,8 @@ interface Lead {
   consultation_open?: boolean;
   // D-066: the answers to the bot survey (every question).
   survey?: { question: string; answer: string }[];
+  // D-068: pressed «Изучить подробности» in the bot.
+  channel_subscribed?: boolean;
   telegram_username?: string | null;
   email?: string | null;
   phone?: string | null;
@@ -624,13 +626,9 @@ export default function LeadsPage() {
                           Запросил консультацию
                         </span>
                       )}
-                      {(l.interests ?? []).length > 0 && (
-                        <span className="flex flex-wrap gap-1">
-                          {(l.interests ?? []).map((name) => (
-                            <span key={name} className="rounded-full bg-muted px-2 py-0.5 text-xs">
-                              {name}
-                            </span>
-                          ))}
+                      {l.channel_subscribed && (
+                        <span className="w-fit rounded-full bg-green-500/15 px-2 py-0.5 text-xs text-green-700 dark:text-green-400">
+                          Подписался на канал
                         </span>
                       )}
                       {(l.survey ?? []).length > 0 && (

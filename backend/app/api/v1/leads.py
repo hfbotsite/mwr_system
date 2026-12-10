@@ -242,6 +242,19 @@ async def list_leads(
                 SurveyAnswerOut(question=question, answer=answer)
                 for question, answer in answers_ru(answers or {})
             ]
+    # D-068/D-069: whose subscription Telegram confirmed.
+    channel_subscribed: set[int] = set()
+    if lead_user_ids:
+        channel_subscribed = set(
+            (
+                await session.execute(
+                    select(BotSurvey.user_id).where(
+                        BotSurvey.user_id.in_(lead_user_ids),
+                        BotSurvey.channel_subscribed_at.is_not(None),
+                    )
+                )
+            ).scalars().all()
+        )
     # D-057: the person's contact line (Telegram handle, email) — personal
     # data, resolved only for users:read holders.
     contacts: dict[int, dict[str, Optional[str]]] = {}
@@ -311,6 +324,7 @@ async def list_leads(
                    if lead.user_id else None),
             consultation_open=lead.user_id in open_consultations,
             survey=survey_map.get(lead.user_id, []) if lead.user_id else [],
+            channel_subscribed=(lead.user_id in channel_subscribed) if lead.user_id else False,
             source=(
                 source_map[lead.user_id][0]
                 if lead.user_id in source_map

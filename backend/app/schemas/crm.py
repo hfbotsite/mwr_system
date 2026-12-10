@@ -119,6 +119,9 @@ class LeadOut(BaseModel):
     # D-066 (owner, 09.12.2026): the person's answers to the bot survey —
     # every question under its Russian name; empty when there is no survey.
     survey: list[SurveyAnswerOut] = []
+    # D-068/D-069: the bot confirmed through Telegram that the person is in
+    # the channel — shown in the CRM as «Подписался на канал».
+    channel_subscribed: bool = False
     # D-057: contact line of the person. Telegram handle and email are
     # personal data: filled only for users:read holders. The system
     # collects no phone numbers yet — always None.

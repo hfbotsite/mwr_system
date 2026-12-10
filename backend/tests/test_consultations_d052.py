@@ -1,6 +1,8 @@
 """D-052 (owner decision 08.12.2026): a bot interest gives the person a
 Central-pool lead; consultations have a status and a queue."""
 
+import datetime as dt
+
 from sqlalchemy import select
 
 from app.models.crm import Lead
@@ -284,6 +286,9 @@ async def test_lead_carries_the_survey_answers(client, session) -> None:
             user_id=user.id,
             step="result",
             answers={"value": ["v1"], "continent": ["africa"], "city": ["hurghada", "cairo"]},
+            # D-068/D-069: pressed «Изучить подробности»; Telegram confirmed.
+            channel_opened_at=dt.datetime.now(dt.timezone.utc),
+            channel_subscribed_at=dt.datetime.now(dt.timezone.utc),
         )
     )
     await bot_services.record_menu_intent(session, user.id, "travel_user")
@@ -291,6 +296,8 @@ async def test_lead_carries_the_survey_answers(client, session) -> None:
     response = await client.get("/api/v1/leads", headers=headers)
     assert response.status_code == 200
     lead = next(l for l in response.json() if l["user_id"] == user.id)
+    assert lead["channel_subscribed"] is True
+    assert lead["consultation_open"] is False
     assert [(a["question"], a["answer"]) for a in lead["survey"]] == [
         ("Ценность", "Любовь / семья / отношения"),
         ("Континент", "Африка"),
