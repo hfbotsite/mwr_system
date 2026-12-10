@@ -37,3 +37,7 @@ build/
 # Uploaded post photos (MVP-013 local media storage) and build artifacts
 backend/media_storage/
 *.tsbuildinfo
+
+# Deployment records and database backups made by deploy/deploy.sh on a server
+.deploy/
+backups/

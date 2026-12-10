@@ -81,6 +81,21 @@ services:
     # still down after a PC reboot) is started again by Docker.
     restart: unless-stopped
 
+  # Web admin (Next.js, production build — deploy/deploy.sh). The browser
+  # talks to this service only: /api/v1/* is proxied by Next to the api
+  # service inside the compose network, so the API stays on localhost.
+  admin:
+    build:
+      context: ./frontend/admin
+    environment:
+      API_PROXY_ORIGIN: http://api:8000
+    ports:
+      - "127.0.0.1:3100:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
   # pytest against PostgreSQL, out of the box: docker compose run --rm api-test
   api-test:
     build:
