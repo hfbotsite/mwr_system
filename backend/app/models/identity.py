@@ -227,3 +227,16 @@ class BotSurvey(TimestampMixin, Base):
     completed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # D-068: when the person pressed «Изучить подробности» (the channel
+    # link). By the owner's rule (09.12.2026) this press counts as
+    # «Подписался на канал» in the CRM; the subscription itself is not
+    # verified — Telegram does not tell the bot about subscribers.
+    channel_opened_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # D-069: the bot (an administrator of the channel) asked Telegram and
+    # got confirmation that the person is in the channel. Only this makes
+    # the lead «Подписался на канал».
+    channel_subscribed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

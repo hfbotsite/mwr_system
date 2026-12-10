@@ -17,6 +17,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramNetworkError
 from aiogram.fsm.storage.memory import MemoryStorage
 
+from app.bot.channel_check import run_channel_subscription_checker
 from app.bot.handlers import router as bot_router
 from app.bot.survey_handlers import router as survey_router
 from app.bot.services import process_pending_notifications
@@ -140,6 +141,10 @@ async def main() -> int:
     outbox_task = asyncio.create_task(run_outbox_poller(bot))
     publication_task = asyncio.create_task(run_publication_poller(bot))
     ingestion_task = asyncio.create_task(run_ingestion_scheduler(session_factory))
+    # D-069: confirm the channel subscriptions through the bot's admin rights.
+    channel_task = asyncio.create_task(
+        run_channel_subscription_checker(bot, session_factory)
+    )
     logger.info("Router bot started (long polling)")
     try:
         await dispatcher.start_polling(bot)
@@ -157,6 +162,11 @@ async def main() -> int:
         ingestion_task.cancel()
         try:
             await ingestion_task
+        except asyncio.CancelledError:
+            pass
+        channel_task.cancel()
+        try:
+            await channel_task
         except asyncio.CancelledError:
             pass
         await bot.session.close()

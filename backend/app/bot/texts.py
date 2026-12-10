@@ -20,9 +20,14 @@ LOCALES: Final[tuple[str, ...]] = ("ru", "en")
 # was removed by the owner's decision — the survey in bot/survey.py
 # replaced it.
 MENU_LABELS: Final[dict[str, dict[str, str]]] = {
-    "language": {"ru": "RU / EN", "en": "RU / EN"},
-    "country": {"ru": "Сменить страну", "en": "Country"},
-    "home": {"ru": "На главную", "en": "Home"},
+    # Telegram gives bot buttons no colours: the buttons are told apart by
+    # an emoji accent in front of the name (owner, 09.12.2026).
+    "language": {"ru": "🌐 RU / EN", "en": "🌐 RU / EN"},
+    "country": {"ru": "🌍 Сменить страну", "en": "🌍 Country"},
+    "home": {"ru": "🏠 На главную", "en": "🏠 Home"},
+    # «Назад» stands under «На главную» on every screen after the first
+    # question and returns to the previous question (owner, 09.12.2026).
+    "back": {"ru": "⬅️ Назад", "en": "⬅️ Back"},
 }
 
 MINI_APP_LABEL: Final[dict[str, str]] = {

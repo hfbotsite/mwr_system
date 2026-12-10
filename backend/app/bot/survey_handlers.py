@@ -16,6 +16,7 @@ from datetime import date, time, timedelta
 from typing import Optional
 
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -30,20 +31,32 @@ from aiogram.types import (
 from sqlalchemy import select
 
 from app.bot import survey, survey_service
-from app.bot.services import change_language
+from app.bot.survey import plain
+from app.bot.services import change_language, ensure_pool_lead
 from app.bot.texts import MENU_LABELS, MINI_APP_LABEL, text
 from app.core.config import get_settings
 from app.core.db import get_session_factory
-from app.models.content import PublishingChannel
 from app.models.identity import TelegramAccount, User
 
 logger = logging.getLogger(__name__)
 router = Router(name="bot_survey")
 
 _CALLBACK_CONSULT = "survey:consult"
+_CALLBACK_LEARN = "survey:learn"
 _LANGUAGE_LABELS = frozenset(MENU_LABELS["language"].values())
 _COUNTRY_LABELS = frozenset(MENU_LABELS["country"].values())
 _BOOKING_STATES = ("SurveyStates:day", "SurveyStates:clock", "SurveyStates:zone")
+
+
+def _is_one_of(labels: frozenset[str]):
+    """Message filter: the pressed button is one of ``labels`` (compared
+    through ``plain``)."""
+    wanted = frozenset(plain(label) for label in labels)
+
+    def check(message: Message) -> bool:
+        return bool(message.text) and plain(message.text) in wanted
+
+    return check
 
 
 class SurveyStates(StatesGroup):
@@ -70,19 +83,31 @@ def _pack(labels: list[str]) -> list[list[str]]:
 
 
 _HOME_LABELS = frozenset(MENU_LABELS["home"].values())
+_BACK_LABELS = frozenset(MENU_LABELS["back"].values())
 
 
 def keyboard(
-    rows: list[list[str]], locale: str, first: bool = False
+    rows: list[list[str]],
+    locale: str,
+    first: bool = False,
+    back: bool = False,
+    with_next: bool = False,
 ) -> ReplyKeyboardMarkup:
-    """Option rows plus the bottom row (owner, D-066 as corrected
+    """Option rows plus the bottom buttons (owner, D-066 as corrected
     09.12.2026): «RU / EN» and the country on the first survey step only;
-    one button, «На главную», on every later screen."""
+    «На главную» on every later screen, with «Назад» under it when there
+    is a previous question to return to. On a multi-select question
+    «Назад» and «Далее» share the top row (the owner: they halve the
+    screen)."""
     keyboard = [row for row in rows if row]
+    if with_next:
+        keyboard.insert(0, [MENU_LABELS["back"][locale], survey.t(locale, "next")])
     if first:
         keyboard.append([MENU_LABELS["language"][locale], MENU_LABELS["country"][locale]])
     else:
         keyboard.append([MENU_LABELS["home"][locale]])
+    if back:
+        keyboard.append([MENU_LABELS["back"][locale]])
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=btn) for btn in row] for row in keyboard],
         resize_keyboard=True,
@@ -93,6 +118,20 @@ def base_keyboard(locale: str) -> ReplyKeyboardMarkup:
     """The bottom button alone («На главную»; used by the general bot
     router too)."""
     return keyboard([], locale)
+
+
+def _is_stored_answer(step_code: str, answers: dict, label: str) -> bool:
+    """The text is the option of ANOTHER question, and the person has
+    already given exactly that answer there."""
+    for other_code, other_step in survey.STEPS.items():
+        if other_code == step_code:
+            continue
+        found = survey.option_by_label(
+            survey.step_options(other_step, answers), label
+        )
+        if found is not None and found.code in (answers.get(other_code) or []):
+            return True
+    return False
 
 
 # ---------- helpers ----------
@@ -113,37 +152,28 @@ async def _resolve_user(telegram_user_id: int) -> Optional[User]:
 
 
 async def _public_channel_handle(locale: str) -> Optional[str]:
-    """The language-matched active public channel («Изучить подробности»
-    links to it); without one — any active public channel."""
+    """The channel the «Изучить подробности» link points to."""
+    from app.bot.channel_check import public_channel_handle
+
     session_factory = get_session_factory()
     async with session_factory() as session:
-        channels = (
-            await session.execute(
-                select(PublishingChannel)
-                .where(
-                    PublishingChannel.kind == "telegram",
-                    PublishingChannel.is_active.is_(True),
-                )
-                .order_by(PublishingChannel.id)
-            )
-        ).scalars().all()
-    public = [c for c in channels if (c.chat_id or "").startswith("@")]
-    same_language = [c for c in public if c.language == locale]
-    chosen = same_language or public
-    return chosen[0].chat_id if chosen else None
+        return await public_channel_handle(session, locale)
 
 
 async def send_result(message: Message, locale: str) -> None:
     """The end of the survey (both branches): «Изучить подробности» (the
     channel) and «Готов(а) к персональной консультации в Zoom»."""
     rows: list[list[InlineKeyboardButton]] = []
+    # D-068: a URL button would not tell the bot anything; the press is a
+    # callback, and the channel link is sent in the answer (the CRM counts
+    # the press as «Подписался на канал» — the owner's rule).
     handle = await _public_channel_handle(locale)
     if handle is not None:
         rows.append(
             [
                 InlineKeyboardButton(
                     text=survey.t(locale, "learn_more"),
-                    url=f"https://t.me/{handle[1:]}",
+                    callback_data=_CALLBACK_LEARN,
                 )
             ]
         )
@@ -181,17 +211,29 @@ async def prompt_step(
     step = survey.STEPS[step_code]
     picks = list(answers.get(step_code) or [])
     labels = [
-        ("✓ " if option.code in picks else "") + option.label(locale)
+        # The tick marks a chosen option of a MULTI-select question only:
+        # on a single-choice question the pressed text must stay equal
+        # to the option (owner's report 09.12.2026: "✓ 🏯 Азия" was not
+        # recognised).
+        ("✓ " if step.multi and option.code in picks else "") + option.label(locale)
         for option in survey.step_options(step, answers)
     ]
     rows: list[list[str]] = []
     if step.multi:
-        rows.append([survey.t(locale, "next")])
+        # «Назад» stands left of «Далее» here — not under «На главную».
+        rows.append([])
     rows.extend(_pack(labels))
+    rows = [row for row in rows if row]
     question = survey.t(locale, f"q_{step_code}")
     await message.answer(
         f"{prefix}\n\n{question}" if prefix else question,
-        reply_markup=keyboard(rows, locale, first=step_code == survey.FIRST),
+        reply_markup=keyboard(
+            rows,
+            locale,
+            first=step_code == survey.FIRST,
+            back=step_code != survey.FIRST and not step.multi,
+            with_next=step.multi,
+        ),
     )
 
 
@@ -250,7 +292,7 @@ async def _show_booking_screen(
     rows = [labels[i : i + per_row] for i in range(0, len(labels), per_row)]
     if stage == SurveyStates.zone:
         rows = [[label] for label in labels]  # a zone with its cities takes a row
-    await message.answer(question, reply_markup=keyboard(rows, locale))
+    await message.answer(question, reply_markup=keyboard(rows, locale, back=True))
 
 
 # ---------- survey answers ----------
@@ -279,7 +321,7 @@ async def on_survey_step(message: Message, state: FSMContext) -> None:
     options = survey.step_options(step, answers)
     picks = list(answers.get(step_code) or [])
 
-    if step.multi and label == survey.t(locale, "next"):
+    if step.multi and plain(label) == plain(survey.t(locale, "next")):
         error = survey.pick_error(step, picks)
         if error:
             await prompt_step(
@@ -291,8 +333,20 @@ async def on_survey_step(message: Message, state: FSMContext) -> None:
 
     option = survey.option_by_label(options, label)
     if option is None:
+        # Left in the log on purpose: an unrecognised button must be
+        # traceable from the bot's log (owner's report 09.12.2026).
+        logger.info("Survey: text is not an option (step %s): %r", step_code, label)
         await prompt_step(
-            message, locale, step_code, answers, prefix=survey.t(locale, "pick_one")
+            message,
+            locale,
+            step_code,
+            answers,
+            prefix=survey.t(
+                locale,
+                "already_answered"
+                if _is_stored_answer(step_code, answers, label)
+                else "pick_one",
+            ),
         )
         return
     if not step.multi:
@@ -317,11 +371,14 @@ async def on_survey_step(message: Message, state: FSMContext) -> None:
         await _advance(message, user, state)
         return
 
-    # Multi-select: toggle the pick; «Далее» confirms it.
+    # Multi-select: a new option is added to the picks; «Далее» confirms
+    # them. A repeated press on an option that is already chosen confirms
+    # the answer as well (owner, 09.12.2026): the person is not kept
+    # waiting for another choice.
     if option.code in picks:
-        picks.remove(option.code)
-    else:
-        picks.append(option.code)
+        await _advance(message, user, state)
+        return
+    picks.append(option.code)
     error = survey.pick_error(step, picks)
     if error:
         # The limit is reached: the pick is not stored, the question stays.
@@ -355,6 +412,17 @@ async def on_consult_pressed(callback: CallbackQuery, state: FSMContext) -> None
     if user is None:
         await callback.answer()
         return
+    # D-069: the person came back to the bot — the channel membership is
+    # checked at once (it also runs in the background every minute).
+    from app.bot.channel_check import verify_channel_subscription
+
+    try:
+        if callback.bot is not None:
+            await verify_channel_subscription(
+                callback.bot, get_session_factory(), user.id
+            )
+    except Exception:  # noqa: BLE001 — never block the booking on it
+        logger.exception("Channel check before the booking failed")
     await state.set_data({})
     await state.set_state(SurveyStates.day)
     await callback.answer()
@@ -363,6 +431,46 @@ async def on_consult_pressed(callback: CallbackQuery, state: FSMContext) -> None
 
 # StateFilter takes ANY of the states; several State objects as separate
 # filters would mean ALL of them at once — and never match.
+@router.callback_query(F.data == _CALLBACK_LEARN)
+async def on_learn_more_pressed(callback: CallbackQuery, state: FSMContext) -> None:
+    """«Изучить подробности» on the result screen: the press is stored
+    (D-068 — it makes the person a «Подписался на канал» lead) and the
+    channel link is sent."""
+    if callback.from_user is None or callback.message is None:
+        await callback.answer()
+        return
+    user = await _resolve_user(callback.from_user.id)
+    if user is None:
+        await callback.answer()
+        return
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        row = await survey_service.start_survey(session, user.id)
+        await survey_service.mark_channel_opened(session, row)
+        try:
+            await ensure_pool_lead(session, user.id)
+            await session.commit()
+        except Exception:  # noqa: BLE001 — the lead must never cost the person the link
+            await session.rollback()
+    await callback.answer()
+    handle = await _public_channel_handle(user.locale)
+    if handle is None:
+        return
+    await callback.message.answer(
+        survey.t(user.locale, "channel_link"),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=survey.t(user.locale, "open_channel"),
+                        url=f"https://t.me/{handle[1:]}",
+                    )
+                ]
+            ]
+        ),
+    )
+
+
 @router.message(StateFilter(SurveyStates.day, SurveyStates.clock, SurveyStates.zone))
 async def on_booking_step(message: Message, state: FSMContext) -> None:
     """A pressed day / time / time zone. The moment is stored as the
@@ -441,7 +549,65 @@ async def on_booking_step(message: Message, state: FSMContext) -> None:
 
 # ---------- the two bottom buttons, on every screen ----------
 
-@router.message(F.text.in_(_HOME_LABELS))
+@router.message(StateFilter(None), F.text & ~F.text.startswith("/"))
+async def on_text_without_state(message: Message, state: FSMContext) -> None:
+    """The dialog memory lives in the bot process: after its restart a
+    person in the middle of the survey has no screen state, and a pressed
+    button used to fall through to the general «I only understand menu
+    buttons» reply — the buttons vanished (owner's report 09.12.2026).
+    The answers are in the database: the current question is shown again
+    instead. Anything else is left to the general free-text handler."""
+    if message.from_user is None:
+        raise SkipHandler
+    user = await _resolve_user(message.from_user.id)
+    if user is None:
+        raise SkipHandler
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        row = await survey_service.get_survey(session, user.id)
+    if row is None or row.step == survey.RESULT:
+        raise SkipHandler
+    await state.set_state(SurveyStates.step)
+    await on_survey_step(message, state)
+
+
+@router.message(_is_one_of(_BACK_LABELS))
+async def on_back_pressed(message: Message, state: FSMContext) -> None:
+    """«Назад»: one step back. In the survey — to the previous question
+    (the answers are kept); while booking a consultation — to the previous
+    booking screen, and from the first one back to the result screen."""
+    if message.from_user is None:
+        return
+    user = await _resolve_user(message.from_user.id)
+    if user is None:
+        return
+    locale = user.locale
+    stage = await state.get_state()
+    if stage in _BOOKING_STATES:
+        if stage == SurveyStates.clock:
+            await state.set_state(SurveyStates.day)
+            await _show_booking_screen(message, locale, SurveyStates.day, {})
+        elif stage == SurveyStates.zone:
+            await state.set_state(SurveyStates.clock)
+            await _show_booking_screen(message, locale, SurveyStates.clock, await state.get_data())
+        else:
+            await state.set_state(None)
+            await send_result(message, locale)
+        return
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        row = await survey_service.start_survey(session, user.id)
+        row = await survey_service.go_back(session, row)
+        step_code, answers = row.step, dict(row.answers or {})
+    if step_code == survey.RESULT:
+        await state.set_state(None)
+        await send_result(message, locale)
+        return
+    await state.set_state(SurveyStates.step)
+    await prompt_step(message, locale, step_code, answers)
+
+
+@router.message(_is_one_of(_HOME_LABELS))
 async def on_home_pressed(message: Message, state: FSMContext) -> None:
     """«На главную»: back to the first question (with the language and the
     country buttons again). The answers are kept — the first screen
@@ -460,7 +626,7 @@ async def on_home_pressed(message: Message, state: FSMContext) -> None:
     await prompt_step(message, user.locale, survey.FIRST, answers)
 
 
-@router.message(F.text.in_(_LANGUAGE_LABELS))
+@router.message(_is_one_of(_LANGUAGE_LABELS))
 async def on_language_pressed(message: Message, state: FSMContext) -> None:
     """«RU / EN»: switch the language and show the same screen again in it
     (the answers are language-independent codes)."""
@@ -491,7 +657,7 @@ async def on_language_pressed(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(F.text.in_(_COUNTRY_LABELS))
+@router.message(_is_one_of(_COUNTRY_LABELS))
 async def on_country_pressed(message: Message, state: FSMContext) -> None:
     """The country button: the country list (the general bot router
     resolves the pressed country and then returns to the survey)."""
@@ -505,3 +671,25 @@ async def on_country_pressed(message: Message, state: FSMContext) -> None:
 
     await state.set_state(CountrySelection.waiting_country)
     await prompt_country(message, user.locale)
+
+
+# The service buttons must be matched BEFORE the current question: the
+# question handler takes any text while the person is on a survey screen,
+# so «Сменить страну», «RU / EN», «На главную» and «Назад» would be read as
+# an unknown answer (owner's report 09.12.2026). Handlers are checked in
+# the order they are registered — these go first.
+_SERVICE_HANDLERS = (
+    on_language_pressed,
+    on_country_pressed,
+    on_home_pressed,
+    on_back_pressed,
+)
+router.message.handlers = [
+    handler
+    for handler in router.message.handlers
+    if getattr(handler, "callback", None) in _SERVICE_HANDLERS
+] + [
+    handler
+    for handler in router.message.handlers
+    if getattr(handler, "callback", None) not in _SERVICE_HANDLERS
+]

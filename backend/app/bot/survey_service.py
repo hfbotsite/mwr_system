@@ -110,6 +110,27 @@ async def go_first(session: AsyncSession, row: BotSurvey) -> BotSurvey:
     return row
 
 
+async def go_back(session: AsyncSession, row: BotSurvey) -> BotSurvey:
+    """«Назад»: to the previous question; the answers are kept, so the
+    question shows the earlier pick (a multi-select one — with ticks) and
+    a new answer replaces it."""
+    target = survey.previous_step(row.step, dict(row.answers or {}))
+    if target is None:
+        return row
+    row.step = target
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+async def mark_channel_opened(session: AsyncSession, row: BotSurvey) -> None:
+    """D-068: the person pressed «Изучить подробности». The first press is
+    stored (a later one does not move the date)."""
+    if row.channel_opened_at is None:
+        row.channel_opened_at = datetime.now(timezone.utc)
+        await session.commit()
+
+
 async def declare_branch_interest(
     session: AsyncSession, user_id: int, value_code: str
 ) -> None:

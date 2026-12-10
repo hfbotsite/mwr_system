@@ -6,10 +6,10 @@ stores the answers. Every option carries a stable ``code`` (what is stored)
 and its RU / EN label (what is shown).
 
 Flow (owner's script):
-  value → (1 or 4) continent → city → companions → budget → result
-        → (2 or 3) income_level → investment → training_form →
-          sales_attitude → payout_frequency → career_view →
+  value → (1 or 4) continent → city → companions → budget →
           travel_interests → result
+        → (2 or 3) income_level → investment → training_form →
+          sales_attitude → payout_frequency → career_view → result
 Continents without package tours yet are stubs: the bot says the tours are
 coming soon and returns to the continent choice.
 
@@ -18,6 +18,7 @@ person about THEIR wishes; the bot itself names no income figures and
 promises nothing.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -25,7 +26,9 @@ RESULT = "result"
 FIRST = "value"
 TRAVEL_VALUES = ("v1", "v4")  # 1 and 4 → the travel branch
 
-TRAVEL_CHAIN = ("continent", "city", "companions", "budget")
+# Owner (09.12.2026): the travel-interests question belongs to the travel
+# branch and follows the budget (it used to close the income branch).
+TRAVEL_CHAIN = ("continent", "city", "companions", "budget", "travel_interests")
 INCOME_CHAIN = (
     "income_level",
     "investment",
@@ -33,7 +36,6 @@ INCOME_CHAIN = (
     "sales_attitude",
     "payout_frequency",
     "career_view",
-    "travel_interests",
 )
 
 MAX_CITIES = 2
@@ -90,21 +92,24 @@ class Step:
     maximum: Optional[int] = 1
 
 
-# Continents in the owner's order; ``ready`` = package tours are listed.
+# Continents in the owner's order; ``ready`` = package tours are listed
+# (Australia and the Caribbean are stubs until their cards arrive).
 CONTINENTS: tuple[tuple[Option, bool], ...] = (
-    (Option("africa", "Африка", "Africa"), True),
-    (Option("asia", "Азия", "Asia"), True),
-    (Option("australia", "Австралия и Океания", "Australia & Oceania"), False),
-    (Option("caribbean", "Карибы", "The Caribbean"), False),
-    (Option("central_america", "Центральная Америка", "Central America"), False),
-    (Option("europe", "Европа", "Europe"), False),
-    (Option("north_america", "Северная Америка", "North America"), False),
-    (Option("south_america", "Южная Америка", "South America"), False),
+    (Option("africa", "🦁 Африка", "🦁 Africa"), True),
+    (Option("asia", "🏯 Азия", "🏯 Asia"), True),
+    (Option("australia", "🦘 Австралия и Океания", "🦘 Australia & Oceania"), False),
+    (Option("caribbean", "🏝 Карибы", "🏝 The Caribbean"), False),
+    (Option("central_america", "🌋 Центральная Америка", "🌋 Central America"), True),
+    (Option("europe", "🏰 Европа", "🏰 Europe"), True),
+    (Option("north_america", "🗽 Северная Америка", "🗽 North America"), True),
+    (Option("south_america", "🌄 Южная Америка", "🌄 South America"), True),
 )
 READY_CONTINENTS = frozenset(o.code for o, ready in CONTINENTS if ready)
 
-# Cities with a package tour (owner's lists of 08.12.2026; the other
-# continents will be added later).
+# Cities with a package tour (owner's lists of 08.12.2026; Asia was
+# extended from the owner's tour cards on 09.12.2026, as were South
+# and North America, Central America and Europe; Australia and the
+# Caribbean are still to be added).
 CITIES: dict[str, tuple[Option, ...]] = {
     "africa": (
         Option("hurghada", "Хургада", "Hurghada"),
@@ -127,6 +132,104 @@ CITIES: dict[str, tuple[Option, ...]] = {
         Option("tibet", "Тибет, Китай", "Tibet, China"),
         Option("bodrum", "Бодрум, Турция", "Bodrum, Turkey"),
         Option("fuji", "Район горы Фудзи, Япония", "Mount Fuji area, Japan"),
+        # Owner's tour cards of 09.12.2026 (country, then city).
+        Option("baku", "Баку, Азербайджан", "Baku, Azerbaijan"),
+        Option("hanoi", "Ханой, Вьетнам", "Hanoi, Vietnam"),
+        Option("ninh_binh", "Ниньбинь, Вьетнам", "Ninh Binh, Vietnam"),
+        Option("nha_trang", "Нячанг, Вьетнам", "Nha Trang, Vietnam"),
+        Option("da_nang", "Дананг, Вьетнам", "Da Nang, Vietnam"),
+        Option("bali", "Бали, Индонезия", "Bali, Indonesia"),
+        Option("borovoe", "Боровое, Казахстан", "Borovoe, Kazakhstan"),
+        Option("siem_reap", "Сиемреап, Камбоджа", "Siem Reap, Cambodia"),
+        Option("hong_kong", "Гонконг, Китай", "Hong Kong, China"),
+        Option("chengdu", "Чэнду, Китай", "Chengdu, China"),
+        Option("hainan", "Хайнань, Китай", "Hainan, China"),
+        Option("qatar", "Катар", "Qatar"),
+        Option("dubai", "Дубай, ОАЭ", "Dubai, UAE"),
+        Option("mecca", "Мекка, Саудовская Аравия", "Mecca, Saudi Arabia"),
+        Option("phuket", "Пхукет, Таиланд", "Phuket, Thailand"),
+        Option("bangkok", "Бангкок, Таиланд", "Bangkok, Thailand"),
+        Option("pattaya", "Паттайя, Таиланд", "Pattaya, Thailand"),
+        Option("koh_phangan", "Ко Пханган, Таиланд", "Koh Phangan, Thailand"),
+        Option("taipei", "Тайбэй, Тайвань", "Taipei, Taiwan"),
+        Option("bukhara", "Бухара, Узбекистан", "Bukhara, Uzbekistan"),
+        Option("tashkent", "Ташкент, Узбекистан", "Tashkent, Uzbekistan"),
+        Option("samarkand", "Самарканд, Узбекистан", "Samarkand, Uzbekistan"),
+        Option("cebu", "Себу, Филиппины", "Cebu, Philippines"),
+        Option("busan", "Пусан, Южная Корея", "Busan, South Korea"),
+        Option("gyeongju", "Кёнджу, Южная Корея", "Gyeongju, South Korea"),
+        Option("jeju", "Чеджу, Южная Корея", "Jeju, South Korea"),
+        Option("kyoto", "Киото, Япония", "Kyoto, Japan"),
+        Option("osaka", "Осака, Япония", "Osaka, Japan"),
+        Option("tokyo", "Токио, Япония", "Tokyo, Japan"),
+        Option("fukuoka", "Фукуока, Япония", "Fukuoka, Japan"),
+        Option("kobe", "Кобе, Япония", "Kobe, Japan"),
+        Option("miyazaki", "Миядзаки, Япония", "Miyazaki, Japan"),
+        Option("kagoshima", "Кагосима, Япония", "Kagoshima, Japan"),
+        Option("hakone", "Хаконе, Япония", "Hakone, Japan"),
+        Option("noboribetsu", "Ноборибецу, Япония", "Noboribetsu, Japan"),
+        Option("kusatsu", "Кусацу, Япония", "Kusatsu, Japan"),
+        Option("sapporo", "Саппоро, Япония", "Sapporo, Japan"),
+        Option("altai", "Алтай", "Altai"),
+        Option("cruise_jeju_tokyo", "Круиз: Чеджу — Токио", "Cruise: Jeju — Tokyo"),
+        Option("cruise_tokyo_hongkong", "Круиз: Токио — Гонконг", "Cruise: Tokyo — Hong Kong"),
+    ),
+    # The owner's tour cards of 09.12.2026. Several cards of one city are
+    # one option; multi-country trips are named as tours or cruises.
+    "south_america": (
+        Option("rio", "Рио-де-Жанейро, Бразилия", "Rio de Janeiro, Brazil"),
+        Option("cartagena", "Картахена, Колумбия", "Cartagena, Colombia"),
+        Option("lima", "Лима, Перу", "Lima, Peru"),
+    ),
+    "north_america": (
+        Option("victoria_bc", "Виктория, Канада", "Victoria, Canada"),
+        Option("niagara_falls", "Ниагара-Фолс, Канада", "Niagara Falls, Canada"),
+        Option("orlando", "Орландо, США", "Orlando, USA"),
+        Option("waikiki", "Вайкики, Гавайи, США", "Waikiki, Hawaii, USA"),
+        Option("kona", "Кона, Гавайи, США", "Kona, Hawaii, USA"),
+        Option("lake_tahoe", "Лейк-Тахо, США", "Lake Tahoe, USA"),
+        Option("las_vegas", "Лас-Вегас, США", "Las Vegas, USA"),
+        Option("new_york", "Нью-Йорк, США", "New York, USA"),
+        Option("charleston", "Чарлстон, США", "Charleston, USA"),
+        Option("cruise_canaveral", "Круиз: Порт-Канаверал — Косумель", "Cruise: Port Canaveral — Cozumel"),
+    ),
+    "central_america": (
+        Option("guadalajara", "Гвадалахара, Мексика", "Guadalajara, Mexico"),
+        Option("panama_city", "Панама, Панама", "Panama City, Panama"),
+        Option("cancun", "Канкун, Мексика", "Cancun, Mexico"),
+        Option("los_cabos", "Лос-Кабос, Мексика", "Los Cabos, Mexico"),
+    ),
+    "europe": (
+        Option("andorra", "Андорра", "Andorra"),
+        Option("rhodope", "Родопы, Болгария", "Rhodope Mountains, Bulgaria"),
+        Option("sofia", "София, Болгария", "Sofia, Bulgaria"),
+        Option("budapest", "Будапешт, Венгрия", "Budapest, Hungary"),
+        Option("athens", "Афины, Греция", "Athens, Greece"),
+        Option("athens_catamaran", "Круиз из Афин: Порос и Гидра", "Athens Catamaran Cruise: Poros and Hydra"),
+        Option("mount_olympus", "Предгорья Олимпа, Греция", "Mount Olympus area, Greece"),
+        Option("thessaloniki", "Салоники, Греция", "Thessaloniki, Greece"),
+        Option("dagestan", "Дагестан, Россия", "Dagestan, Russia"),
+        Option("makarska_dagestan", "Тур: Макарска (Хорватия) и Дагестан", "Tour: Makarska (Croatia) and Dagestan"),
+        Option("montenegro", "Черногория", "Montenegro"),
+        Option("prague", "Прага, Чехия", "Prague, Czech Republic"),
+        Option("poiana_brasov", "Пояна-Брашов, Румыния", "Poiana Brasov, Romania"),
+        Option("lyon", "Лион, Франция", "Lyon, France"),
+        Option("paris", "Париж, Франция", "Paris, France"),
+        Option("marseille", "Марсель, Франция", "Marseille, France"),
+        Option("palma", "Пальма-де-Майорка, Испания", "Palma de Mallorca, Spain"),
+        Option("seville", "Севилья, Испания", "Seville, Spain"),
+        Option("gran_canaria", "Гран-Канария, Испания", "Gran Canaria, Spain"),
+        Option("portugal_viana", "Виана-ду-Каштелу, Португалия", "Viana do Castelo, Portugal"),
+        Option("porto", "Порту, Португалия", "Porto, Portugal"),
+        Option("cruise_canaries_madeira", "Круиз: Канарские острова и Мадейра", "Cruise: Canary Islands and Madeira"),
+        Option("belgrade", "Белград, Сербия", "Belgrade, Serbia"),
+        Option("istanbul", "Стамбул, Турция", "Istanbul, Turkey"),
+        Option("venice", "Венеция, Италия", "Venice, Italy"),
+        Option("naples", "Неаполь, Италия", "Naples, Italy"),
+        Option("cruise_mediterranean", "Круиз по Средиземному морю", "Mediterranean MSC Cruise"),
+        Option("moscow", "Москва, Россия", "Moscow, Russia"),
+        Option("sochi", "Сочи, Россия", "Sochi, Russia"),
+        Option("cruise_north_europe", "Круиз: Копенгаген и фьорды Норвегии", "Cruise: Copenhagen and the Norwegian fjords"),
     ),
 }
 
@@ -134,17 +237,17 @@ STEPS: dict[str, Step] = {
     FIRST: Step(
         FIRST,
         (
-            Option("v1", "Любовь / семья / отношения", "Love / family / relationships"),
-            Option("v2", "Финансовое состояние / карьера", "Finances / career"),
+            Option("v1", "❤️ Любовь / семья / отношения", "❤️ Love / family / relationships"),
+            Option("v2", "💼 Финансовое состояние / карьера", "💼 Finances / career"),
             Option(
                 "v3",
-                "Окружение / общение / саморазвитие",
-                "Community / communication / personal growth",
+                "🤝 Окружение / общение / саморазвитие",
+                "🤝 Community / communication / personal growth",
             ),
             Option(
                 "v4",
-                "Путешествия / развлечения / здоровье / комфорт",
-                "Travel / entertainment / health / comfort",
+                "✈️ Путешествия / развлечения /\nздоровье / комфорт",
+                "✈️ Travel / entertainment /\nhealth / comfort",
             ),
         ),
     ),
@@ -271,20 +374,36 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "Что представляет для вас наивысшую ценность? Выберите 1 пункт.",
         "en": "What matters most to you? Choose one option.",
     },
+    # Owner (09.12.2026): a person who has not chosen anything is asked to
+    # choose — the question stays on the screen with its buttons.
     "pick_one": {
-        "ru": "Выберите вариант, нажав на кнопку.",
-        "en": "Please choose an option by tapping a button.",
+        "ru": "Сделайте свой выбор. Выберите 1 пункт.",
+        "en": "Make your choice. Select 1 option.",
+    },
+    # Used on the questions with several answers (cities, travel interests);
+    # the single-choice questions get «pick_one».
+    # The person repeated an answer that is already stored (another
+    # question is on the screen): say so instead of "make your choice",
+    # which reads as if the answer had not been accepted.
+    "already_answered": {
+        "ru": "Этот ответ уже принят. Теперь — следующий вопрос.",
+        "en": "This answer is already accepted. Now the next question.",
     },
     "pick_minimum": {
-        "ru": "Выберите хотя бы один вариант.",
-        "en": "Please choose at least one option.",
+        "ru": "Сделайте свой выбор. Выберите 1 или несколько пунктов.",
+        "en": "Make your choice. Select 1 or more options.",
     },
     "q_continent": {"ru": "Куда вы мечтаете поехать?", "en": "Where do you dream of going?"},
     "continent_soon": {
         "ru": "Пакетные туры по этому направлению скоро появятся. Пока выберите другое направление.",
         "en": "Package tours for this destination are coming soon. For now, please choose another destination.",
     },
-    "q_city": {"ru": "Выберите город — один или два.", "en": "Choose a city — one or two."},
+    "q_city": {
+        "ru": "Выберите город или локацию из списка — один или несколько. "
+        "После выбора нажмите кнопку «Далее».",
+        "en": "Choose a city or a location from the list — one or more. "
+        "When you have chosen, tap “Next”.",
+    },
     "city_too_many": {
         "ru": "Можно выбрать не больше двух городов.",
         "en": "You can choose up to two cities.",
@@ -316,10 +435,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "How do you see your experience and your wish to grow up the career ladder?",
     },
     "q_travel_interests": {
-        "ru": "Чем хотели бы заниматься в путешествиях? Выберите один или несколько вариантов.",
-        "en": "What would you like to do while travelling? Choose one or more options.",
+        "ru": "Чем хотели бы заниматься в путешествиях? Выберите один или несколько "
+        "вариантов. После выбора нажмите кнопку «Далее».",
+        "en": "What would you like to do while travelling? Choose one or more options. "
+        "When you have chosen, tap “Next”.",
     },
-    "next": {"ru": "Далее", "en": "Next"},
+    "next": {"ru": "Далее ➡️", "en": "Next ➡️"},
     "chosen": {"ru": "Выбрано:", "en": "Selected:"},
     "result": {
         "ru": "Спасибо! Ваши ответы сохранены.",
@@ -329,10 +450,19 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "Кнопка «На главную» возвращает к первому вопросу.",
         "en": "The “Home” button brings you back to the first question.",
     },
-    "learn_more": {"ru": "Изучить подробности", "en": "Learn more"},
+    # Telegram gives bot buttons no colours (09.12.2026, owner): the two
+    # buttons of the result screen are told apart by an emoji accent.
+    "learn_more": {"ru": "🌸 Изучить подробности", "en": "🌸 Learn more"},
+    # D-068: the button is answered with the channel link (the press is
+    # what the CRM counts as «Подписался на канал»).
+    "channel_link": {
+        "ru": "Подборки направлений и свежие предложения — в нашем канале.",
+        "en": "Destination picks and fresh offers are in our channel.",
+    },
+    "open_channel": {"ru": "Открыть канал", "en": "Open the channel"},
     "consult_ready": {
-        "ru": "Нужна персональная консультация в Zoom",
-        "en": "I need a personal Zoom consultation",
+        "ru": "🌿 Нужна персональная консультация",
+        "en": "🌿 I need a personal consultation",
     },
     "q_day": {"ru": "На какой день записать консультацию?", "en": "Which day shall we book the consultation for?"},
     "q_clock": {"ru": "На какое время?", "en": "What time works for you?"},
@@ -384,11 +514,15 @@ def zone_label(utc_offset: int, locale: str) -> str:
 
 def zone_by_label(label: str) -> Optional[int]:
     """The offset of a pressed zone button (either language), or None."""
-    wanted = label.strip()
+    wanted = plain(label)
     for offset in UTC_OFFSETS:
-        if wanted in (zone_label(offset, "ru"), zone_label(offset, "en")):
+        if wanted in (plain(zone_label(offset, "ru")), plain(zone_label(offset, "en"))):
             return offset
     return None
+
+
+# An emoji accent in front of a button name (with its style mark).
+ICON_AT_START = re.compile(r"^[^\w\s]+ ")
 
 
 def answers_ru(answers: dict) -> list[tuple[str, str]]:
@@ -400,9 +534,18 @@ def answers_ru(answers: dict) -> list[tuple[str, str]]:
         step = STEPS.get(code)
         if step is None or not codes:
             continue
-        names = [option.ru for option in step_options(step, answers) if option.code in codes]
+        # The emoji accent of a button stays in the bot; on paper (the
+        # leads, the consultations, the organizer) the answer is plain words.
+        names = [
+            ICON_AT_START.sub("", option.ru)
+            for option in step_options(step, answers)
+            if option.code in codes
+        ]
         if names:
-            result.append((STEP_TITLES_RU[code], ", ".join(names)))
+            # A button may carry a fixed line break; on paper the answer is
+            # one line.
+            joined = ", ".join(names).replace("\n", " ")
+            result.append((STEP_TITLES_RU[code], joined))
     return result
 
 
@@ -438,6 +581,20 @@ def next_step(answers: dict) -> str:
     return RESULT
 
 
+def previous_step(step_code: str, answers: dict) -> Optional[str]:
+    """The question before ``step_code`` («Назад»): the previous question
+    of the branch, or the first one. None on the first question itself —
+    there is nothing to go back to."""
+    if step_code == FIRST:
+        return None
+    value = (answers.get(FIRST) or [None])[0]
+    branch = chain(value) if value else ()
+    if step_code in branch:
+        index = branch.index(step_code)
+        return branch[index - 1] if index else FIRST
+    return FIRST
+
+
 def step_options(step: Step, answers: dict) -> tuple[Option, ...]:
     """Options of a step; the cities follow the chosen continent."""
     if step.code == "city":
@@ -445,11 +602,26 @@ def step_options(step: Step, answers: dict) -> tuple[Option, ...]:
     return step.options
 
 
+def plain(text: str) -> str:
+    """A button text as Telegram may return it. The emoji style marks
+    (U+FE0F / U+FE0E) are dropped, line breaks and repeated spaces are
+    collapsed: a pressed button must be recognised even if the client
+    returns its text slightly differently from what the bot sent (owner's
+    report 09.12.2026: a chosen option was not recognised)."""
+    cleaned = text.replace("\ufe0f", "").replace("\ufe0e", "")
+    # The tick of a chosen option (multi-select questions) is not part of
+    # the answer.
+    if cleaned.startswith("\u2713 "):
+        cleaned = cleaned[2:]
+    return " ".join(cleaned.split())
+
+
 def option_by_label(options: tuple[Option, ...], label: str) -> Optional[Option]:
-    """An option by its label in either language (mixed-language input)."""
-    wanted = label.strip()
+    """An option by its label in either language (mixed-language input);
+    the comparison goes through ``plain``."""
+    wanted = plain(label)
     for option in options:
-        if wanted in (option.ru, option.en):
+        if wanted in (plain(option.ru), plain(option.en)):
             return option
     return None
 
