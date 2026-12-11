@@ -56,6 +56,7 @@
 | `GET /leads` | leads:read | скоупы §4; фильтр `?type=` |
 | `POST /leads/{id}/assign` | leads:assign (owner, team_manager) | только Central (Personal → 422); assignee — partner/sales_manager/owner (422 иначе; D-072); team_manager — только члены своих команд (422); проставляет `assigned_user_id` + `assigned_at` |
 | `DELETE /leads/{id}` | leads:delete (owner, team_manager) | безвозвратное удаление записи лида (D-071). Удаляется только строка `leads`: данные человека (ответы бота, консультации, история статусов) сохраняются. Вне своей области видимости — 404; сервисный ключ — 403 |
+| `POST /leads/bulk-delete` | leads:delete (owner, team_manager) | удаление выбранных лидов одним действием (D-073): тело `{ids: [...]}` (1–1000). Правила те же, что у одиночного удаления; лиды вне области доступа не удаляются и учитываются в ответе `{deleted, missing}` |
 
 ## 7. Открытые вопросы / TODO (не реализовано намеренно)
 

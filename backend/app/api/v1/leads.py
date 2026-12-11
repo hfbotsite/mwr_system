@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +31,7 @@ from app.bot.survey import answers_ru
 from app.models.identity import BotSurvey, TelegramAccount, User
 from app.models.registration import Consultation
 from app.models.marketing import TouchEvent
-from app.schemas.crm import LeadAssign, LeadCreate, LeadOut, LeadType
+from app.schemas.crm import LeadAssign, LeadBulkDelete, LeadCreate, LeadOut, LeadType
 from app.schemas.registration import SurveyAnswerOut
 from app.services.names import resolve_user_names, resolve_user_teams
 from app.services.access import (
@@ -453,13 +453,42 @@ async def delete_lead(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Lead deletion is allowed for signed-in users only",
         )
-    stmt = select(Lead.id).where(Lead.id == lead_id)
-    conditions = await lead_scope_conditions(principal, session)
-    if conditions is not None:
-        stmt = stmt.where(or_(*conditions))
-    if (await session.execute(stmt)).scalar_one_or_none() is None:
+    if not await _scoped_lead_ids(principal, session, [lead_id]):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found"
         )
-    await session.delete(await session.get(Lead, lead_id))
+    await session.execute(delete(Lead).where(Lead.id == lead_id))
     await session.commit()
+
+
+async def _scoped_lead_ids(
+    principal: Principal, session: AsyncSession, lead_ids: list[int]
+) -> list[int]:
+    """Ids among ``lead_ids`` the caller may act on (the list scope)."""
+    stmt = select(Lead.id).where(Lead.id.in_(lead_ids))
+    conditions = await lead_scope_conditions(principal, session)
+    if conditions is not None:
+        stmt = stmt.where(or_(*conditions))
+    return list((await session.execute(stmt)).scalars().all())
+
+
+@router.post("/leads/bulk-delete")
+async def bulk_delete_leads(
+    payload: LeadBulkDelete,
+    principal: Principal = Depends(require_permission("leads:delete")),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, int]:
+    """Delete the selected leads in one action (D-073, owner request). Same
+    rule as the single deletion: only the leads inside the caller's scope are
+    removed; the others are counted as ``missing``. One transaction."""
+    if isinstance(principal, ServicePrincipal):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Lead deletion is allowed for signed-in users only",
+        )
+    ids = sorted(set(payload.ids))
+    found = await _scoped_lead_ids(principal, session, ids)
+    if found:
+        await session.execute(delete(Lead).where(Lead.id.in_(found)))
+        await session.commit()
+    return {"deleted": len(found), "missing": len(ids) - len(found)}

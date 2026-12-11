@@ -60,6 +60,7 @@
 | POST | `/leads/{id}/assign` | leads:assign | только central (personal → 422); assignee — partner/SM/owner (D-072); TM — в пределах команды |
 | POST | `/leads/{id}/to-pool` | leads:assign | Возврат personal-лида в central-пул (D-042 B8): type=central, назначение очищается; central → 422 |
 | DELETE | `/leads/{id}` | leads:delete | Удаление записи лида без восстановления (D-071) → 204. Область действия как у списка лидов: owner — любой лид, team_manager — лиды своих команд; вне области и для несуществующего — 404. Сервисный ключ → 403. Данные человека не затрагиваются |
+| POST | `/leads/bulk-delete` | leads:delete | Удаление выбранных лидов одним действием (D-073) → 200 `{deleted, missing}`; тело `{ids}` (1–1000, иначе 422). Область действия и запрет сервисного ключа — как у `DELETE /leads/{id}` |
 | POST | `/content/publications/{id}/resend` | content:publish | Повторная отправка доставленного (published) поста (D-045): новая append-only публикация approved с теми же материалом/каналом/CTA; текст должен совпадать с отпечатком согласованного текста `approved_text_hash` (заголовок + текст + CTA, D-048): изменился после согласования → 422, клон не создаётся; строка без отпечатка → жёсткие гейты на актуальном тексте (D-047); не published → 422; unknown → 404 |
 | GET | `/funnels/{type}/stages` | funnel:read | справочник 10 customer + 9 partner |
 | POST | `/users/{id}/funnel/{type}/stages` | funnel:write + scope | append-only стадия (недействительная → 422) |

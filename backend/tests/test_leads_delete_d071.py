@@ -56,3 +56,52 @@ async def test_deleted_lead_answers_404_and_person_data_stays(client) -> None:
     assert me.json()["id"] == person["id"]
 
 
+async def test_owner_bulk_deletes_selected_leads(client) -> None:
+    owner = await make_user(client, "owner-bulk@example.com", role_codes=["owner"])
+    partner = await make_user(client, "partner-bulk@example.com", role_codes=["partner"])
+    leads = []
+    for _ in range(3):
+        response = await client.post(
+            "/api/v1/leads",
+            json={"type": "central"},
+            headers=bearer(owner["token"]),
+        )
+        assert response.status_code == 201
+        leads.append(response.json()["id"])
+    keep = await client.post(
+        "/api/v1/leads",
+        json={"type": "personal", "assigned_user_id": partner["id"]},
+        headers=bearer(owner["token"]),
+    )
+    assert keep.status_code == 201
+
+    response = await client.post(
+        "/api/v1/leads/bulk-delete",
+        json={"ids": leads[:2] + [leads[0], 999999]},
+        headers=bearer(owner["token"]),
+    )
+    assert response.status_code == 200
+    assert response.json() == {"deleted": 2, "missing": 1}
+
+    listed = await client.get("/api/v1/leads", headers=bearer(owner["token"]))
+    ids = [lead["id"] for lead in listed.json()]
+    assert leads[0] not in ids and leads[1] not in ids
+    assert leads[2] in ids and keep.json()["id"] in ids
+
+
+async def test_bulk_delete_validation_and_permissions(client) -> None:
+    owner = await make_user(client, "owner-bulk2@example.com", role_codes=["owner"])
+    partner = await make_user(client, "partner-bulk2@example.com", role_codes=["partner"])
+    assert (
+        await client.post("/api/v1/leads/bulk-delete", json={"ids": [1]})
+    ).status_code == 401
+    forbidden = await client.post(
+        "/api/v1/leads/bulk-delete", json={"ids": [1]}, headers=bearer(partner["token"])
+    )
+    assert forbidden.status_code == 403
+    assert forbidden.json()["detail"] == "Permission required: leads:delete"
+    assert (
+        await client.post(
+            "/api/v1/leads/bulk-delete", json={"ids": []}, headers=bearer(owner["token"])
+        )
+    ).status_code == 422

@@ -78,7 +78,13 @@ export default function LeadsPage() {
     setBulkBusy(true);
     let ok = 0;
     const failed: number[] = [];
-    for (const id of selected) {
+    // D-073: selected leads that cannot be assigned (personal or already
+    // assigned) are skipped — they are selectable for deletion only.
+    const assignable = [...selected].filter((id) => {
+      const lead = leads?.find((x) => x.id === id);
+      return !!lead && lead.type === "central" && lead.assigned_user_id === null;
+    });
+    for (const id of assignable) {
       try {
         await apiFetch(`/api/v1/leads/${id}/assign`, {
           method: "POST",
@@ -125,6 +131,35 @@ export default function LeadsPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "error");
     }
+  }
+
+  // D-073: the selected leads are deleted in one action.
+  async function bulkDelete() {
+    if (selected.size === 0) return;
+    if (
+      !window.confirm(
+        `Удалить выбранные лиды (${selected.size})? Записи будут удалены без возможности восстановления. Ответы и консультации этих людей сохраняются.`,
+      )
+    )
+      return;
+    setBulkBusy(true);
+    try {
+      const result = await apiFetch<{ deleted: number; missing: number }>(
+        "/api/v1/leads/bulk-delete",
+        { method: "POST", body: JSON.stringify({ ids: [...selected] }) },
+      );
+      setMessage(
+        result.missing > 0
+          ? `Удалено лидов: ${result.deleted}; не найдено или вне доступа: ${result.missing}`
+          : `Удалено лидов: ${result.deleted}`,
+      );
+      setError(null);
+      setSelected(new Set());
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "error");
+    }
+    setBulkBusy(false);
   }
 
   // D-071: the lead record is removed for good; the person's own data stays.
@@ -543,9 +578,12 @@ export default function LeadsPage() {
       )}
 
       {/* D-042 B6: bulk assignment bar for the central pool. */}
-      {canAssign && selected.size > 0 && (
+      {/* D-073: the same bar offers deletion of the selection. */}
+      {(canAssign || canDelete) && selected.size > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded border border-primary/40 bg-primary/5 p-3 text-sm">
           <span className="font-medium">Выбрано лидов: {selected.size}</span>
+          {canAssign && (
+            <>
           <select
             className="rounded border px-2 py-1"
             value={bulkTarget}
@@ -583,19 +621,33 @@ export default function LeadsPage() {
           >
             {bulkBusy ? "Назначаем…" : `Назначить выбранные (${selected.size})`}
           </button>
+            </>
+          )}
           <button
             className="rounded border px-2 py-1 hover:bg-accent"
             onClick={() => setSelected(new Set())}
           >
             Снять выделение
           </button>
+          {canDelete && (
+            <button
+              className="rounded border border-red-200 bg-red-50 px-3 py-1 text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-400 dark:hover:bg-red-500/25"
+              title="Удалить выбранные лиды без возможности восстановления (D-073)"
+              disabled={bulkBusy}
+              onClick={() => void bulkDelete()}
+            >
+              Удалить ({selected.size})
+            </button>
+          )}
         </div>
       )}
       {leads && (
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-muted-foreground">
-              {canAssign && <th className="w-8 py-2" title="Для массового распределения central-лидов" />}
+              {(canAssign || canDelete) && (
+                <th className="w-8 py-2" title="Для массового назначения и удаления лидов" />
+              )}
               <th className="py-2">ID</th>
               <th className="py-2">Тип</th>
               <th className="py-2">Пользователь</th>
@@ -604,15 +656,15 @@ export default function LeadsPage() {
               <th className="py-2">Ответственный</th>
               {canReadFunnel && <th className="py-2">Стадия</th>}
               <th className="py-2">Создан</th>
-              {canAssign && <th className="py-2">Назначить куратора</th>}
+              {(canAssign || canDelete) && <th className="py-2">Назначить куратора</th>}
             </tr>
           </thead>
           <tbody>
             {leads.map((l) => (
               <tr key={l.id} className="border-b">
-                {canAssign && (
+                {(canAssign || canDelete) && (
                   <td className="py-2">
-                    {l.type === "central" && l.assigned_user_id === null && (
+                    {(canDelete || (l.type === "central" && l.assigned_user_id === null)) && (
                       <input
                         type="checkbox"
                         aria-label={`Выбрать лид ${l.id}`}

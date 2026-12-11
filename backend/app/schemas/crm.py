@@ -91,6 +91,12 @@ class LeadAssign(BaseModel):
     user_id: int
 
 
+class LeadBulkDelete(BaseModel):
+    """D-073: ids of the leads to delete in one action."""
+
+    ids: list[int] = Field(min_length=1, max_length=1000)
+
+
 class LeadOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
