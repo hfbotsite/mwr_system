@@ -210,7 +210,9 @@ export default function LeadsPage() {
   const canReadFunnel = usePermission("funnel:read");
   const [newType, setNewType] = useState<"central" | "personal">("central");
   const [assigneeId, setAssigneeId] = useState("");
-  const [assignTarget, setAssignTarget] = useState("");
+  // The curator chosen in a row is kept per lead: one shared value showed
+  // the same choice in every row at once.
+  const [assignTargets, setAssignTargets] = useState<Record<number, string>>({});
   // Owner request 09.12.2026: the curator is chosen from a list — the
   // owner, the team managers and the partners — instead of a user id.
   const [curators, setCurators] = useState<{ id: number; label: string; role: string }[]>([]);
@@ -339,9 +341,13 @@ export default function LeadsPage() {
     try {
       await apiFetch(`/api/v1/leads/${leadId}/assign`, {
         method: "POST",
-        body: JSON.stringify({ user_id: Number(assignTarget) }),
+        body: JSON.stringify({ user_id: Number(assignTargets[leadId]) }),
       });
-      setAssignTarget("");
+      setAssignTargets((prev) => {
+        const next = { ...prev };
+        delete next[leadId];
+        return next;
+      });
       await load();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "error");
@@ -809,9 +815,11 @@ export default function LeadsPage() {
                         {curators.length > 0 ? (
                           <select
                             className="w-28 shrink rounded border px-1 py-0.5 text-xs"
-                            value={assignTarget}
+                            value={assignTargets[l.id] ?? ""}
                             title="Куратор: владелец, руководитель команды или партнёр"
-                            onChange={(e) => setAssignTarget(e.target.value)}
+                            onChange={(e) =>
+                              setAssignTargets((prev) => ({ ...prev, [l.id]: e.target.value }))
+                            }
                           >
                             <option value="">— выберите куратора —</option>
                             {curators.map((c) => (
@@ -825,13 +833,15 @@ export default function LeadsPage() {
                           <input
                             className="w-24 rounded border px-1 py-0.5"
                             placeholder="ID пользователя"
-                            value={assignTarget}
-                            onChange={(e) => setAssignTarget(e.target.value)}
+                            value={assignTargets[l.id] ?? ""}
+                            onChange={(e) =>
+                              setAssignTargets((prev) => ({ ...prev, [l.id]: e.target.value }))
+                            }
                           />
                         )}
                         <button
                           className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                          disabled={!assignTarget}
+                          disabled={!assignTargets[l.id]}
                           onClick={() => void assign(l.id)}
                         >
                           Назначить
