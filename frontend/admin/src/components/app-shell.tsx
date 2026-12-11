@@ -121,7 +121,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const canAssignRoles = usePermission("roles:assign");
 
   if (pathname === "/login") return <>{children}</>;
-  if (!signedIn) return null;
+  // Shown until the sign-in check has run; scripts normally replace it at
+  // once. When they are slow or blocked, it still leads the visitor to /login
+  // instead of leaving an empty page.
+  if (!signedIn) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6 text-sm text-muted-foreground">
+        <a className="text-primary underline" href="/login">
+          {t("auth_signin_pending")}
+        </a>
+      </div>
+    );
+  }
 
   const isActive = (href: string) => {
     const [base, params] = href.split("?");
