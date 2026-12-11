@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { clearAuth, getToken, usePermission } from "@/lib/api";
+import { apiFetch, clearAuth, getToken, usePermission, type Me } from "@/lib/api";
 import { dictionaries } from "@/lib/i18n/dictionaries";
 
 const t = (key: keyof (typeof dictionaries)["ru"]) => dictionaries.ru[key] ?? key;
@@ -96,15 +96,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     () => "",
   );
 
+  // The token lives in sessionStorage, which server rendering cannot read.
+  // The shell and its pages are shown only after the sign-in check has run:
+  // otherwise the server HTML hands the admin frame to every anonymous
+  // visitor whenever scripts are slow to load.
+  const [signedIn, setSignedIn] = useState(false);
+  const [account, setAccount] = useState<string | null>(null);
+
   useEffect(() => {
     if (pathname !== "/login" && !getToken()) {
       router.replace("/login");
+      return;
     }
+    setSignedIn(true);
   }, [pathname, router]);
+
+  useEffect(() => {
+    if (!signedIn || pathname === "/login") return;
+    apiFetch<Me>("/api/v1/auth/me")
+      .then((me) => setAccount(me.user.email ?? me.user.display_name))
+      .catch(() => undefined);
+  }, [signedIn, pathname]);
 
   const canAssignRoles = usePermission("roles:assign");
 
   if (pathname === "/login") return <>{children}</>;
+  if (!signedIn) return null;
 
   const isActive = (href: string) => {
     const [base, params] = href.split("?");
@@ -186,9 +203,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-14 items-center justify-end border-b bg-card px-6">
           <div className="flex items-center gap-3">
-            <span className="rounded bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
-              owner@example.com
-            </span>
+            {account && (
+              <span className="rounded bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
+                {account}
+              </span>
+            )}
             {canAssignRoles && (
               <span className="text-xs text-muted-foreground">
                 роль: owner (roles:assign)
