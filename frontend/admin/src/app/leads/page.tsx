@@ -235,7 +235,7 @@ export default function LeadsPage() {
         telegram_username?: string | null;
         roles: string[];
       }[];
-    }>("/api/v1/users?limit=500")
+    }>("/api/v1/users?limit=200")
       .then((r) =>
         setCurators(
           r.items
@@ -642,6 +642,7 @@ export default function LeadsPage() {
         </div>
       )}
       {leads && (
+        <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-muted-foreground">
@@ -802,11 +803,12 @@ export default function LeadsPage() {
                 <td className="py-2">{l.created_at.slice(0, 19).replace("T", " ")}</td>
                 {(canAssign || canDelete) && (
                   <td className="py-2">
+                    <div className="flex items-center gap-1 whitespace-nowrap">
                     {canAssign && l.type === "central" && (
-                      <div className="flex items-center gap-1">
+                      <>
                         {curators.length > 0 ? (
                           <select
-                            className="max-w-56 rounded border px-1 py-0.5"
+                            className="w-28 shrink rounded border px-1 py-0.5 text-xs"
                             value={assignTarget}
                             title="Куратор: владелец, руководитель команды или партнёр"
                             onChange={(e) => setAssignTarget(e.target.value)}
@@ -828,13 +830,13 @@ export default function LeadsPage() {
                           />
                         )}
                         <button
-                          className="rounded-full bg-primary px-2 py-0.5 text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                          className="rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                           disabled={!assignTarget}
                           onClick={() => void assign(l.id)}
                         >
                           Назначить
                         </button>
-                      </div>
+                      </>
                     )}
                     {canAssign && l.type === "personal" && (
                       <button
@@ -847,19 +849,21 @@ export default function LeadsPage() {
                     )}
                     {canDelete && (
                       <button
-                        className="rounded border border-destructive px-2 py-0.5 text-xs text-destructive hover:bg-destructive/10"
+                        className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-xs text-red-700 hover:bg-red-100 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-400 dark:hover:bg-red-500/25"
                         title="Удалить запись лида (D-071)"
                         onClick={() => void deleteLead(l)}
                       >
                         Удалить
                       </button>
                     )}
+                    </div>
                   </td>
                 )}
               </tr>
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </div>
   );
