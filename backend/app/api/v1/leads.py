@@ -428,3 +428,37 @@ async def assign_lead(
     await session.commit()
     await session.refresh(lead)
     return lead
+
+
+@router.delete("/leads/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_lead(
+    lead_id: int,
+    principal: Principal = Depends(require_permission("leads:delete")),
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    """Delete a lead (D-071, owner request): the Lead row is removed from
+    the database for good. Nothing else is touched — no table references
+    ``leads``; the person's own data (survey answers, consultations, funnel
+    history) belongs to the user, not to the lead. A person who shows a new
+    interest in the bot gets a lead again (the bot creates one).
+
+    Scope: only the leads the caller sees in the list (``lead_scope_conditions``)
+    — the owner any lead, a team_manager the leads of his teams. A lead
+    outside the scope answers 404, as a missing one. Signed-in users only:
+    a service key cannot delete leads.
+    """
+    if isinstance(principal, ServicePrincipal):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Lead deletion is allowed for signed-in users only",
+        )
+    stmt = select(Lead.id).where(Lead.id == lead_id)
+    conditions = await lead_scope_conditions(principal, session)
+    if conditions is not None:
+        stmt = stmt.where(or_(*conditions))
+    if (await session.execute(stmt)).scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Lead not found"
+        )
+    await session.delete(await session.get(Lead, lead_id))
+    await session.commit()

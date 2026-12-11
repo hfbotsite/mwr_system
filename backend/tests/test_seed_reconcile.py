@@ -10,7 +10,7 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
     "owner": {
         "roles:read", "roles:assign", "users:read", "users:write",
         "teams:read", "teams:manage",
-        "leads:read", "leads:create", "leads:assign",
+        "leads:read", "leads:create", "leads:assign", "leads:delete",
         "funnel:read", "funnel:write",
         "registrations:read", "registrations:verify",
         "links:manage", "countries:read", "countries:manage",
@@ -21,7 +21,7 @@ EXPECTED_MATRIX: dict[str, set[str]] = {
     "team_manager": {
         "roles:read", "users:read",
         "teams:read", "teams:manage",
-        "leads:read", "leads:create", "leads:assign",
+        "leads:read", "leads:create", "leads:assign", "leads:delete",
         "funnel:read", "funnel:write",
         "registrations:read", "registrations:verify",
         "links:manage", "countries:read", "notifications:send",
@@ -100,24 +100,24 @@ async def test_seed_is_idempotent(session) -> None:
         for (code,) in (await session.execute(select(Permission.code))).all()
     }
     assert permissions == set(PERMISSIONS)
-    assert len(PERMISSIONS) == 21
+    assert len(PERMISSIONS) == 22
 
 
 async def test_matrix_pair_counts_match_documentation(session) -> None:
     """Per-role grant counts fixed by ROLES_AND_PERMISSIONS.md (matrix v7,
-    MVP-009): 57 grants across 7 roles."""
+    D-071): 59 grants across 7 roles."""
     matrix = await _load_matrix(session)
     counts = {code: len(perms) for code, perms in sorted(matrix.items())}
     assert counts == {
         "analyst": 3,
         "content_manager": 4,
-        "owner": 21,
+        "owner": 22,
         "partner": 6,
         "sales_manager": 6,
-        "team_manager": 15,
+        "team_manager": 16,
         "viewer": 2,
     }
-    assert sum(counts.values()) == 57
+    assert sum(counts.values()) == 59
 
 
 async def test_funnel_stages_seeded_10_plus_9(session) -> None:

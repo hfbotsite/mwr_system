@@ -127,6 +127,29 @@ export default function LeadsPage() {
     }
   }
 
+  // D-071: the lead record is removed for good; the person's own data stays.
+  async function deleteLead(lead: Lead) {
+    if (
+      !window.confirm(
+        "Удалить лид? Запись лида будет удалена без возможности восстановления. Ответы и консультации этого человека сохраняются.",
+      )
+    )
+      return;
+    try {
+      await apiFetch(`/api/v1/leads/${lead.id}`, { method: "DELETE" });
+      setSelected((prev) => {
+        const next = new Set(prev);
+        next.delete(lead.id);
+        return next;
+      });
+      setMessage("Лид удалён");
+      setError(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "error");
+    }
+  }
+
   // Audience categories (D-035): hidden without analytics:read.
   const [audience, setAudience] = useState<AudienceSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -159,6 +182,7 @@ export default function LeadsPage() {
   const unassignedOnly = typeFilter === "central_unassigned";
   const canCreate = usePermission("leads:create");
   const canAssign = usePermission("leads:assign");
+  const canDelete = usePermission("leads:delete");
 
   useEffect(() => {
     if (!canAssign) return;
@@ -722,9 +746,9 @@ export default function LeadsPage() {
                   </td>
                 )}
                 <td className="py-2">{l.created_at.slice(0, 19).replace("T", " ")}</td>
-                {canAssign && (
+                {(canAssign || canDelete) && (
                   <td className="py-2">
-                    {l.type === "central" && (
+                    {canAssign && l.type === "central" && (
                       <div className="flex items-center gap-1">
                         {curators.length > 0 ? (
                           <select
@@ -758,13 +782,22 @@ export default function LeadsPage() {
                         </button>
                       </div>
                     )}
-                    {l.type === "personal" && (
+                    {canAssign && l.type === "personal" && (
                       <button
                         className="rounded border px-2 py-0.5 text-xs hover:bg-accent"
                         title="Вернуть лид в общий пул (D-042 B8)"
                         onClick={() => void returnToPool(l.id)}
                       >
                         В пул
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        className="rounded border border-destructive px-2 py-0.5 text-xs text-destructive hover:bg-destructive/10"
+                        title="Удалить запись лида (D-071)"
+                        onClick={() => void deleteLead(l)}
+                      >
+                        Удалить
                       </button>
                     )}
                   </td>

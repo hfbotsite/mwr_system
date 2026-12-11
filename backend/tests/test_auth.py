@@ -209,7 +209,7 @@ async def test_auth_me_returns_roles_and_permissions(
         [
             "roles:read", "roles:assign", "users:read", "users:write",
             "teams:read", "teams:manage",
-            "leads:read", "leads:create", "leads:assign",
+            "leads:read", "leads:create", "leads:assign", "leads:delete",
             "funnel:read", "funnel:write",
             "registrations:read", "registrations:verify",
             "links:manage", "countries:read", "countries:manage",

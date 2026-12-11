@@ -55,6 +55,7 @@
 | `POST /leads` | leads:create (owner, team_manager) | Personal → assignee обязателен + роль partner/sales_manager; Central → можно без assignee; неизвестный `user_id` → 422 |
 | `GET /leads` | leads:read | скоупы §4; фильтр `?type=` |
 | `POST /leads/{id}/assign` | leads:assign (owner, team_manager) | только Central (Personal → 422); assignee — partner/sales_manager (422); team_manager — только члены своих команд (422); проставляет `assigned_user_id` + `assigned_at` |
+| `DELETE /leads/{id}` | leads:delete (owner, team_manager) | безвозвратное удаление записи лида (D-071). Удаляется только строка `leads`: данные человека (ответы бота, консультации, история статусов) сохраняются. Вне своей области видимости — 404; сервисный ключ — 403 |
 
 ## 7. Открытые вопросы / TODO (не реализовано намеренно)
 

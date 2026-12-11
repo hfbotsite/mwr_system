@@ -33,13 +33,13 @@ async def test_seed_exactly_seven_system_roles(session) -> None:
 
 
 async def test_seed_permission_matrix(session) -> None:
-    """RBAC matrix v7 (MVP-009, ROLES_AND_PERMISSIONS.md): 21 permissions."""
+    """RBAC matrix v7 (MVP-009, ROLES_AND_PERMISSIONS.md): 22 permissions."""
     roles = {r.code: r for r in (await session.execute(select(Role))).scalars()}
     expected = {
         "owner": {
             "roles:read", "roles:assign", "users:read", "users:write",
             "teams:read", "teams:manage",
-            "leads:read", "leads:create", "leads:assign",
+            "leads:read", "leads:create", "leads:assign", "leads:delete",
             "funnel:read", "funnel:write",
             "registrations:read", "registrations:verify",
             "links:manage", "countries:read", "countries:manage",
@@ -50,7 +50,7 @@ async def test_seed_permission_matrix(session) -> None:
         "team_manager": {
             "roles:read", "users:read",
             "teams:read", "teams:manage",
-            "leads:read", "leads:create", "leads:assign",
+            "leads:read", "leads:create", "leads:assign", "leads:delete",
             "funnel:read", "funnel:write",
             "registrations:read", "registrations:verify",
             "links:manage", "countries:read", "notifications:send",
@@ -80,7 +80,7 @@ async def test_seed_permission_matrix(session) -> None:
     assert permissions == {
         "roles:read", "roles:assign", "users:read", "users:write",
         "teams:read", "teams:manage",
-        "leads:read", "leads:create", "leads:assign",
+        "leads:read", "leads:create", "leads:assign", "leads:delete",
         "funnel:read", "funnel:write",
         "registrations:read", "registrations:verify",
         "links:manage", "countries:read", "countries:manage",
