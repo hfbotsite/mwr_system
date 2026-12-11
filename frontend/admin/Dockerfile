@@ -9,7 +9,12 @@ RUN npm ci
 
 FROM node:22-alpine AS build
 WORKDIR /app
-ENV NEXT_TELEMETRY_DISABLED=1
+# Next.js stores the API proxy rule (rewrites in next.config.ts) in the build
+# output, so the address of the api service must be known at build time: a
+# runtime-only API_PROXY_ORIGIN is ignored and every /api/v1 request gets 500.
+ARG API_PROXY_ORIGIN=http://api:8000
+ENV NEXT_TELEMETRY_DISABLED=1 \
+    API_PROXY_ORIGIN=$API_PROXY_ORIGIN
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
