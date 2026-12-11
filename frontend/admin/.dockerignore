@@ -3,3 +3,6 @@ node_modules
 .git
 *.tsbuildinfo
 npm-debug.log*
+# Local settings must not leak into the image: a developer's empty
+# NEXT_PUBLIC_API_BASE_URL hid a sign-in bug that only appeared on the server.
+.env*.local

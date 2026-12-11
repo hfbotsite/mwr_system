@@ -13,8 +13,12 @@ WORKDIR /app
 # output, so the address of the api service must be known at build time: a
 # runtime-only API_PROXY_ORIGIN is ignored and every /api/v1 request gets 500.
 ARG API_PROXY_ORIGIN=http://api:8000
+# The browser calls the API on the same origin (an empty NEXT_PUBLIC_API_BASE_URL
+# means relative /api/v1 URLs). It is inlined at build time: without it the code
+# falls back to http://localhost:8001 and sign-in fails in every browser.
 ENV NEXT_TELEMETRY_DISABLED=1 \
-    API_PROXY_ORIGIN=$API_PROXY_ORIGIN
+    API_PROXY_ORIGIN=$API_PROXY_ORIGIN \
+    NEXT_PUBLIC_API_BASE_URL=""
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
