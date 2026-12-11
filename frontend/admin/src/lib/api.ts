@@ -16,6 +16,17 @@ const PERMISSIONS_KEY = "tgi_admin_permissions";
 
 let token: string | null = null;
 let permissions: string[] = [];
+// Components using usePermission re-render when the stored permissions change.
+const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+  listeners.forEach((listener) => listener());
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
 if (typeof window !== "undefined") {
   token = sessionStorage.getItem(TOKEN_KEY);
@@ -34,6 +45,7 @@ export function setAuth(newToken: string, newPermissions: string[] = []): void {
   permissions = newPermissions;
   sessionStorage.setItem(TOKEN_KEY, newToken);
   sessionStorage.setItem(PERMISSIONS_KEY, JSON.stringify(newPermissions));
+  notifyListeners();
 }
 
 export function clearAuth(): void {
@@ -41,20 +53,21 @@ export function clearAuth(): void {
   permissions = [];
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(PERMISSIONS_KEY);
+  notifyListeners();
 }
 
 export function getToken(): string | null {
   return token;
 }
 
-const noopSubscribe = () => () => {};
-
 /** Hydration-safe permission gate for components: server snapshot is false,
  * so SSR HTML matches the first client render (the sessionStorage-backed
- * hasPermission() would cause a hydration mismatch, review MVP-015). */
+ * hasPermission() would cause a hydration mismatch, review MVP-015). The
+ * store is live: a permission granted after sign-in (AppShell refreshes the
+ * list from /auth/me) shows the gated controls without a new sign-in. */
 export function usePermission(code: string): boolean {
   return useSyncExternalStore(
-    noopSubscribe,
+    subscribe,
     () => hasPermission(code),
     () => false,
   );

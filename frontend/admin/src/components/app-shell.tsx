@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { apiFetch, clearAuth, getToken, usePermission, type Me } from "@/lib/api";
+import { apiFetch, clearAuth, getToken, setAuth, usePermission, type Me } from "@/lib/api";
 import { dictionaries } from "@/lib/i18n/dictionaries";
 
 const t = (key: keyof (typeof dictionaries)["ru"]) => dictionaries.ru[key] ?? key;
@@ -114,7 +114,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!signedIn || pathname === "/login") return;
     apiFetch<Me>("/api/v1/auth/me")
-      .then((me) => setAccount(me.user.email ?? me.user.display_name))
+      .then((me) => {
+        setAccount(me.user.email ?? me.user.display_name);
+        // The permission list saved at sign-in may be outdated (a permission
+        // granted later must show its controls without a new sign-in).
+        const current = getToken();
+        if (current) setAuth(current, me.permissions);
+      })
       .catch(() => undefined);
   }, [signedIn, pathname]);
 
