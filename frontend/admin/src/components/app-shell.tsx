@@ -115,7 +115,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (!signedIn || pathname === "/login") return;
     apiFetch<Me>("/api/v1/auth/me")
       .then((me) => {
-        setAccount(me.user.email ?? me.user.display_name);
+        setAccount(me.email ?? me.display_name);
         // The permission list saved at sign-in may be outdated (a permission
         // granted later must show its controls without a new sign-in).
         const current = getToken();

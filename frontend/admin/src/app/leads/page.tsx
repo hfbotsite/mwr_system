@@ -695,8 +695,9 @@ export default function LeadsPage() {
                   )}
                 </td>
                 <td className="py-2">
+                  <div className="flex flex-col gap-1">
                   {l.user_id ? (
-                    <div className="flex flex-col gap-1">
+                    <>
                       {l.consultation_open && (
                         <span className="w-fit rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-400">
                           Запросил консультацию
@@ -717,6 +718,8 @@ export default function LeadsPage() {
                           ))}
                         </dl>
                       )}
+                    </>
+                  ) : null}
                       {/* D-072: the current customer-funnel stage of the person
                           replaces the former "qualified" mark; an unset stage is
                           stated as such. */}
@@ -730,10 +733,7 @@ export default function LeadsPage() {
                       >
                         ● {l.stage_name_ru ?? l.stage_code ?? "стадия не задана (не определена)"}
                       </span>
-                    </div>
-                  ) : (
-                    "—"
-                  )}
+                  </div>
                 </td>
                 <td className="py-2 text-xs">
                   {l.source ? (

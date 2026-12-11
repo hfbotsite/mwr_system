@@ -129,7 +129,9 @@ export async function apiFetch<T>(
 }
 
 export interface Me {
-  user: { id: number; email: string | null; display_name: string | null };
+  id: number;
+  email: string | null;
+  display_name: string | null;
   roles: string[];
   permissions: string[];
 }
