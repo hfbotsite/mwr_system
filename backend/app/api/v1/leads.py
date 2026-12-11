@@ -7,7 +7,7 @@ Business rules (LEAD_MANAGEMENT.md; BUSINESS_REQUIREMENTS §4, ТЗ §4.8):
 * Central leads start in the shared pool (no assignee) and are distributed
   manually in MVP-002 (automated rules are a future task,
   LEAD_DISTRIBUTION.md).
-* Assignees must hold the partner or sales_manager role. A team_manager may
+* Assignees must hold the partner, sales_manager or owner role (D-072). A team_manager may
   assign only to members of his own teams; the project owner may assign to
   anyone.
 """
@@ -50,17 +50,18 @@ PERSONAL_REASSIGN_DETAIL = (
     "personal leads are not reassigned (TZ 4.8)"
 )
 ASSIGNEE_ROLE_DETAIL = (
-    "assigned_user_id must have the partner or sales_manager role"
+    "assigned_user_id must have the partner, sales_manager or owner role"
 )
 ASSIGNEE_SCOPE_DETAIL = (
     "Assignee must be a member of your teams"
 )
 UNKNOWN_USER_DETAIL = "user_id does not exist"
-ASSIGNEE_ROLES = ("partner", "sales_manager")
+ASSIGNEE_ROLES = ("partner", "sales_manager", "owner")
 
 
 async def _validate_assignee(session: AsyncSession, user_id: int) -> None:
-    """Assignee must be an existing user with partner/sales_manager role."""
+    """Assignee must be an existing user with partner, sales_manager or
+    owner role (D-072: the project owner may hold leads too)."""
     user = await session.get(User, user_id)
     if user is None:
         raise HTTPException(

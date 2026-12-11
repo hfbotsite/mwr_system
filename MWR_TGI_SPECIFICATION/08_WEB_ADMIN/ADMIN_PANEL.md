@@ -31,7 +31,7 @@
 ## 2. Реализованные разделы — источники данных
 
 - **Dashboard**: `GET /api/v1/admin/stats` (scope global/team; DASHBOARD.md).
-- **Leads CRM**: `GET /leads` (?type=) → `POST /leads` → `POST /leads/{id}/assign`; правила: personal требует ответственного (422), assign — только Central, assignee — partner/sales_manager (ТЗ §4.8).
+- **Leads CRM**: `GET /leads` (?type=) → `POST /leads` → `POST /leads/{id}/assign`; правила: personal требует ответственного (422), assign — только Central, assignee — partner/sales_manager/owner (D-072; ТЗ §4.8).
 - **Users & Roles**: `GET /users` (search/limit/offset) → `GET /users/{id}/full` (профиль, telegram-аккаунты, роли, намерения, сводка регистрации ТЗ §4.6, согласия); `POST|DELETE /users/{id}/roles` (owner, roles:assign; guard «нельзя снять свою owner-роль»).
 - **Team Management**: `GET /teams` → `POST /teams` → `POST /teams/{id}/members` (manager/partner); наставники — `POST /users/{id}/mentor`.
 - **Funnels**: выбор пользователя → `GET /users/{id}/funnel/{type}` (история) + `POST .../stages` (append-only, предупреждение в UI); верификация — `GET|POST /users/{id}/registration[/status]` (7 статусов ТЗ §4.9, referral_link при link_sent).

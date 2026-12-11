@@ -29,7 +29,7 @@
 
 - Общий пул (рекламные кампании платформы, персональный шеринг обычных пользователей).
 - Создание **без ответственного** допустимо (`assigned_user_id` = NULL) — лид лежит в пуле; также допускается создание сразу с assignee.
-- Распределение в MVP-002 — **вручную**: `POST /leads/{id}/assign` (leads:assign). Owner проекта — любому подходящему; Team Manager — только членам своих команд (иначе 422); partner/sales_manager не имеют права назначения (403). После назначения ответственный обязателен («всегда есть назначенный ответственный» — ТЗ §4.8).
+- Распределение в MVP-002 — **вручную**: `POST /leads/{id}/assign` (leads:assign). Owner проекта — любому подходящему, включая владельца проекта (D-072); Team Manager — только членам своих команд (иначе 422); partner/sales_manager не имеют права назначения (403). После назначения ответственный обязателен («всегда есть назначенный ответственный» — ТЗ §4.8).
 - **Авто-правила распределения** (язык, страна, доступность, загрузка менеджера, направление интереса, fallback) — `LEAD_DISTRIBUTION.md`, отдельная будущая задача; в MVP-002 не реализованы намеренно (без ТЗ-определённых метрик правила не кодируются).
 - Источник «персональный шеринг обычного пользователя»: лид попадает в Central, referrer сохраняется **как факт** (информационная атрибуция, D-015a); персональная принадлежность и правила зачёта не назначаются. Поля referrer (source/raw URL/ref) появятся вместе с Touch Events (D-015; ERD п.10 — будущая задача), в MVP-002 в схеме лида их нет.
 
@@ -52,9 +52,9 @@
 
 | Операция | Право | Правила |
 |---|---|---|
-| `POST /leads` | leads:create (owner, team_manager) | Personal → assignee обязателен + роль partner/sales_manager; Central → можно без assignee; неизвестный `user_id` → 422 |
+| `POST /leads` | leads:create (owner, team_manager) | Personal → assignee обязателен + роль partner/sales_manager/owner (D-072); Central → можно без assignee; неизвестный `user_id` → 422 |
 | `GET /leads` | leads:read | скоупы §4; фильтр `?type=` |
-| `POST /leads/{id}/assign` | leads:assign (owner, team_manager) | только Central (Personal → 422); assignee — partner/sales_manager (422); team_manager — только члены своих команд (422); проставляет `assigned_user_id` + `assigned_at` |
+| `POST /leads/{id}/assign` | leads:assign (owner, team_manager) | только Central (Personal → 422); assignee — partner/sales_manager/owner (422 иначе; D-072); team_manager — только члены своих команд (422); проставляет `assigned_user_id` + `assigned_at` |
 | `DELETE /leads/{id}` | leads:delete (owner, team_manager) | безвозвратное удаление записи лида (D-071). Удаляется только строка `leads`: данные человека (ответы бота, консультации, история статусов) сохраняются. Вне своей области видимости — 404; сервисный ключ — 403 |
 
 ## 7. Открытые вопросы / TODO (не реализовано намеренно)

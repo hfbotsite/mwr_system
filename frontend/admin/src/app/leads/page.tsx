@@ -665,17 +665,19 @@ export default function LeadsPage() {
                           ))}
                         </dl>
                       )}
-                      {l.qualified && (
-                        <span
-                          className="w-fit text-xs font-medium text-primary"
-                          title={l.qualification_basis ?? "квалифицирован"}
-                        >
-                          ● квалифицирован
-                        </span>
-                      )}
-                      {!l.consultation_open && !(l.interests ?? []).length && !l.qualified && (
-                        <span className="text-xs text-muted-foreground">—</span>
-                      )}
+                      {/* D-072: the current customer-funnel stage of the person
+                          replaces the former "qualified" mark; an unset stage is
+                          stated as such. */}
+                      <span
+                        className="w-fit text-xs font-medium text-primary"
+                        title={
+                          l.stage_code
+                            ? "Текущая стадия клиентской воронки"
+                            : "Стадия клиентской воронки не задана"
+                        }
+                      >
+                        ● {l.stage_name_ru ?? l.stage_code ?? "стадия не задана (не определена)"}
+                      </span>
                     </div>
                   ) : (
                     "—"

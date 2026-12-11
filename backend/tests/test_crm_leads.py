@@ -44,7 +44,7 @@ async def test_personal_lead_without_assignee_422(client: httpx.AsyncClient) -> 
     )
 
 
-async def test_personal_lead_assignee_must_be_partner_or_sales_manager(
+async def test_personal_lead_assignee_must_be_partner_sales_manager_or_owner(
     client: httpx.AsyncClient,
 ) -> None:
     owner = await make_user(client, "owner-leads@example.com", role_codes=["owner"])
@@ -57,16 +57,17 @@ async def test_personal_lead_assignee_must_be_partner_or_sales_manager(
     )
     assert bad.status_code == 422
     assert bad.json()["detail"] == (
-        "assigned_user_id must have the partner or sales_manager role"
+        "assigned_user_id must have the partner, sales_manager or owner role"
     )
 
+    # D-072: the project owner may be the assignee of a lead.
     ok = await client.post(
         "/api/v1/leads",
         json={"type": "personal", "assigned_user_id": owner["id"]},
         headers=bearer(owner["token"]),
     )
-    # owner has no partner/sales_manager role either.
-    assert ok.status_code == 422
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["assigned_user_id"] == owner["id"]
 
 
 async def test_central_lead_into_pool_without_assignee(
@@ -147,8 +148,17 @@ async def test_assign_central_lead_role_and_existence_validation(
     )
     assert bad_role.status_code == 422
     assert bad_role.json()["detail"] == (
-        "assigned_user_id must have the partner or sales_manager role"
+        "assigned_user_id must have the partner, sales_manager or owner role"
     )
+
+    # D-072: assigning a central lead to the project owner is allowed.
+    to_owner = await client.post(
+        f"/api/v1/leads/{lead['id']}/assign",
+        json={"user_id": owner["id"]},
+        headers=bearer(owner["token"]),
+    )
+    assert to_owner.status_code == 200, to_owner.text
+    assert to_owner.json()["assigned_user_id"] == owner["id"]
 
     missing_lead = await client.post(
         "/api/v1/leads/999999/assign",
