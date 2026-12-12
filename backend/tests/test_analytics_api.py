@@ -179,13 +179,14 @@ async def test_funnel_analytics_distribution(client: httpx.AsyncClient) -> None:
     assert resp.status_code == 200
     data = resp.json()
     assert data["funnel_type"] == "customer"
-    assert len(data["stages"]) == 10
-    assert [s["position"] for s in data["stages"]] == list(range(1, 11))
+    assert len(data["stages"]) == 8
+    assert [s["position"] for s in data["stages"]] == list(range(1, 9))
     reach = {s["code"]: s["users_reached"] for s in data["stages"]}
     assert reach["visitor"] >= 1
     assert reach["subscriber"] >= 1
     assert reach["membership_interested"] >= 1
     assert reach["retained_customer"] == 0
+    assert reach["mwr_ambassador"] == 0
     assert data["users_in_funnel"] >= 1
     # Unknown funnel type → 404
     assert (

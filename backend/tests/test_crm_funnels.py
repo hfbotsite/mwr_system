@@ -30,7 +30,7 @@ async def append_stage(client, token, user_id, funnel_type, stage_code, note=Non
     )
 
 
-async def test_stage_reference_19_stages(client: httpx.AsyncClient) -> None:
+async def test_stage_reference_17_stages(client: httpx.AsyncClient) -> None:
     partner = await make_user(client, "p-fun@example.com", role_codes=["partner"])
 
     customer = await client.get(
@@ -38,7 +38,7 @@ async def test_stage_reference_19_stages(client: httpx.AsyncClient) -> None:
     )
     assert customer.status_code == 200
     body = customer.json()
-    assert len(body) == 10
+    assert len(body) == 8
     assert body[0] == {
         "funnel_type": "customer",
         "code": "visitor",
@@ -46,8 +46,10 @@ async def test_stage_reference_19_stages(client: httpx.AsyncClient) -> None:
         "name_en": "Visitor",
         "name_ru": "Посетитель",
     }
-    assert body[-1]["code"] == "retained_customer"
-    assert [s["position"] for s in body] == list(range(1, 11))
+    assert body[-1]["code"] == "mwr_ambassador"
+    assert body[-1]["name_ru"] == "Амбассадор MWR"
+    assert body[1]["name_ru"] == "Подписчик канала"
+    assert [s["position"] for s in body] == list(range(1, 9))
 
     partner_stages = await client.get(
         "/api/v1/funnels/partner/stages", headers=bearer(partner["token"])
@@ -75,7 +77,7 @@ async def test_analyst_reads_stage_reference_but_not_user_history(
         "/api/v1/funnels/customer/stages", headers=bearer(analyst["token"])
     )
     assert reference.status_code == 200
-    assert len(reference.json()) == 10
+    assert len(reference.json()) == 8
 
     appended = await append_stage(
         client, owner["token"], target["id"], "customer", "subscriber", note="from ad"
@@ -101,6 +103,12 @@ async def test_append_stage_validation(client: httpx.AsyncClient) -> None:
     assert bad_stage.json()["detail"] == (
         "Unknown stage code for the given funnel type"
     )
+
+    # Stages removed from the reference by D-074 are no longer selectable.
+    removed = await append_stage(
+        client, owner["token"], target["id"], "customer", "engaged"
+    )
+    assert removed.status_code == 422
 
     # A partner-funnel stage code is invalid inside the customer funnel.
     wrong_funnel = await append_stage(
@@ -223,7 +231,7 @@ async def test_team_manager_access_via_team_membership(client: httpx.AsyncClient
 
     # TM writes a stage for the team-member's lead user.
     ok = await append_stage(
-        client, tm["token"], lead_user["id"], "customer", "engaged"
+        client, tm["token"], lead_user["id"], "customer", "subscriber"
     )
     assert ok.status_code == 201, ok.text
     assert ok.json()["changed_by"] == tm["id"]

@@ -160,18 +160,19 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
 }
 
 # Canonical funnel stages (BUSINESS_REQUIREMENTS §2–§3; ТЗ §4.6–§4.7).
+# Customer funnel v2 (D-074, 2026-12-12): engaged / qualified_customer /
+# active_customer removed, subscriber renamed, mwr_ambassador appended —
+# see migration 0032 and DECISION_LOG D-074.
 FUNNEL_STAGES: list[dict[str, object]] = [
-    # Customer funnel — 10 stages (§2)
+    # Customer funnel — 8 stages (§2, D-074)
     {"funnel_type": "customer", "code": "visitor", "position": 1, "name_en": "Visitor", "name_ru": "Посетитель"},
-    {"funnel_type": "customer", "code": "subscriber", "position": 2, "name_en": "Subscriber", "name_ru": "Подписчик"},
-    {"funnel_type": "customer", "code": "engaged", "position": 3, "name_en": "Engaged", "name_ru": "Вовлечён"},
-    {"funnel_type": "customer", "code": "travel_interested", "position": 4, "name_en": "Travel Interested", "name_ru": "Интерес к путешествиям"},
-    {"funnel_type": "customer", "code": "membership_interested", "position": 5, "name_en": "Membership Interested", "name_ru": "Интерес к членству"},
-    {"funnel_type": "customer", "code": "qualified_customer", "position": 6, "name_en": "Qualified Customer", "name_ru": "Квалифицированный клиент"},
-    {"funnel_type": "customer", "code": "registration_pending", "position": 7, "name_en": "Registration Pending", "name_ru": "Регистрация ожидает"},
-    {"funnel_type": "customer", "code": "registered", "position": 8, "name_en": "Registered", "name_ru": "Зарегистрирован"},
-    {"funnel_type": "customer", "code": "active_customer", "position": 9, "name_en": "Active Customer", "name_ru": "Активный клиент"},
-    {"funnel_type": "customer", "code": "retained_customer", "position": 10, "name_en": "Retained Customer", "name_ru": "Удержанный клиент"},
+    {"funnel_type": "customer", "code": "subscriber", "position": 2, "name_en": "Channel Subscriber", "name_ru": "Подписчик канала"},
+    {"funnel_type": "customer", "code": "travel_interested", "position": 3, "name_en": "Travel Interested", "name_ru": "Интерес к путешествиям"},
+    {"funnel_type": "customer", "code": "membership_interested", "position": 4, "name_en": "Membership Interested", "name_ru": "Интерес к членству"},
+    {"funnel_type": "customer", "code": "registration_pending", "position": 5, "name_en": "Registration Pending", "name_ru": "Регистрация ожидает"},
+    {"funnel_type": "customer", "code": "registered", "position": 6, "name_en": "Registered", "name_ru": "Зарегистрирован"},
+    {"funnel_type": "customer", "code": "retained_customer", "position": 7, "name_en": "Retained Customer", "name_ru": "Удержанный клиент"},
+    {"funnel_type": "customer", "code": "mwr_ambassador", "position": 8, "name_en": "MWR Ambassador", "name_ru": "Амбассадор MWR"},
     # Partner funnel — 9 stages (§3)
     {"funnel_type": "partner", "code": "income_interested", "position": 1, "name_en": "Income Interested", "name_ru": "Интерес к доходу"},
     {"funnel_type": "partner", "code": "business_interested", "position": 2, "name_en": "Business Interested", "name_ru": "Интерес к бизнесу"},

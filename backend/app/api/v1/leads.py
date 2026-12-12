@@ -182,7 +182,14 @@ async def list_leads(
                 )
             )
         ).all()
-        stage_map = {uid: (code, name) for uid, code, name in stage_rows}
+        # A code that no longer exists in funnel_stages (D-074 removed
+        # stages) is displayed as "stage not set" (D-072), not as a raw
+        # code: drop rows where the reference join found no name.
+        stage_map = {
+            uid: (code, name)
+            for uid, code, name in stage_rows
+            if name is not None
+        }
 
     # Attribution (D-043 C9): the person's latest touch — source and
     # campaign are denormalized ON the touch row at touch time (D-015),

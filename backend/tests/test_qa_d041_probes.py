@@ -253,6 +253,7 @@ async def test_leadout_key_surface_no_extra_pii(client: httpx.AsyncClient) -> No
         "telegram_username", "email", "phone",  # D-057 (None without users:read)
         "source", "source_campaign", "qualified",
         "qualification_basis",  # D-043
+        "survey", "channel_subscribed",  # D-066 / D-068-D-069
     }
 
 

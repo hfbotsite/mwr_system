@@ -120,12 +120,12 @@ async def test_matrix_pair_counts_match_documentation(session) -> None:
     assert sum(counts.values()) == 59
 
 
-async def test_funnel_stages_seeded_10_plus_9(session) -> None:
-    """Reference data: customer funnel 10 stages, partner funnel 9 (ТЗ §4.6–§4.7)."""
+async def test_funnel_stages_seeded_8_plus_9(session) -> None:
+    """Reference data: customer funnel 8 stages (D-074), partner 9 (ТЗ §4.6–§4.7)."""
     stages = (
         (await session.execute(select(FunnelStage))).scalars().all()
     )
-    assert len(stages) == len(FUNNEL_STAGES) == 19
+    assert len(stages) == len(FUNNEL_STAGES) == 17
     customer = sorted(
         (s for s in stages if s.funnel_type == "customer"),
         key=lambda s: s.position,
@@ -135,19 +135,21 @@ async def test_funnel_stages_seeded_10_plus_9(session) -> None:
         key=lambda s: s.position,
     )
     assert [s.code for s in customer] == [
-        "visitor", "subscriber", "engaged", "travel_interested",
-        "membership_interested", "qualified_customer", "registration_pending",
-        "registered", "active_customer", "retained_customer",
+        "visitor", "subscriber", "travel_interested",
+        "membership_interested", "registration_pending",
+        "registered", "retained_customer", "mwr_ambassador",
     ]
     assert [s.code for s in partner] == [
         "income_interested", "business_interested", "qualified_partner_lead",
         "consultation_requested", "business_presentation", "registration_pending",
         "registered_partner", "partner_onboarding", "active_partner",
     ]
-    assert [s.position for s in customer] == list(range(1, 11))
+    assert [s.position for s in customer] == list(range(1, 9))
     assert [s.position for s in partner] == list(range(1, 10))
-    # Canonical RU names (BUSINESS_REQUIREMENTS §2–§3).
+    # Canonical RU names (BUSINESS_REQUIREMENTS §2–§3; D-074).
     assert customer[0].name_ru == "Посетитель"
-    assert customer[-1].name_ru == "Удержанный клиент"
+    assert customer[1].name_ru == "Подписчик канала"
+    assert customer[-2].name_ru == "Удержанный клиент"
+    assert customer[-1].name_ru == "Амбассадор MWR"
     assert partner[2].name_en == "Qualified Partner Lead"
     assert partner[2].name_ru == "Квалифицированный лид-партнёр"

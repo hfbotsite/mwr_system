@@ -119,8 +119,8 @@ class Lead(TimestampMixin, Base):
 class FunnelStage(Base):
     """Reference row of a funnel stage (BUSINESS_REQUIREMENTS §2–§3).
 
-    Seeded from ``app.models.seed.FUNNEL_STAGES``: customer funnel — 10
-    stages, partner funnel — 9 stages. Unique per (funnel_type, code).
+    Seeded from ``app.models.seed.FUNNEL_STAGES``: customer funnel — 8
+    stages (D-074), partner funnel — 9 stages. Unique per (funnel_type, code).
     """
 
     __tablename__ = "funnel_stages"

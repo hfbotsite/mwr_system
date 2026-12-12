@@ -163,12 +163,13 @@ async def test_b7_latest_record_wins(client: httpx.AsyncClient, session) -> None
     rows = (await client.get("/api/v1/leads", headers=bearer(owner["token"]))).json()
     row = next(r for r in rows if r["id"] == lead.json()["id"])
     assert row["stage_code"] == "subscriber"
-    assert row["stage_name_ru"] == "Подписчик"
+    assert row["stage_name_ru"] == "Подписчик канала"
 
 
 async def test_b7_unknown_stage_code(client: httpx.AsyncClient, session) -> None:
-    """Stage code without a funnel_stages row (inserted directly) →
-    stage_code set, stage_name_ru None."""
+    """Stage code without a funnel_stages row (inserted directly, e.g. a
+    D-074 removed stage) → shown as "stage not set" (D-072), not as a raw
+    code: stage_code/stage_name_ru are None for the lead row."""
     owner = await make_user(client, "qa-b7u-owner@example.com", role_codes=["owner"])
     person = await _person(session, "qa-b7-unknown@example.com")
     lead = await client.post(
@@ -183,7 +184,7 @@ async def test_b7_unknown_stage_code(client: httpx.AsyncClient, session) -> None
 
     rows = (await client.get("/api/v1/leads", headers=bearer(owner["token"]))).json()
     row = next(r for r in rows if r["id"] == lead.json()["id"])
-    assert row["stage_code"] == "ghost_stage"
+    assert row["stage_code"] is None
     assert row["stage_name_ru"] is None
 
 
@@ -236,6 +237,7 @@ async def test_b7_key_surface_13_keys(client: httpx.AsyncClient) -> None:
         "telegram_username", "email", "phone",  # D-057
     "source", "source_campaign", "qualified",
     "qualification_basis",
+        "survey", "channel_subscribed",  # D-066 / D-068-D-069
 }
     assert set(rows[0].keys()) == expected
-    assert len(expected) == 22  # + interests, consultation_open (D-052), contacts (D-057)
+    assert len(expected) == 24  # + interests, consultation_open (D-052), contacts (D-057), survey/channel_subscribed (D-066/D-069)
