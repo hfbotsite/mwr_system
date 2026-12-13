@@ -62,8 +62,13 @@ async def save_picks(
     if step == survey.FIRST and answers.get(survey.FIRST) != picks:
         # Another value chosen («На главную», then another answer): the
         # questions of the old branch were answered for it — they do not
-        # apply to the new one.
-        answers = {}
+        # apply to the new one. The D-075 onboarding markers (language,
+        # country) survive: the person is never asked them again.
+        answers = {
+            key: answers[key]
+            for key in (survey.LANGUAGE_STEP, survey.COUNTRY_STEP)
+            if key in answers
+        }
     if picks:
         answers[step] = picks
     else:

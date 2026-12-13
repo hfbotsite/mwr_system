@@ -56,6 +56,7 @@ from app.services.access import (
 )
 from app.models.audience import Intent, UserIntent
 from app.models.crm import Lead
+from app.models.geo import Country
 from app.bot.survey import answers_ru
 from app.models.identity import BotSurvey, TelegramAccount
 from app.services.names import resolve_user_names
@@ -236,6 +237,7 @@ async def _queue_rows(
     accounts = {}
     locales = {}
     countries = {}
+    country_names: dict[str, str] = {}
     if user_ids:
         for acc in (
             await session.execute(
@@ -255,6 +257,17 @@ async def _queue_rows(
         ).all():
             locales[uid] = locale
             countries[uid] = country
+    if any(countries.values()):
+        # D-075: the Russian names of the chosen countries (the queue is
+        # read by the staff in Russian; COUNTRY_MANAGEMENT.md reference).
+        for code, name in (
+            await session.execute(
+                select(Country.code, Country.name_ru).where(
+                    Country.code.in_({c for c in countries.values() if c})
+                )
+            )
+        ).all():
+            country_names[code] = name
     interests: dict[int, list[str]] = {}
     if user_ids:
         for uid, name, code in (
@@ -293,6 +306,7 @@ async def _queue_rows(
                 telegram_user_id=account.telegram_user_id if account else None,
                 locale=locales.get(row.user_id),
                 country_code=countries.get(row.user_id),
+                country_name=country_names.get(countries.get(row.user_id) or ""),
                 status=row.status,
                 summary=row.summary,
                 note=row.note,

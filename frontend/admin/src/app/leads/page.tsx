@@ -17,6 +17,9 @@ interface Lead {
   type: "personal" | "central";
   user_id: number | null;
   user_name?: string | null;
+  // D-075: the person's language and country (from the bot onboarding).
+  user_locale?: string | null;
+  user_country_name?: string | null;
   // D-052: interests chosen in the bot and an open consultation request.
   interests?: string[];
   consultation_open?: boolean;
@@ -705,6 +708,14 @@ export default function LeadsPage() {
                   <div className="flex flex-col gap-1">
                   {l.user_id ? (
                     <>
+                      {(l.user_locale || l.user_country_name) && (
+                        <span className="text-xs text-muted-foreground">
+                          {[
+                            l.user_locale ? `язык: ${l.user_locale.toUpperCase()}` : null,
+                            l.user_country_name ? `страна: ${l.user_country_name}` : null,
+                          ].filter(Boolean).join(" · ")}
+                        </span>
+                      )}
                       {l.consultation_open && (
                         <span className="w-fit rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-700 dark:text-amber-400">
                           Запросил консультацию

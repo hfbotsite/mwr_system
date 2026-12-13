@@ -16,6 +16,7 @@ type Consultation = {
   telegram_user_id?: number | null;
   locale?: string | null;
   country_code?: string | null;
+  country_name?: string | null;
   status: string;
   summary?: string | null;
   note?: string | null;
@@ -247,6 +248,11 @@ export default function ConsultationsPage() {
                         {c.locale && (
                           <div className="text-xs text-muted-foreground">
                             язык: {c.locale.toUpperCase()}
+                          </div>
+                        )}
+                        {c.country_name && (
+                          <div className="text-xs text-muted-foreground">
+                            страна: {c.country_name}
                           </div>
                         )}
                       </td>

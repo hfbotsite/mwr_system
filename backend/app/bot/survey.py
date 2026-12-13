@@ -5,13 +5,22 @@ the handlers in ``survey_handlers.py`` render it, ``survey_service.py``
 stores the answers. Every option carries a stable ``code`` (what is stored)
 and its RU / EN label (what is shown).
 
-Flow (owner's script):
-  value → (1 or 4) continent → city → companions → budget →
-          travel_interests → result
-        → (2 or 3) income_level → investment → training_form →
-          sales_attitude → payout_frequency → career_view → result
+Flow (owner's script; D-075 adds the onboarding gate before it):
+  language → country → value → (1 or 4) continent → city → companions →
+          budget → travel_interests → result
+                        → (2 or 3) income_level → investment →
+                          training_form → sales_attitude →
+                          payout_frequency → career_view → result
 Continents without package tours yet are stubs: the bot says the tours are
 coming soon and returns to the continent choice.
+
+D-075 (owner, 13.12.2026): /start asks the LANGUAGE and the COUNTRY before
+the value question — nobody skips them, so the profile carries the country
+for the Geo analytics and the CRM pages can show who came. The two answers
+are stored in the survey row (``LANGUAGE_STEP`` / ``COUNTRY_STEP``) as the
+onboarding marker and applied to the profile (``users.locale``,
+``users.country_code``); ``answers_ru`` skips them (the profile is the
+single source shown to the staff).
 
 Compliance (AGENTS.md invariants 4 and 7): the income questions ask the
 person about THEIR wishes; the bot itself names no income figures and
@@ -25,6 +34,11 @@ from typing import Optional
 RESULT = "result"
 FIRST = "value"
 TRAVEL_VALUES = ("v1", "v4")  # 1 and 4 → the travel branch
+# D-075: the onboarding answers (language → country) precede the value
+# question; their codes live in the survey answers as the marker that the
+# person went through the onboarding, and are applied to the profile.
+LANGUAGE_STEP = "language"
+COUNTRY_STEP = "country"
 
 # Owner (09.12.2026): the travel-interests question belongs to the travel
 # branch and follows the budget (it used to close the income branch).
@@ -374,6 +388,18 @@ TEXTS: dict[str, dict[str, str]] = {
         "ru": "Что представляет для вас наивысшую ценность? Выберите 1 пункт.",
         "en": "What matters most to you? Choose one option.",
     },
+    # D-075: the onboarding questions. The language one is shown BEFORE the
+    # language is known — one bilingual wording for both locales.
+    "q_language": {
+        "ru": "Выберите язык / Choose your language",
+        "en": "Выберите язык / Choose your language",
+    },
+    "pick_language": {
+        "ru": "Пожалуйста, выберите язык: «Русский» или «English».",
+        "en": "Пожалуйста, выберите язык: «Русский» или «English».",
+    },
+    "language_ru": {"ru": "Русский", "en": "Русский"},
+    "language_en": {"ru": "English", "en": "English"},
     # Owner (09.12.2026): a person who has not chosen anything is asked to
     # choose — the question stays on the screen with its buttons.
     "pick_one": {

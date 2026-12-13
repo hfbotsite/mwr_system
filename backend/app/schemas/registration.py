@@ -157,6 +157,9 @@ class ConsultationQueueOut(BaseModel):
     telegram_user_id: Optional[int] = None
     locale: Optional[str] = None
     country_code: Optional[str] = None
+    # D-075: the country in Russian for the queue (the staff reads RU);
+    # None while the person has not chosen a country in the bot.
+    country_name: Optional[str] = None
     status: str
     summary: Optional[str] = None
     note: Optional[str] = None

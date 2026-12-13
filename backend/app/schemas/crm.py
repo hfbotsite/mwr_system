@@ -111,6 +111,10 @@ class LeadOut(BaseModel):
     # Readability fields (D-041): resolved names and the assignee's team
     # names; None/[] for endpoints that return the bare ORM row.
     user_name: Optional[str] = None
+    # D-075: the person's language and country (the country name in
+    # Russian); None while the person has not gone through the onboarding.
+    user_locale: Optional[str] = None
+    user_country_name: Optional[str] = None
     assigned_user_name: Optional[str] = None
     assigned_user_teams: list[str] = []
     # Current stage of the lead's person in the CUSTOMER funnel (D-042):

@@ -27,6 +27,7 @@ from app.core.auth import (
 from app.core.db import get_session
 from app.models.crm import FunnelStage, Lead, UserFunnelStageHistory
 from app.models.audience import Intent, UserIntent
+from app.models.geo import Country
 from app.bot.survey import answers_ru
 from app.models.identity import BotSurvey, TelegramAccount, User
 from app.models.registration import Consultation
@@ -263,6 +264,34 @@ async def list_leads(
                 )
             ).scalars().all()
         )
+    # D-075: the language and the country of the person (the country name
+    # in Russian); the country comes from the bot onboarding (D-075) and
+    # feeds the Geo analytics.
+    profile_map: dict[int, tuple[Optional[str], Optional[str]]] = {}
+    if lead_user_ids:
+        profile_rows = (
+            await session.execute(
+                select(User.id, User.locale, User.country_code).where(
+                    User.id.in_(lead_user_ids)
+                )
+            )
+        ).all()
+        codes = {country for _, _, country in profile_rows if country}
+        country_names: dict[str, str] = {}
+        if codes:
+            country_names = dict(
+                (
+                    await session.execute(
+                        select(Country.code, Country.name_ru).where(
+                            Country.code.in_(codes)
+                        )
+                    )
+                ).all()
+            )
+        profile_map = {
+            uid: (locale, country_names.get(country) if country else None)
+            for uid, locale, country in profile_rows
+        }
     # D-057: the person's contact line (Telegram handle, email) — personal
     # data, resolved only for users:read holders.
     contacts: dict[int, dict[str, Optional[str]]] = {}
@@ -309,6 +338,12 @@ async def list_leads(
             created_at=lead.created_at,
             updated_at=lead.updated_at,
             user_name=names.get(lead.user_id) if lead.user_id else None,
+            user_locale=(
+                profile_map[lead.user_id][0] if lead.user_id in profile_map else None
+            ),
+            user_country_name=(
+                profile_map[lead.user_id][1] if lead.user_id in profile_map else None
+            ),
             assigned_user_name=(
                 names.get(lead.assigned_user_id) if lead.assigned_user_id else None
             ),

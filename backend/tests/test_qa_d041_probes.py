@@ -254,6 +254,7 @@ async def test_leadout_key_surface_no_extra_pii(client: httpx.AsyncClient) -> No
         "source", "source_campaign", "qualified",
         "qualification_basis",  # D-043
         "survey", "channel_subscribed",  # D-066 / D-068-D-069
+        "user_locale", "user_country_name",  # D-075
     }
 
 

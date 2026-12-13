@@ -31,7 +31,7 @@ from aiogram.types import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.bot import services
+from app.bot import services, survey, survey_service
 from app.bot.services import CountrySelectionError
 from app.bot.texts import MENU_LABELS, text
 from app.core.config import get_settings
@@ -209,6 +209,15 @@ async def _apply_country_choice(
                 reply_markup=_country_keyboard(locale, countries),
             )
             return
+        # D-075: the country answer is the second half of the onboarding
+        # marker in the survey row (the profile keeps the authoritative
+        # country_code for the Geo analytics).
+        row = await survey_service.get_survey(session, user.id)
+        if row is None:
+            row = await survey_service.start_survey(session, user.id)
+        await survey_service.save_picks(
+            session, row, survey.COUNTRY_STEP, [country.code], done=False
+        )
     display = saved.name_ru if locale == "ru" else saved.name_en
     await message.answer(text(locale, "country_changed", country=display))
     # D-066: back to the survey — the stored answer says where to continue.

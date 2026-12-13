@@ -25,6 +25,18 @@ BACK_ROW = ["⬅️ Назад"]  # under «На главную» on later scree
 NEXT_ROW = ["⬅️ Назад", "Далее ➡️"]  # a multi-select question: they halve the screen
 
 
+async def _onboarded(session, user_id: int) -> None:
+    """D-075: pre-fill the onboarding marker (language + country) so the
+    survey-specific tests are not diverted to the language question."""
+    row = await survey_service.start_survey(session, user_id)
+    await survey_service.save_picks(
+        session, row, survey.LANGUAGE_STEP, ["ru"], done=False
+    )
+    await survey_service.save_picks(
+        session, row, survey.COUNTRY_STEP, ["RU"], done=False
+    )
+
+
 class FakeState:
     """Minimal FSMContext stand-in."""
 
@@ -247,6 +259,7 @@ async def test_travel_branch_to_the_result_screen(
     async def press(label: str) -> None:
         await survey_handlers.on_survey_step(_msg(tg_id, label), state)
 
+    await _onboarded(session, user.id)
     await survey_handlers.resume(_msg(tg_id, "/start"), user, state)
     assert "наивысшую ценность" in sent[-1][0]
     assert [b.text for b in sent[-1][1].keyboard[-1]] == FIRST_ROW
@@ -321,6 +334,7 @@ async def test_travel_branch_to_the_result_screen(
 
     # A returning person is not asked again: the result screen comes back.
     sent.clear()
+    await _onboarded(session, user.id)
     await survey_handlers.resume(_msg(tg_id, "/start"), user, state)
     assert sent[-2][0] == survey.t("ru", "result")
 
@@ -332,6 +346,7 @@ async def test_income_branch_and_unknown_text(
     sent: list = []
     _wire(monkeypatch, session_factory, user, sent)
     state = FakeState()
+    await _onboarded(session, user.id)
     await survey_handlers.resume(_msg(tg_id, "/start"), user, state)
     await survey_handlers.on_survey_step(
         _msg(tg_id, "🤝 Окружение / общение / саморазвитие"), state
@@ -339,7 +354,7 @@ async def test_income_branch_and_unknown_text(
     assert "Желаемый уровень дохода" in sent[-1][0]
     async with session_factory() as check:
         row = await survey_service.get_survey(check, user.id)
-        assert row.answers == {"value": ["v3"]}
+        assert row.answers == {"value": ["v3"], survey.LANGUAGE_STEP: ["ru"], survey.COUNTRY_STEP: ["RU"]}  # D-075 markers kept
     await survey_handlers.on_survey_step(_msg(tg_id, "привет"), state)
     assert (
         "Желаемый уровень дохода" in sent[-1][0]
@@ -390,6 +405,7 @@ async def test_home_button_keeps_the_answers(monkeypatch, session, session_facto
     async def press(label: str) -> None:
         await survey_handlers.on_survey_step(_msg(tg_id, label), state)
 
+    await _onboarded(session, user.id)
     await survey_handlers.resume(_msg(tg_id, "/start"), user, state)
     await press(survey.STEPS["value"].options[3].ru)
     await press("🦁 Африка")
@@ -415,7 +431,7 @@ async def test_home_button_keeps_the_answers(monkeypatch, session, session_facto
     assert "Желаемый уровень дохода" in sent[-1][0]
     async with session_factory() as check:
         row = await survey_service.get_survey(check, user.id)
-        assert row.answers == {"value": ["v2"]}
+        assert row.answers == {"value": ["v2"], survey.LANGUAGE_STEP: ["ru"], survey.COUNTRY_STEP: ["RU"]}  # D-075 markers kept
 
 
 async def _feed(bot: Bot, dispatcher: Dispatcher, storage: MemoryStorage, tg_id: int, label: str):
@@ -447,6 +463,7 @@ async def test_booking_buttons_reach_their_handler_through_the_dispatcher(
     monkeypatch.setattr(handlers, "get_session_factory", lambda: session_factory)
 
     storage = MemoryStorage()
+    await _onboarded(session, user.id)
     dispatcher = Dispatcher(storage=storage)
     dispatcher.include_router(survey_handlers.router)
     dispatcher.include_router(handlers.router)
@@ -525,6 +542,7 @@ async def test_back_button_returns_to_the_previous_question(
     async def back() -> None:
         await survey_handlers.on_back_pressed(_msg(tg_id, "⬅️ Назад"), state)
 
+    await _onboarded(session, user.id)
     await survey_handlers.resume(_msg(tg_id, "/start"), user, state)
     await press("❤️ Любовь / семья / отношения")
     await press("🏯 Азия")
@@ -591,6 +609,7 @@ async def test_learn_more_press_is_stored_and_answers_with_the_channel(
     await session.commit()
     sent: list = []
     _wire(monkeypatch, session_factory, user, sent)
+    await _onboarded(session, user.id)
     await survey_handlers.resume(_msg(tg_id, "/start"), user, FakeState())
     # On the result screen the button is a callback, not a plain link:
     # a link would not tell the bot anything about the press.

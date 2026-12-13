@@ -238,6 +238,7 @@ async def test_b7_key_surface_13_keys(client: httpx.AsyncClient) -> None:
     "source", "source_campaign", "qualified",
     "qualification_basis",
         "survey", "channel_subscribed",  # D-066 / D-068-D-069
+        "user_locale", "user_country_name",  # D-075
 }
     assert set(rows[0].keys()) == expected
-    assert len(expected) == 24  # + interests, consultation_open (D-052), contacts (D-057), survey/channel_subscribed (D-066/D-069)
+    assert len(expected) == 26  # + interests, consultation_open (D-052), contacts (D-057), survey/channel_subscribed (D-066/D-069), language/country (D-075)

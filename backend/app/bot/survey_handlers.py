@@ -68,6 +68,13 @@ class SurveyStates(StatesGroup):
     zone = State()
 
 
+class OnboardingStates(StatesGroup):
+    """D-075: the language question that opens every first contact (the
+    country question reuses the general CountrySelection flow)."""
+
+    language = State()
+
+
 # ---------- keyboards ----------
 
 def _pack(labels: list[str]) -> list[list[str]]:
@@ -240,17 +247,115 @@ async def prompt_step(
 async def resume(message: Message, user: User, state: FSMContext) -> None:
     """Continue the person's survey: the current question, or the result
     screen when the survey is complete. A person without a survey starts
-    at the first question."""
+    at the first question. D-075: the language and the country are asked
+    first — nobody reaches the value question without them."""
     session_factory = get_session_factory()
     async with session_factory() as session:
         row = await survey_service.start_survey(session, user.id)
         step_code, answers = row.step, dict(row.answers or {})
+    if step_code == survey.RESULT and _onboarding_done(answers):
+        await state.set_state(None)
+        await send_result(message, user.locale)
+        return
+    if await _onboarding_gate(message, user, state, answers):
+        return
     if step_code == survey.RESULT:
+        # Defensive: the gate above has just been finished by the person
+        # (language → country) and the survey itself is already complete.
         await state.set_state(None)
         await send_result(message, user.locale)
         return
     await state.set_state(SurveyStates.step)
     await prompt_step(message, user.locale, step_code, answers)
+
+
+def _onboarding_done(answers: dict) -> bool:
+    """True when the person answered both onboarding questions (D-075)."""
+    return bool(answers.get(survey.LANGUAGE_STEP)) and bool(
+        answers.get(survey.COUNTRY_STEP)
+    )
+
+
+async def _onboarding_gate(
+    message: Message, user: User, state: FSMContext, answers: dict
+) -> bool:
+    """Ask the missing onboarding question (language, then country) and
+    report that the survey must not be shown yet."""
+    if not answers.get(survey.LANGUAGE_STEP):
+        await state.set_state(OnboardingStates.language)
+        await prompt_language(message)
+        return True
+    if not answers.get(survey.COUNTRY_STEP):
+        # The language is known but the country is not (the person restarted
+        # the bot between the two questions): the country list opens at once.
+        from app.bot.handlers import CountrySelection, prompt_country
+
+        await state.set_state(CountrySelection.waiting_country)
+        await prompt_country(message, user.locale)
+        return True
+    return False
+
+
+async def prompt_language(message: Message) -> None:
+    """D-075: the language question. The wording is one line for both
+    locales (the person's language is not known yet); the two buttons are
+    readable in either language."""
+    rows = [[survey.t("ru", "language_ru"), survey.t("en", "language_en")]]
+    await message.answer(
+        survey.t("ru", "q_language"),
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[
+                [KeyboardButton(text=btn) for btn in row] for row in rows
+            ],
+            resize_keyboard=True,
+        ),
+    )
+
+
+@router.message(StateFilter(OnboardingStates.language))
+async def on_onboarding_language(message: Message, state: FSMContext) -> None:
+    """A language button on the onboarding screen: the locale is applied
+    (profile) and stored in the survey answers (the onboarding marker),
+    then the country list opens."""
+    if message.from_user is None or message.text is None:
+        return
+    user = await _resolve_user(message.from_user.id)
+    if user is None:
+        await state.set_state(None)
+        return
+    wanted = plain(message.text).lower()
+    new_locale = {
+        survey.t("ru", "language_ru").lower(): "ru",
+        survey.t("en", "language_en").lower(): "en",
+        "ru": "ru",
+        "русский": "ru",
+        "en": "en",
+        "english": "en",
+    }.get(wanted)
+    if new_locale is None:
+        await prompt_language(message)
+        return
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        await change_language(session, user.id, new_locale)
+        row = await survey_service.start_survey(session, user.id)
+        await survey_service.save_picks(
+            session, row, survey.LANGUAGE_STEP, [new_locale], done=False
+        )
+    user.locale = new_locale
+    async with session_factory() as session:
+        row = await survey_service.get_survey(session, user.id)
+        answers = dict((row.answers if row else None) or {})
+    if answers.get(survey.COUNTRY_STEP):
+        # The country is already chosen (the person picked it before the
+        # language — e.g. through the «Сменить страну» button): do not ask
+        # it a second time (review P3 on D-075).
+        await resume(message, user, state)
+        return
+    from app.bot.handlers import CountrySelection, prompt_country
+
+    await state.set_state(CountrySelection.waiting_country)
+    await prompt_country(message, new_locale)
 
 
 async def _advance(message: Message, user: User, state: FSMContext) -> None:
@@ -317,6 +422,12 @@ async def on_survey_step(message: Message, state: FSMContext) -> None:
     if step_code == survey.RESULT:
         await resume(message, user, state)
         return
+    if not _onboarding_done(answers):
+        # D-075: the language and the country come before any survey
+        # question (a person whose dialog memory was lost mid-onboarding
+        # must not answer the value question first).
+        if await _onboarding_gate(message, user, state, answers):
+            return
     step = survey.STEPS[step_code]
     options = survey.step_options(step, answers)
     picks = list(answers.get(step_code) or [])
@@ -597,6 +708,12 @@ async def on_back_pressed(message: Message, state: FSMContext) -> None:
     session_factory = get_session_factory()
     async with session_factory() as session:
         row = await survey_service.start_survey(session, user.id)
+        answers = dict(row.answers or {})
+        if not _onboarding_done(answers):
+            # D-075 (review P2): «Назад» typed manually during the
+            # onboarding must not leave it.
+            await _onboarding_gate(message, user, state, answers)
+            return
         row = await survey_service.go_back(session, row)
         step_code, answers = row.step, dict(row.answers or {})
     if step_code == survey.RESULT:
@@ -620,6 +737,13 @@ async def on_home_pressed(message: Message, state: FSMContext) -> None:
     session_factory = get_session_factory()
     async with session_factory() as session:
         row = await survey_service.start_survey(session, user.id)
+        answers = dict(row.answers or {})
+        if not _onboarding_done(answers):
+            # D-075 (review P2): «На главную» is visible on the country
+            # keyboard during the onboarding — it must not open the value
+            # question before both markers exist.
+            await _onboarding_gate(message, user, state, answers)
+            return
         row = await survey_service.go_first(session, row)
         answers = dict(row.answers or {})
     await state.set_state(SurveyStates.step)
@@ -651,6 +775,15 @@ async def on_language_pressed(message: Message, state: FSMContext) -> None:
         from app.bot.handlers import prompt_country
 
         await prompt_country(message, new_locale)
+        return
+    session_factory = get_session_factory()
+    async with session_factory() as session:
+        row = await survey_service.get_survey(session, user.id)
+    if row is not None and not _onboarding_done(dict(row.answers or {})):
+        # D-075 (review P2): «RU / EN» typed while the onboarding is not
+        # finished — the onboarding continues in the new language instead
+        # of a bare confirmation that would drop the person out of it.
+        await resume(message, user, state)
         return
     await message.answer(
         text(new_locale, "language_changed"), reply_markup=base_keyboard(new_locale)
