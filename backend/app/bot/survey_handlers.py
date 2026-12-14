@@ -168,12 +168,15 @@ async def _public_channel_handle(locale: str) -> Optional[str]:
 
 
 async def send_result(message: Message, locale: str) -> None:
-    """The end of the survey (both branches): «Изучить подробности» (the
-    channel) and «Готов(а) к персональной консультации в Zoom»."""
+    """The end of the survey (both branches): «Подписаться на наш канал»
+    (the channel; D-076 renames the former «Изучить подробности») and
+    «Нужна персональная консультация». One message: the «На главную» hint
+    carries the inline buttons (D-076 removed the «Спасибо! Ваши ответы
+    сохранены» line, and Telegram allows one markup per message)."""
     rows: list[list[InlineKeyboardButton]] = []
     # D-068: a URL button would not tell the bot anything; the press is a
-    # callback, and the channel link is sent in the answer (the CRM counts
-    # the press as «Подписался на канал» — the owner's rule).
+    # callback, and the channel link is sent in the answer (the press is
+    # what the CRM counts as «Подписался на канал» — the owner's rule).
     handle = await _public_channel_handle(locale)
     if handle is not None:
         rows.append(
@@ -198,11 +201,8 @@ async def send_result(message: Message, locale: str) -> None:
             [InlineKeyboardButton(text=MINI_APP_LABEL[locale], url=mini_app_url)]
         )
     await message.answer(
-        survey.t(locale, "result"), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+        survey.t(locale, "home_hint"), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
     )
-    # Telegram carries one markup per message: the bottom button («На главную»)
-    # travels with the line after the screen.
-    await message.answer(survey.t(locale, "home_hint"), reply_markup=keyboard([], locale))
 
 
 async def prompt_step(

@@ -468,17 +468,18 @@ TEXTS: dict[str, dict[str, str]] = {
     },
     "next": {"ru": "Далее ➡️", "en": "Next ➡️"},
     "chosen": {"ru": "Выбрано:", "en": "Selected:"},
-    "result": {
-        "ru": "Спасибо! Ваши ответы сохранены.",
-        "en": "Thank you! Your answers have been saved.",
-    },
+    # D-076 (owner, 14.12.2026): the «Спасибо! Ваши ответы сохранены» line
+    # is removed — the result screen is the buttons only; they ride on the
+    # «На главную» hint message (Telegram allows one markup per message).
     "home_hint": {
         "ru": "Кнопка «На главную» возвращает к первому вопросу.",
         "en": "The “Home” button brings you back to the first question.",
     },
     # Telegram gives bot buttons no colours (09.12.2026, owner): the two
     # buttons of the result screen are told apart by an emoji accent.
-    "learn_more": {"ru": "🌸 Изучить подробности", "en": "🌸 Learn more"},
+    # D-076: the channel button is renamed («Изучить подробности» →
+    # «Подписаться на наш канал»); the press semantics are D-068/D-069.
+    "learn_more": {"ru": "🌸 Подписаться на наш канал", "en": "🌸 Subscribe to our channel"},
     # D-068: the button is answered with the channel link (the press is
     # what the CRM counts as «Подписался на канал»).
     "channel_link": {

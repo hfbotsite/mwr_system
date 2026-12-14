@@ -311,17 +311,17 @@ async def test_travel_branch_to_the_result_screen(
     await press("Фототуры")
     await press("Далее ➡️")
 
-    # The result screen: the channel link and the Zoom consultation.
-    body, markup = sent[-2]
-    assert body == survey.t("ru", "result")
+    # The result screen (D-076): ONE message — the «На главную» hint
+    # carries the inline buttons; the «Спасибо! Ваши ответы сохранены»
+    # line is removed by the owner's decision.
+    body, markup = sent[-1]
+    assert body == survey.t("ru", "home_hint")
     buttons = [b for row in markup.inline_keyboard for b in row]
     assert buttons[-1].text == "🌿 Нужна персональная консультация"
     # No channel in the test database: the channel button is absent here.
-    assert all(b.text != "🌸 Изучить подробности" for b in buttons)
-    assert survey.t("ru", "learn_more") == "🌸 Изучить подробности"
-    assert survey.t("en", "learn_more") == "🌸 Learn more"
-    # The bottom button travels with the line after the screen.
-    assert [b.text for b in sent[-1][1].keyboard[-1]] == HOME_ROW
+    assert all(b.text != survey.t("ru", "learn_more") for b in buttons)
+    assert survey.t("ru", "learn_more") == "🌸 Подписаться на наш канал"
+    assert survey.t("en", "learn_more") == "🌸 Subscribe to our channel"
     assert state.state is None
 
     async with session_factory() as check:
@@ -336,7 +336,7 @@ async def test_travel_branch_to_the_result_screen(
     sent.clear()
     await _onboarded(session, user.id)
     await survey_handlers.resume(_msg(tg_id, "/start"), user, state)
-    assert sent[-2][0] == survey.t("ru", "result")
+    assert sent[-1][0] == survey.t("ru", "home_hint")
 
 
 async def test_income_branch_and_unknown_text(
@@ -383,8 +383,9 @@ async def test_zoom_booking_screens_create_the_task(
     await survey_handlers.on_booking_step(_msg(tg_id, "15:00"), state)
     assert state.state == survey_handlers.SurveyStates.zone
     await survey_handlers.on_booking_step(_msg(tg_id, survey.zone_label(3, "ru")), state)
-    assert f"15:00 ({survey.zone_label(3, "ru")})" in sent[-3][0]
-    assert [b.text for b in sent[-3][1].keyboard[-1]] == HOME_ROW
+    # D-076: send_result emits one message, so the booked one is sent[-2].
+    assert f"15:00 ({survey.zone_label(3, "ru")})" in sent[-2][0]
+    assert [b.text for b in sent[-2][1].keyboard[-1]] == HOME_ROW
     async with session_factory() as check:
         task = await check.scalar(select(SchedulerTask))
         assert task.task_date == today + dt.timedelta(days=2)
@@ -480,7 +481,7 @@ async def test_booking_buttons_reach_their_handler_through_the_dispatcher(
     assert await storage.get_state(key) == "SurveyStates:zone", sent[-1][0]
     await _feed(bot, dispatcher, storage, tg_id, survey.zone_label(2, "en"))
     assert await storage.get_state(key) is None
-    assert "18:00 (" in sent[-3][0] and "UTC+02:00" in sent[-3][0], [m[0] for m in sent]
+    assert "18:00 (" in sent[-2][0] and "UTC+02:00" in sent[-2][0], [m[0] for m in sent]
     async with session_factory() as check:
         task = await check.scalar(select(SchedulerTask))
         assert (task.task_date, task.task_time) == (today + dt.timedelta(days=3), time(18, 0))
@@ -570,7 +571,7 @@ async def test_back_button_returns_to_the_previous_question(
     assert await state.get_state() == survey_handlers.SurveyStates.day
     await back()
     assert await state.get_state() is None
-    assert sent[-2][0] == survey.t("ru", "result")
+    assert sent[-1][0] == survey.t("ru", "home_hint")
 
 
 async def test_learn_more_press_is_stored_and_answers_with_the_channel(
@@ -615,8 +616,8 @@ async def test_learn_more_press_is_stored_and_answers_with_the_channel(
     # a link would not tell the bot anything about the press.
     learn = next(
         button
-        # The result screen is followed by a line carrying «На главную».
-        for row in sent[-2][1].inline_keyboard
+        # D-076: the buttons ride on the «На главную» hint message.
+        for row in sent[-1][1].inline_keyboard
         for button in row
         if button.text == survey.t("ru", "learn_more")
     )
