@@ -64,6 +64,7 @@ from app.schemas.content import (
     PublicationIn,
     PublicationListOut,
     PublicationOut,
+    PublicationSingleOut,
     SchedulerTaskIn,
     SchedulerTaskOut,
     SchedulerTaskPatch,
@@ -310,10 +311,65 @@ async def delete_publication(
     return {"deleted": item_id, "publication_ids": deleted}
 
 
+@router.get("/content/publications/{publication_id}",
+            response_model=PublicationSingleOut,
+            dependencies=[Depends(require_permission("content:read"))])
+async def get_publication(
+    publication_id: int,
+    session: AsyncSession = Depends(get_session),
+) -> PublicationSingleOut:
+    """One publication with its CURRENT status (D-077): the Studio modal
+    shows the buttons by this, not by the possibly stale list the page
+    was rendered with — the bot poller may have delivered the post in
+    between. ``pair_status`` is the status of the OTHER language's
+    approved publication of the same material (D-077 pair delivery)."""
+    publication = await session.get(ContentPublication, publication_id)
+    if publication is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Publication not found")
+    pair = await _other_language_pair(session, publication, approved_only=False)
+    return PublicationSingleOut(
+        **PublicationOut.model_validate(publication).model_dump(),
+        pair_id=pair.id if pair is not None else None,
+        pair_status=pair.status if pair is not None else None,
+    )
+
+
+async def _other_language_pair(
+    session: AsyncSession,
+    publication: ContentPublication,
+    approved_only: bool,
+) -> ContentPublication | None:
+    """The newest publication of the same material for the OTHER
+    language's channel (the RU post and its EN version, D-060/D-077)."""
+    channel = await session.get(PublishingChannel, publication.channel_id)
+    if channel is None:
+        return None
+    other_language = "en" if channel.language == "ru" else "ru"
+    conditions = [
+        ContentPublication.content_item_id == publication.content_item_id,
+        ContentPublication.id != publication.id,
+        PublishingChannel.language == other_language,
+        PublishingChannel.is_active.is_(True),
+        PublishingChannel.kind == "telegram",
+    ]
+    if approved_only:
+        conditions.append(ContentPublication.status == "approved")
+    return (
+        await session.execute(
+            select(ContentPublication)
+            .join(PublishingChannel, PublishingChannel.id == ContentPublication.channel_id)
+            .where(*conditions)
+            .order_by(ContentPublication.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
 @router.post("/content/publications/{publication_id}/deliver",
              dependencies=[Depends(require_permission("content:publish"))])
 async def deliver_publication_immediately(
     publication_id: int,
+    pair: bool = False,
     session: AsyncSession = Depends(get_session),
     session_factory=Depends(get_session_factory),
 ) -> dict:
@@ -322,7 +378,11 @@ async def deliver_publication_immediately(
     publication must be in status approved (a failed post is deleted and
     created anew, D-050). The
     response carries the row's REAL status: a row whose text no longer
-    matches the approved snapshot is `blocked` at delivery (D-048)."""
+    matches the approved snapshot is `blocked` at delivery (D-048).
+    D-077: with ``pair=true`` the OTHER language's approved publication
+    of the same material is delivered too (one click for RU and EN —
+    mirrors the pair approval); a missing or non-approved pair does not
+    fail the request — only this row is delivered."""
     publication = (
         await session.execute(
             select(ContentPublication).where(
@@ -335,6 +395,11 @@ async def deliver_publication_immediately(
             status.HTTP_404_NOT_FOUND,
             "Approved publication not found",
         )
+    pair_row = (
+        await _other_language_pair(session, publication, approved_only=True)
+        if pair
+        else None
+    )
     settings = get_settings()
     try:
         outcome = await deliver_publication_now(
@@ -342,8 +407,32 @@ async def deliver_publication_immediately(
         )
     except RuntimeError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    # D-077 (review): a pair-delivery error must not fail the whole
+    # response — the main row is already delivered by this point; the
+    # pair's real status is refreshed and the error is reported in `pair`.
+    pair_payload = None
+    if pair_row is not None:
+        pair_outcome = None
+        pair_error = None
+        try:
+            pair_outcome = await deliver_publication_now(
+                pair_row.id, session_factory, settings.bot_token
+            )
+        except Exception as exc:  # noqa: BLE001 — reported, not raised
+            pair_error = str(exc)[:255]
+        await session.refresh(pair_row)
+        pair_payload = {
+            "id": pair_row.id,
+            "status": pair_row.status,
+            "outcome": pair_outcome,
+            "error": pair_error,
+        }
     await session.refresh(publication)
-    return {"outcome": outcome, "status": publication.status}
+    return {
+        "outcome": outcome,
+        "status": publication.status,
+        "pair": pair_payload,
+    }
 
 
 @router.post("/content/generate",

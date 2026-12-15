@@ -837,10 +837,16 @@ export default function StudioPage() {
                     t.content_item_id === item.id && t.language === "en",
                 );
                 const choice = rowChannel[item.id] ?? "ru";
-                const ruPub = pubs.find(
-                  (p) =>
-                    channels.find((c) => c.id === p.channel_id)?.language === "ru",
-                );
+                // D-077: the modal opens the NEWEST publication of the
+                // language (collapsed rows are sorted by id ascending) —
+                // never a stale approved row of an older pair.
+                const lastForLang = (lang: "ru" | "en") => {
+                  const rows = pubs.filter(
+                    (p) => channels.find((c) => c.id === p.channel_id)?.language === lang,
+                  );
+                  return rows[rows.length - 1];
+                };
+                const ruPub = lastForLang("ru");
                 return (
                   <tr key={item.id} className="border-b">
                     <td className="p-3 font-medium">#{item.id}</td>
@@ -862,11 +868,7 @@ export default function StudioPage() {
                           className="font-medium text-primary underline-offset-2 hover:underline"
                           title="Предпросмотр публикации на английском языке (текст EN-перевода)"
                           onClick={() => {
-                            const enPub = pubs.find(
-                              (p) =>
-                                channels.find((c) => c.id === p.channel_id)
-                                  ?.language === "en",
-                            );
+                            const enPub = lastForLang("en");
                             void openPreview(item.id, "en", enPub?.id ?? 0, enPub?.status ?? "no-publication");
                           }}
                         >

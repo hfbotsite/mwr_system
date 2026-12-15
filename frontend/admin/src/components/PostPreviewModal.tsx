@@ -34,6 +34,17 @@ interface Asset {
   file_key: string;
 }
 
+// The same RU labels the Studio lists use; the modal shows the live
+// status so the person always sees the real state (D-077).
+const STATUS_RU: Record<string, string> = {
+  approved: "одобрено",
+  pending: "ожидает решения",
+  published: "опубликовано",
+  failed: "ошибка доставки",
+  blocked: "заблокировано",
+  rejected: "отклонено",
+};
+
 function autolink(text: string, mwrRefUrl?: string | null) {
   // D-044: «MWR Life» mentions render as links hidden behind the words
   // (mirrors the Telegram text_link entity), URLs stay plain autolinks.
@@ -92,6 +103,15 @@ export default function PostPreviewModal({
   const [hasVideo, setHasVideo] = useState(false);  // D-061
   const [mwrRefUrl, setMwrRefUrl] = useState<string | null>(null);
   const [status, setStatus] = useState(pubStatus);
+  // D-077: the live status of the row and of its other-language pair.
+  // The list the page was rendered with may already be stale: the bot
+  // poller delivers approved posts in the background, so the «Отправить
+  // сейчас» button must be decided by the CURRENT server status.
+  const [pairStatus, setPairStatus] = useState<string | null>(null);
+  // D-077 (review): the action buttons are hidden until the live status
+  // has settled — a click into the stale view could approve an already
+  // approved row or miss the pair flag of the delivery.
+  const [statusLoaded, setStatusLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canPublish = usePermission("content:publish");
@@ -160,21 +180,63 @@ export default function PostPreviewModal({
      
   }, [itemId, lang, fallbackTitle]);
 
+  async function refreshStatus() {
+    if (pubId <= 0) {
+      setStatusLoaded(true);
+      return;
+    }
+    try {
+      const row = await apiFetch<{
+        status: string;
+        pair_id: number | null;
+        pair_status: string | null;
+      }>(`/api/v1/content/publications/${pubId}`);
+      setStatus(row.status);
+      setPairStatus(row.pair_status);
+      setError(null);
+    } catch {
+      /* the row may be gone (deleted material): keep the current view */
+    } finally {
+      setStatusLoaded(true);
+    }
+  }
+
+  useEffect(() => {
+    void refreshStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pubId]);
+
   async function doAction(action: "approve" | "deliver" | "reject") {
     setBusy(true);
     try {
-      const res = await apiFetch<{ status?: string } | null>(
-        `/api/v1/content/publications/${pubId}/${action}`,
+      const res = await apiFetch<
+        { status?: string; pair?: { status: string } | null } | null
+      >(
+        `/api/v1/content/publications/${pubId}/${action}${
+          action === "deliver" && pairStatus === "approved" ? "?pair=true" : ""
+        }`,
         { method: "POST" },
       );
-      if (action === "approve") setStatus("approved");
+      if (action === "approve") {
+        setStatus("approved");
+        // The other language's pending row may have been approved by this
+        // request (the pair) — re-read the live statuses.
+        await refreshStatus();
+      }
       // The server reports the row's real status: a post whose text was
       // edited after approval is blocked at delivery, not published.
-      if (action === "deliver" && res?.status) setStatus(res.status);
+      if (action === "deliver" && res?.status) {
+        setStatus(res.status);
+        if (res.pair?.status) setPairStatus(res.pair.status);
+      }
       if (action === "reject") setStatus("rejected");
       onChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "ошибка");
+      // The action failed (e.g. the row is no longer approved — the bot
+      // delivered it in between): re-read the live status so the buttons
+      // reflect reality instead of staying stuck.
+      await refreshStatus();
     } finally {
       setBusy(false);
     }
@@ -221,7 +283,15 @@ export default function PostPreviewModal({
           (последние загруженные — первыми, до 10). Если фото не загрузилось
           — публикация уйдёт текстом или failed.
         </div>
-        {canPublish && pubId > 0 && (
+        {pubId > 0 && (
+          <div className="mt-2 text-xs text-muted-foreground">
+            Статус: {STATUS_RU[status] ?? status}
+            {pairStatus === "approved" && status !== "approved" && (
+              <> · вторая языковая версия: одобрена, ждёт доставки</>
+            )}
+          </div>
+        )}
+        {canPublish && pubId > 0 && statusLoaded && (
           <div className="mt-2 flex gap-2">
             {status === "pending" && (
               <>
@@ -246,10 +316,16 @@ export default function PostPreviewModal({
               <button
                 className="rounded-full bg-primary px-3 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
                 disabled={busy}
-                title="Отправить пост в Telegram немедленно (требуется BOT_TOKEN)."
+                title={
+                  pairStatus === "approved"
+                    ? "Отправить русскую и английскую публикации сейчас (требуется BOT_TOKEN)."
+                    : "Отправить пост в Telegram немедленно (требуется BOT_TOKEN)."
+                }
                 onClick={() => void doAction("deliver")}
               >
-                Отправить сейчас
+                {pairStatus === "approved"
+                  ? "Отправить сейчас (RU и EN)"
+                  : "Отправить сейчас"}
               </button>
             )}
           </div>

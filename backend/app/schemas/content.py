@@ -183,6 +183,15 @@ class PublicationListOut(BaseModel):
     items: list[PublicationOut]
 
 
+class PublicationSingleOut(PublicationOut):
+    """One publication with its CURRENT status plus the other language's
+    pair (D-077): the Studio modal shows the action buttons by this live
+    status, not by the possibly stale list the page was rendered with."""
+
+    pair_id: int | None = None
+    pair_status: str | None = None
+
+
 class IngestOut(BaseModel):
     sources: list[dict]
 
