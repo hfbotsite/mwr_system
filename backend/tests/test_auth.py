@@ -216,6 +216,7 @@ async def test_auth_me_returns_roles_and_permissions(
             "notifications:send",
             "content:read", "content:manage", "content:publish",
             "analytics:read",
+            "ai_pipeline:manage",  # D-079
         ]
     )
 

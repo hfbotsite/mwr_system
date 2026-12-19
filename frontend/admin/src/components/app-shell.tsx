@@ -61,6 +61,7 @@ const NAV_GROUPS: {
     items: [
       { href: "/content", key: "nav_content" },
       { href: "/studio", key: "nav_studio" },
+      { href: "/ai-publishing", key: "nav_ai_publishing" },
     ],
   },
   {

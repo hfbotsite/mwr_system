@@ -33,7 +33,7 @@ async def test_seed_exactly_seven_system_roles(session) -> None:
 
 
 async def test_seed_permission_matrix(session) -> None:
-    """RBAC matrix v7 (MVP-009, ROLES_AND_PERMISSIONS.md): 22 permissions."""
+    """RBAC matrix (ROLES_AND_PERMISSIONS.md): 23 permissions (D-079 adds ai_pipeline:manage)."""
     roles = {r.code: r for r in (await session.execute(select(Role))).scalars()}
     expected = {
         "owner": {
@@ -46,6 +46,7 @@ async def test_seed_permission_matrix(session) -> None:
             "notifications:send",
             "content:read", "content:manage", "content:publish",
             "analytics:read",
+            "ai_pipeline:manage",  # D-079, owner-only
         },
         "team_manager": {
             "roles:read", "users:read",
@@ -87,6 +88,7 @@ async def test_seed_permission_matrix(session) -> None:
         "notifications:send",
         "content:read", "content:manage", "content:publish",
         "analytics:read",
+        "ai_pipeline:manage",  # D-079
     }
 
 

@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # Scheduled ingestion (MVP-011): seconds between automatic RSS ingestion
     # cycles in the bot process; 0 disables the scheduler (manual ingest only).
     ingest_interval_seconds: int = 0
+    # D-079: the AI publishing pipeline loop inside the API process.
+    # 0 = disabled (tests and local runs without the conveyor).
+    ai_pipeline_poll_seconds: int = 0
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),

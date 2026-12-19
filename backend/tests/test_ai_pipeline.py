@@ -1,0 +1,485 @@
+"""D-079 (owner, 19.12.2026): the AI publishing pipeline.
+
+* the owner-only settings/sources/run API;
+* the full manual run with a fake LLM adapter, a fake source preview and
+  a fake bot: both channels publish through the REAL gates and deliver;
+* honest failures: gate-blocked text, dead LLM, empty sources;
+* the topic of the day follows the content-model deficit (D-078).
+"""
+
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from app.core.config import get_settings
+from app.core.db import get_session_factory
+from app.main import app
+from app.models.ai_pipeline import AiPipelineSettings, AiRun, AiRunStep, AiSource
+from app.models.content import (
+    ContentItem,
+    ContentPublication,
+    ContentTranslation,
+    MediaAsset,
+    PublishingChannel,
+)
+from conftest import PROTECTED
+from test_api_roles_users import bearer
+from test_bot_offline_d046 import FAKE_BOT_TOKEN, _FakeTelegramBot
+
+CLEAN_SOURCE_TEXT = (
+    "Отличный обзор направления Мальдивы: отели, курорты и отдых на "
+    "островах, маршруты и идеи для отпуска. Планируйте каникулы заранее."
+)
+
+
+async def make_user(client, email, role_codes):
+    res = await client.post(
+        "/api/v1/users",
+        json={"email": email, "password": "Strong-pass-1", "role_codes": role_codes},
+        headers=PROTECTED,
+    )
+    assert res.status_code == 201, res.text
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "Strong-pass-1"},
+    )
+    assert login.status_code == 200, login.text
+    return {"token": login.json()["access_token"], **login.json()}
+
+
+class _FakeAdapter:
+    """The LLM adapter stand-in: generation and translation without a
+    network."""
+
+    def __init__(self, body: str = None, fail: bool = False):
+        self.body = body or (
+            "Мальдивы, которые стоит увидеть\n\nКороткий обзор отелей и "
+            "направлений сезона: курорты, маршруты и идеи отпуска.\n\n"
+            "Материал подготовлен независимым дистрибьютором MWR Life."
+        )
+        self.fail = fail
+
+    async def generate(self, prompt, language):
+        if self.fail:
+            from app.services.llm import LLMError
+
+            raise LLMError("provider down")
+        title, _, text = self.body.partition("\n\n")
+        return {"title": title, "text": text, "tokens": 10}
+
+    async def translate(self, text, source_language, target_language):
+        return {"translation": f"[{target_language}] {text}", "tokens": 5}
+
+
+class _PreviewResponse:
+    def __init__(self, html: str = "", status_code: int = 200, content: bytes = b""):
+        self.text = html
+        self.content = content
+        self.status_code = status_code
+        self.headers: dict = {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    async def aiter_bytes(self, chunk_size: int = 65536):
+        yield self.content
+
+
+_PREVIEW_HTML = """
+<div class="tgme_widget_message" data-post="mwr_life_official/111">
+  <div class="tgme_widget_message_text js-message_text" dir="auto">
+    Обзор направления Мальдивы: отели, курорты и отдых.
+    <a href="https://example.com/x">ссылка</a>
+  </div>
+  <div class="tgme_widget_message_photo_wrap" style='background-image:url("https://cdn4.telesco.pe/file/photo1")'></div>
+</div>
+<div class="tgme_widget_message" data-post="mwr_life_official/112">
+  <div class="tgme_widget_message_text js-message_text" dir="auto">Короткое.</div>
+</div>
+"""
+
+
+@pytest.fixture
+def fake_conveyor(monkeypatch, session_factory):
+    """Fake LLM adapter, fake Telegram preview, fake bot, no network."""
+    from app.services import ai_pipeline as pipeline
+    from app.services import llm as llm_module
+
+    monkeypatch.setattr(get_settings(), "bot_token", FAKE_BOT_TOKEN)
+    monkeypatch.setattr(llm_module, "get_llm_adapter", lambda: _FakeAdapter())
+    monkeypatch.setattr("aiogram.Bot", _FakeTelegramBot)
+
+    async def fake_get(self, url, **kwargs):
+        if "telesco.pe/file/photo" in url:
+            return _PreviewResponse(content=bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"fakejpegdata")
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    class _FakeStream:
+        def __init__(self, resp) -> None:
+            self._resp = resp
+
+        async def __aenter__(self):
+            return self._resp
+
+        async def __aexit__(self, *args):
+            return False
+
+    def fake_stream(self, method, url, **kwargs):
+        if "telesco.pe/file/photo" in url:
+            return _FakeStream(
+                _PreviewResponse(content=bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"fakejpegdata")
+            )
+        return _FakeStream(_PreviewResponse(_PREVIEW_HTML))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "stream", fake_stream)
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    yield
+    app.dependency_overrides.pop(get_session_factory, None)
+
+
+async def _channels(session):
+    """The two telegram channels the pipeline delivers to (created once)."""
+    rows = (
+        await session.execute(
+            select(PublishingChannel).where(PublishingChannel.kind == "telegram")
+        )
+    ).scalars().all()
+    by_lang = {ch.language: ch for ch in rows}
+    if "ru" not in by_lang:
+        ch = PublishingChannel(
+            code="tg_pipe_ru", chat_id="@pipe_ru", language="ru", kind="telegram",
+            is_active=True,
+        )
+        session.add(ch)
+        await session.commit()
+        await session.refresh(ch)
+        by_lang["ru"] = ch
+    if "en" not in by_lang:
+        ch = PublishingChannel(
+            code="tg_pipe_en", chat_id="@pipe_en", language="en", kind="telegram",
+            is_active=True,
+        )
+        session.add(ch)
+        await session.commit()
+        await session.refresh(ch)
+        by_lang["en"] = ch
+    return by_lang
+
+
+# ---------- RBAC and settings ----------
+
+
+async def test_settings_owner_only_and_defaults(client, session) -> None:
+    owner = await make_user(client, "pipe-owner@example.com", role_codes=["owner"])
+    partner = await make_user(client, "pipe-partner@example.com", role_codes=["partner"])
+
+    # partner has NO content:read → even viewing the settings is denied
+    read = await client.get(
+        "/api/v1/ai-pipeline/settings", headers=bearer(partner["token"])
+    )
+    assert read.status_code == 403
+    patch = await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"enabled": True},
+        headers=bearer(partner["token"]),
+    )
+    assert patch.status_code == 403
+
+    ok = await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"enabled": True, "publish_from_local": "11:00",
+              "publish_to_local": "14:00", "diversity_days": 14},
+        headers=bearer(owner["token"]),
+    )
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body == {
+        "enabled": True,
+        "publish_from_local": "11:00",
+        "publish_to_local": "14:00",
+        "diversity_days": 14,
+        "planned_at_utc": None,
+    }
+    bad = await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"publish_from_local": "25:99"},
+        headers=bearer(owner["token"]),
+    )
+    assert bad.status_code == 422
+
+
+async def test_sources_crud_and_conflicts(client) -> None:
+    owner = await make_user(client, "pipe-src@example.com", role_codes=["owner"])
+    created = await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "@mwr_life_official",
+              "label": "Официальный канал MWR Life", "language": "en"},
+        headers=bearer(owner["token"]),
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["handle"] == "mwr_life_official"
+    duplicate = await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "mwr_life_official"},
+        headers=bearer(owner["token"]),
+    )
+    assert duplicate.status_code == 409
+    bad_kind = await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "facebook", "handle": "x"},
+        headers=bearer(owner["token"]),
+    )
+    assert bad_kind.status_code == 422
+    partner = await make_user(client, "pipe-src2@example.com", role_codes=["partner"])
+    denied = await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "other"},
+        headers=bearer(partner["token"]),
+    )
+    assert denied.status_code == 403
+    listing = await client.get(
+        "/api/v1/ai-pipeline/sources", headers=bearer(owner["token"])
+    )
+    assert listing.status_code == 200
+    assert len(listing.json()) == 1
+
+
+def test_parse_telegram_preview() -> None:
+    from app.services.ai_pipeline import parse_telegram_preview
+
+    items = parse_telegram_preview(_PREVIEW_HTML, "mwr_life_official")
+    assert len(items) == 2
+    first = items[0]
+    assert first["message_id"] == "111"
+    assert "Мальдивы" in first["text"]
+    assert first["photos"] == ["https://cdn4.telesco.pe/file/photo1"]
+    assert items[1]["text"] == "Короткое."
+
+
+async def test_pick_topic_follows_the_deficit(session) -> None:
+    from app.services.ai_pipeline import pick_topic
+
+    ch = PublishingChannel(
+        code="tg_pick", chat_id="@pick", language="ru", kind="telegram", is_active=True
+    )
+    session.add(ch)
+    now = datetime.now(timezone.utc)
+    specs = [("destinations", 8), ("travel_advantage", 5), ("partnership", 1)]
+    items = []
+    for topic, n in specs:
+        for i in range(n):
+            items.append(ContentItem(
+                title=f"{topic}-{i}", body_text="x", topic=topic, language="ru",
+                external_url=f"https://example.com/pick-{topic}-{i}",
+            ))
+    session.add_all(items)
+    await session.commit()
+    for it in items:
+        await session.refresh(it)
+    session.add_all([
+        ContentPublication(content_item_id=it.id, channel_id=ch.id, mode="auto",
+                           status="published", published_at=now)
+        for it in items
+    ])
+    await session.commit()
+    # partnership delivered 1 of 14 → the largest gap against the 35% target
+    assert await pick_topic(session) == "partnership"
+
+
+async def test_manual_run_publishes_and_delivers_both_channels(
+    client, session, session_factory, fake_conveyor
+) -> None:
+    await _channels(session)
+    owner = await make_user(client, "pipe-run@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "mwr_life_official",
+              "label": "MWR Life official", "language": "en",
+              "usage_mode": "text_media"},
+        headers=bearer(owner["token"]),
+    )
+    run_res = await client.post(
+        "/api/v1/ai-pipeline/run", headers=bearer(owner["token"])
+    )
+    assert run_res.status_code == 200, run_res.text
+    run = run_res.json()
+    assert run["status"] == "success", run  # error: see body
+    assert run["topic"] == "destinations"  # no publications yet → first target
+    steps = {s["step"]: s["status"] for s in run["steps"]}
+    assert steps == {
+        "topic": "ok", "source": "ok", "generate": "ok", "media": "ok",
+        "publish": "ok", "deliver": "ok",
+    }
+    # the RU item with the EN translation, source media confirmed
+    item = (
+        await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
+    ).scalars().first()
+    assert item is not None and item.topic == "destinations"
+    assert "Мальдивы" in item.title  # the fake adapter writes it into the title
+    translation = (
+        await session.execute(
+            select(ContentTranslation).where(
+                ContentTranslation.content_item_id == item.id,
+                ContentTranslation.language == "en",
+            )
+        )
+    ).scalar_one()
+    assert translation.body_text.startswith("[en]")
+    assets = (
+        await session.execute(
+            select(MediaAsset).where(MediaAsset.content_item_id == item.id)
+        )
+    ).scalars().all()
+    assert len(assets) == 1 and assets[0].rights_status == "confirmed"
+    assert "approved AI source" in (assets[0].rights_note or "")
+    # both publications delivered
+    pubs = (
+        await session.execute(
+            select(ContentPublication).where(
+                ContentPublication.content_item_id == item.id
+            )
+        )
+    ).scalars().all()
+    assert sorted(p.status for p in pubs) == ["published", "published"]
+
+
+async def test_empty_sources_fail_the_run_honestly(
+    client, session, session_factory, fake_conveyor
+) -> None:
+    await _channels(session)
+    from app.services.ai_pipeline import run_pipeline
+
+    async with session_factory() as db:
+        run = await run_pipeline(session_factory, trigger="manual")
+        assert run.status == "failed"
+        assert "источник" in (run.error or "")
+        steps = (
+            await session.execute(select(AiRunStep).where(AiRunStep.run_id == run.id))
+        ).scalars().all()
+        assert steps[-1].step == "source" and steps[-1].status == "error"
+        pubs = (await session.execute(select(ContentPublication))).scalars().all()
+        assert pubs == []
+
+
+async def test_llm_failure_fails_the_run_honestly(
+    client, session, session_factory, monkeypatch
+) -> None:
+    await _channels(session)
+    from app.services import llm as llm_module
+
+    owner = await make_user(client, "pipe-llm@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "mwr_life_official"},
+        headers=bearer(owner["token"]),
+    )
+
+    async def fake_get(self, url, **kwargs):
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(llm_module, "get_llm_adapter", lambda: _FakeAdapter(fail=True))
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    try:
+        res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "failed"
+        assert "provider down" in (body["error"] or "")
+        step_map = {s["step"]: s["status"] for s in body["steps"]}
+        assert step_map["generate"] == "error"
+        pubs = (await session.execute(select(ContentPublication))).scalars().all()
+        assert pubs == []
+    finally:
+        app.dependency_overrides.pop(get_session_factory, None)
+
+
+async def test_gate_blocked_pair_blocks_both_and_fails(
+    client, session, session_factory, monkeypatch
+) -> None:
+    """Review P2: when one language's publication is gate-blocked, the
+    approved sibling must be blocked too (the bot poller would otherwise
+    deliver it; a same-day retry would double-post one language)."""
+    from app.services import llm as llm_module
+
+    await _channels(session)
+    owner = await make_user(client, "pipe-gate@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "mwr_life_official",
+              "usage_mode": "text_only"},
+        headers=bearer(owner["token"]),
+    )
+
+    class _BadAdapter(_FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__(
+                body=(
+                    "Гарантированный доход без усилий\n\nПассивный доход "
+                    "каждый день. Материал подготовлен независимым "
+                    "дистрибьютором MWR Life."
+                )
+            )
+
+    async def fake_get(self, url, **kwargs):
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(llm_module, "get_llm_adapter", lambda: _BadAdapter())
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    try:
+        res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "failed"
+        assert "гейт" in (body["error"] or "")
+        pubs = (await session.execute(select(ContentPublication))).scalars().all()
+        assert pubs, "publications must exist"
+        assert all(p.status == "blocked" for p in pubs), [
+            (p.status, p.blocked_reason) for p in pubs
+        ]
+    finally:
+        app.dependency_overrides.pop(get_session_factory, None)
+
+
+async def test_delivery_outcome_failure_is_not_success(
+    client, session, session_factory, monkeypatch
+) -> None:
+    """Review P2: the delivery loop reports Telegram failures in its
+    outcome dict — the run must be failed, not green."""
+    from app.services import ai_pipeline as pipeline
+    from app.services import llm as llm_module
+
+    await _channels(session)
+    owner = await make_user(client, "pipe-dlv@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "mwr_life_official",
+              "usage_mode": "text_only"},
+        headers=bearer(owner["token"]),
+    )
+
+    async def fake_get(self, url, **kwargs):
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    async def fake_deliver(publication_id, session_factory_, token):
+        return {"delivered": 0, "failed": 1}
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(llm_module, "get_llm_adapter", lambda: _FakeAdapter())
+    monkeypatch.setattr(pipeline, "deliver_publication_now", fake_deliver)
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    try:
+        res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "failed", body
+        assert "доставка" in (body["error"] or "") or "не доставлено" in (body["error"] or "")
+    finally:
+        app.dependency_overrides.pop(get_session_factory, None)

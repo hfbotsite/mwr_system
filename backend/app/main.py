@@ -47,6 +47,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     validate_security_settings(settings)
 
     docs_enabled = settings.app_env == "dev"
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        # D-079: the AI publishing pipeline loop lives in the API process
+        # (0 = disabled — the default for tests and bare local runs; the
+        # deployment sets AI_PIPELINE_POLL_SECONDS in .env).
+        loop_task = None
+        if settings.ai_pipeline_poll_seconds > 0:
+            import asyncio
+
+            from app.core.db import get_session_factory
+            from app.services.ai_pipeline import ai_pipeline_loop
+
+            loop_task = asyncio.create_task(
+                ai_pipeline_loop(get_session_factory())
+            )
+        yield
+        if loop_task is not None:
+            loop_task.cancel()
+            import contextlib
+
+            with contextlib.suppress(asyncio.CancelledError):
+                await loop_task
+
     app = FastAPI(
         title="TGI Backend",
         version="0.1.0",
@@ -54,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,
         openapi_url="/openapi.json" if docs_enabled else None,
+        lifespan=lifespan,
     )
 
     # Public: no authentication

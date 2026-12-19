@@ -1,5 +1,6 @@
 """ORM models package. Importing it registers all tables on Base.metadata."""
 
+from app.models.ai_pipeline import AiPipelineSettings, AiRun, AiRunStep, AiSource
 from app.models.audience import AiResult, Intent, UserIntent
 from app.models.base import Base, TimestampMixin
 from app.models.content import (

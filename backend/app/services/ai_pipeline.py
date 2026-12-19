@@ -1,0 +1,778 @@
+"""D-079 (owner, 19.12.2026): the AI publishing pipeline service.
+
+One run per day: pick the deficit category of the channel content model
+(D-078 40/25/35), gather a fresh item from an owner-approved source
+(Telegram public previews t.me/s/<handle>; D-009 closed by the registry),
+generate the RU post with the LLM adapter (D-008) inside the Telegram
+limits (D-049), translate to EN, download source media (rights confirmed
+by the owner's source approval, D-079), create the RU+EN publications
+through the SAME compliance gates (request_publication, mode auto) and
+deliver the pair at a random moment inside the owner's time range
+(Moscow local, UTC+3) — reusing deliver_publication_now (D-077).
+
+The owner only toggles the pipeline. Every step is journalled into
+ai_run_steps; a failed step stops the run honestly — no gate bypasses.
+"""
+
+import asyncio
+import logging
+import random
+import re
+from urllib.parse import urlparse
+from datetime import date, datetime, time, timedelta, timezone
+from html import unescape
+from typing import Any, Optional
+
+import httpx
+from sqlalchemy import func, select, update as sa_update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.ai_pipeline import AiPipelineSettings, AiRun, AiRunStep, AiSource
+from app.models.content import (
+    ContentItem,
+    ContentPublication,
+    ContentTranslation,
+    MediaAsset,
+    PublishingChannel,
+)
+from app.services.content import (
+    ATTRIBUTION_MARKERS,
+    CHANNEL_CONTENT_TARGETS,
+    LEGACY_TOPIC_BUCKET,
+    TOPIC_KEYWORDS,
+    deliver_publication_now,
+    request_publication,
+)
+from app.services.media_storage import (
+    save_media_file,
+    sniff_media_magic,
+    sniff_video_magic,
+)
+
+logger = logging.getLogger(__name__)
+
+# Moscow wall-clock time (no DST since 2011).
+MSK = timezone(timedelta(hours=3))
+
+ATTRIBUTION_LINE = "Материал подготовлен независимым дистрибьютором MWR Life."
+TELEGRAM_CAPTION_LIMIT = 1024
+TELEGRAM_TEXT_LIMIT = 4096
+MAX_PHOTOS = 10
+MAX_VIDEO_BYTES = 50 * 1024 * 1024
+
+
+# ---------- settings ----------
+
+
+async def get_settings_row(session: AsyncSession) -> AiPipelineSettings:
+    row = await session.get(AiPipelineSettings, 1)
+    if row is None:
+        row = AiPipelineSettings(id=1)
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+    return row
+
+
+def _window_utc(row: AiPipelineSettings) -> tuple[time, time]:
+    """The owner's Moscow-local range converted to UTC times."""
+    from_local = datetime.combine(date(2000, 1, 1), row.publish_from_local, MSK)
+    to_local = datetime.combine(date(2000, 1, 1), row.publish_to_local, MSK)
+    return (
+        from_local.astimezone(timezone.utc).time(),
+        to_local.astimezone(timezone.utc).time(),
+    )
+
+
+# ---------- topic of the day (content model balancing) ----------
+
+
+def _bucket_of(topic: Optional[str]) -> Optional[str]:
+    if topic is None:
+        return None
+    buckets = {row["category"] for row in CHANNEL_CONTENT_TARGETS}
+    if topic in buckets:
+        return topic
+    return LEGACY_TOPIC_BUCKET.get(topic)
+
+
+async def published_counts_by_topic(
+    session: AsyncSession, days: int
+) -> dict[str, int]:
+    """Delivered publications per content-model bucket over the window
+    (legacy stored topics count into their D-078 buckets)."""
+    filters = [ContentPublication.status == "published"]
+    if days > 0:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        filters.append(ContentPublication.published_at >= cutoff)
+    rows = (
+        await session.execute(
+            select(ContentItem.topic, func.count())
+            .select_from(ContentPublication)
+            .join(ContentItem, ContentItem.id == ContentPublication.content_item_id)
+            .where(*filters)
+            .group_by(ContentItem.topic)
+        )
+    ).all()
+    counts: dict[str, int] = {}
+    for topic, count in rows:
+        bucket = _bucket_of(topic) or "uncategorized"
+        counts[bucket] = counts.get(bucket, 0) + count
+    return counts
+
+
+async def pick_topic(session: AsyncSession, run_number: int = 0) -> str:
+    """The deficit category: the largest gap between the target share and
+    the actual share over the lookback window; ties rotate by run number
+    (diversity). With no published posts at all the first target wins."""
+    counts = await published_counts_by_topic(session, days=30)
+    total = sum(counts.values())
+    if total == 0:
+        return str(CHANNEL_CONTENT_TARGETS[0]["category"])
+    best_gap: Optional[float] = None
+    for row in CHANNEL_CONTENT_TARGETS:
+        actual = counts.get(str(row["category"]), 0) * 100.0 / total
+        gap = float(row["target_pct"]) - actual
+        if best_gap is None or gap > best_gap + 1e-9:
+            best_gap = gap
+    tied = [
+        str(row["category"])
+        for row in CHANNEL_CONTENT_TARGETS
+        if abs((float(row["target_pct"]) - counts.get(str(row["category"]), 0) * 100.0 / total) - (best_gap or 0.0))
+        < 1e-9
+    ]
+    if len(tied) > 1:
+        return tied[run_number % len(tied)]
+    return tied[0]
+
+
+# ---------- source fetching (Telegram public previews) ----------
+
+_TAG_RE = re.compile(r"<[^>]+>")
+# t.me/s message blocks start at the outer message div (data-post) — the
+# split must NOT match the inner _text/_photo/_bubble class attributes.
+_MSG_SPLIT = re.compile(r'<div class="tgme_widget_message(?=[\s"])')
+_MSG_TEXT = re.compile(r'class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', re.S)
+_PHOTO_URL = re.compile(r"background-image:url\(([\"'])([^\"']+?)\1")
+_VIDEO_URL = re.compile(r'<video[^>]+src="([^"]+)"')
+_POST_ID = re.compile(r'data-post="[^/"]+/(\d+)"')
+_MSG_LINK = re.compile(r'href="https://t\.me/[^/"]+/(\d+)"')
+
+
+def _clean_html(fragment: str) -> str:
+    text = _TAG_RE.sub(" ", fragment)
+    return " ".join(unescape(text).split())
+
+
+def _match_topic(text: str, topic: str) -> int:
+    """Keyword score of the text against one channel bucket (the same
+    vocabulary as the Content Intelligence classifier)."""
+    from app.services.content import _normalize
+
+    normalized = _normalize(text)
+    return sum(1 for kw in TOPIC_KEYWORDS.get(topic, []) if _normalize(kw) in normalized)
+
+
+def parse_telegram_preview(html: str, handle: str) -> list[dict[str, Any]]:
+    """Parse a public t.me/s/<handle> page into candidate items."""
+    items: list[dict[str, Any]] = []
+    blocks = _MSG_SPLIT.split(html)[1:]
+    for block in blocks[:20]:
+        text_match = _MSG_TEXT.search(block)
+        body = _clean_html(text_match.group(1)) if text_match else ""
+        photos = [
+            u.replace("\\/", "/")
+            for _, u in _PHOTO_URL.findall(block)
+            if "photo" in u
+        ][:MAX_PHOTOS]
+        videos = [u for u in _VIDEO_URL.findall(block)][:1]
+        post_match = _POST_ID.search(block) or _MSG_LINK.search(block)
+        message_id = post_match.group(1) if post_match else None
+        if not (body or photos or videos):
+            continue
+        items.append(
+            {
+                "handle": handle,
+                "message_id": message_id,
+                "text": body,
+                "photos": photos,
+                "video": videos[0] if videos else None,
+            }
+        )
+    return items
+
+
+async def fetch_source_item(
+    session: AsyncSession, topic: str, exclude_urls: set[str], exclude_sources: set[int]
+) -> Optional[tuple[AiSource, dict[str, Any]]]:
+    """The freshest usable item of the chosen topic from an enabled
+    source, respecting the diversity window and the already-ingested
+    URLs (content_items.external_url is unique)."""
+    sources = (
+        await session.execute(
+            select(AiSource).where(AiSource.enabled.is_(True)).order_by(AiSource.id)
+        )
+    ).scalars().all()
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        for source in sources:
+            if source.id in exclude_sources:
+                continue
+            if source.usage_mode not in ("text_media", "text_only"):
+                continue
+            if source.kind != "telegram":
+                continue  # instagram/rss/manual — a later iteration (D-079 Этап 4)
+            url = f"https://t.me/s/{source.handle}"
+            try:
+                resp = await client.get(
+                    url, headers={"User-Agent": "Mozilla/5.0 (compatible; WTI-bot)"}
+                )
+                if resp.status_code != 200:
+                    continue
+                candidates = parse_telegram_preview(resp.text, source.handle)
+            except Exception as exc:  # noqa: BLE001 — a dead source must not stop the run
+                logger.warning("AI source %s fetch failed: %s", source.handle, exc)
+                continue
+            candidates.reverse()  # the page lists newest last → newest first
+            for item in candidates:
+                if not item["text"] or len(item["text"]) < 40:
+                    continue
+                external = f"https://t.me/{source.handle}/{item['message_id'] or ''}"
+                if external in exclude_urls:
+                    continue
+                if _match_topic(item["text"], topic) < 1:
+                    continue
+                return source, {**item, "external_url": external}
+    return None
+
+
+# ---------- generation ----------
+
+
+def _trim_to_sentence(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    for sep in (". ", "! ", "? ", "\n"):
+        pos = cut.rfind(sep)
+        if pos > limit * 0.5:
+            return cut[: pos + 1]
+    return cut.rstrip() + "…"
+
+
+def _generation_prompt(category_label: str, source_text: str, with_media: bool) -> str:
+    limit = TELEGRAM_CAPTION_LIMIT - 70 if with_media else TELEGRAM_TEXT_LIMIT - 550
+    return (
+        f"Напиши ОРИГИНАЛЬНЫЙ пост для Telegram-канала о путешествиях "
+        f"(категория контентной модели: {category_label}). "
+        f"Основа для вдохновения — НЕ копируй дословно, переработай своими словами:\n"
+        f"«{source_text[:1200]}»\n\n"
+        f"Требования:\n"
+        f"- Первая строка — цепляющий заголовок, затем пустая строка и текст поста.\n"
+        f"- Заголовок и текст вместе — не длиннее {limit} знаков.\n"
+        f"- Живой язык, конкретика, без канцелярита и без длинных списков.\n"
+        f"- Обязательна последняя строка ровно: «{ATTRIBUTION_LINE}»\n"
+        f"- Никаких обещаний дохода и финансовых гарантий.\n"
+        f'- Ответь строго JSON: {{"title": "...", "text": "..."}}'
+    )
+
+
+def _has_attribution(text: str) -> bool:
+    from app.services.content import _normalize
+
+    normalized = _normalize(text)
+    return any(marker in normalized for marker in ATTRIBUTION_MARKERS)
+
+
+def _category_label(topic: str) -> str:
+    for row in CHANNEL_CONTENT_TARGETS:
+        if row["category"] == topic:
+            return str(row["label_ru"])
+    return topic
+
+
+# ---------- the run ----------
+
+
+async def _step(
+    session: AsyncSession, run: AiRun, name: str, status: str, detail: str
+) -> None:
+    session.add(AiRunStep(run_id=run.id, step=name, status=status, detail=detail[:2000]))
+    await session.commit()
+
+
+async def _fail(
+    session: AsyncSession, run: AiRun, step: str, message: str
+) -> AiRun:
+    run.status = "failed"
+    run.error = message[:2000]
+    session.add(run)
+    await _step(session, run, step, "error", message)
+    await session.commit()
+    await session.refresh(run)
+    return run
+
+
+async def run_pipeline(
+    session_factory, trigger: str, today: Optional[date] = None
+) -> AiRun:
+    """Execute one full pipeline run. Never raises: every failure is
+    journalled into the run and its steps."""
+    from app.core.config import get_settings
+    from app.services.llm import (
+        LLMConfigError,
+        LLMDisabledError,
+        LLMError,
+        fit_generated_post,
+        get_llm_adapter,
+    )
+
+    today = today or date.today()
+    async with session_factory() as session:
+        await get_settings_row(session)
+        run = AiRun(run_date=today, trigger=trigger, status="running")
+        session.add(run)
+        await session.commit()
+        await session.refresh(run)
+        run_id = run.id
+
+    try:
+        async with session_factory() as session:
+            run = await session.get(AiRun, run_id)
+            settings_row = await get_settings_row(session)
+            if not settings_row.enabled and trigger == "schedule":
+                run.status = "skipped"
+                run.detail = "pipeline disabled"
+                await session.commit()
+                return run
+
+            # --- topic ---
+            topic = await pick_topic(session, run_number=run_id)
+            run.topic = topic
+            await _step(session, run, "topic", "ok", f"категория: {topic}")
+            await session.commit()
+
+            # --- source ---
+            diversity_cutoff = date.today() - timedelta(days=settings_row.diversity_days)
+            recent = (
+                await session.execute(
+                    select(AiRun.source_id, ContentItem.external_url)
+                    .join(ContentItem, ContentItem.id == AiRun.content_item_id)
+                    .where(AiRun.status == "success", AiRun.run_date >= diversity_cutoff)
+                )
+            ).all()
+            exclude_urls = {url for _, url in recent if url}
+            exclude_sources = {sid for sid, _ in recent if sid}
+            ingested = (
+                await session.execute(select(ContentItem.external_url))
+            ).scalars().all()
+            exclude_urls.update(u for u in ingested if u)
+            picked = await fetch_source_item(session, topic, exclude_urls, exclude_sources)
+            if picked is None:
+                return await _fail(session, run, "source", "подходящих материалов в источниках нет")
+            source, candidate = picked
+            run.source_id = source.id
+            await _step(
+                session, run, "source", "ok",
+                f"{source.kind}:{source.handle} — «{candidate['text'][:120]}…»",
+            )
+            await session.commit()
+
+            # --- generate (RU) + translate (EN) ---
+            adapter = get_llm_adapter()
+            with_media = bool(candidate["photos"] or candidate["video"]) and (
+                source.usage_mode != "text_only"
+            )
+            try:
+                gen = await adapter.generate(
+                    _generation_prompt(_category_label(topic), candidate["text"], with_media),
+                    "ru",
+                )
+                title = str(gen.get("title") or "").strip()
+                body = str(gen.get("text") or "").strip()
+            except (LLMDisabledError, LLMError, LLMConfigError) as exc:
+                return await _fail(session, run, "generate", f"LLM: {exc}")
+            if not title or not body:
+                return await _fail(session, run, "generate", "LLM вернул пустой пост")
+            if not _has_attribution(f"{title}\n{body}"):
+                body = f"{body}\n\n{ATTRIBUTION_LINE}"
+            limit = (
+                TELEGRAM_CAPTION_LIMIT - 40 if with_media else TELEGRAM_TEXT_LIMIT - 550
+            )
+            if with_media:
+                # D-049 budget in UTF-16 units with the attribution kept
+                # at the end (review: reuse the adapter fitter, not len()).
+                title, body = fit_generated_post(title, body)
+            elif len(f"{title}\n\n{body}") > limit:
+                body = _trim_to_sentence(body, max(limit - len(title) - 2, 120))
+                if not _has_attribution(body):
+                    body = f"{body}\n\n{ATTRIBUTION_LINE}"
+            await _step(
+                session, run, "generate", "ok",
+                f"«{title[:100]}» ({len(title) + len(body)} знаков, tokens={gen.get('tokens', 'n/a')})",
+            )
+            await session.commit()
+
+            # --- item ---
+            item = ContentItem(
+                source_id=None,
+                external_url=candidate["external_url"],
+                title=title[:500],
+                body_text=body,
+                language="ru",
+                topic=topic,
+                status="ready",
+            )
+            session.add(item)
+            await session.commit()
+            await session.refresh(item)
+            run.content_item_id = item.id
+            await session.commit()
+
+            # --- media ---
+            if not with_media:
+                await _step(session, run, "media", "skipped", "у источника нет медиа")
+            else:
+                try:
+                    downloaded = []
+                    async with httpx.AsyncClient(
+                        timeout=60, follow_redirects=False
+                    ) as client:
+                        if candidate["video"]:
+                            blob = await _download_capped(
+                                client, candidate["video"], MAX_VIDEO_BYTES
+                            )
+                            if blob is not None and sniff_video_magic(blob[:16]) is None:
+                                downloaded.append(("video.mp4", blob, "video"))
+                        else:
+                            for photo_url in candidate["photos"][:MAX_PHOTOS]:
+                                blob = await _download_capped(
+                                    client, photo_url, MAX_PHOTO_BYTES
+                                )
+                                if blob is not None and sniff_media_magic(blob) is None:
+                                    downloaded.append(("photo.jpg", blob, "photo"))
+                    for filename, content, kind in downloaded:
+                        file_key = save_media_file(item.id, filename, content)
+                        session.add(
+                            MediaAsset(
+                                content_item_id=item.id,
+                                file_key=file_key,
+                                rights_status="confirmed",
+                                rights_note=(
+                                    "approved AI source: "
+                                    f"{source.label or source.handle} (D-079)"
+                                )[:255],
+                                kind=kind,
+                                language=None,
+                            )
+                        )
+                    await session.commit()
+                    await _step(
+                        session, run, "media", "ok",
+                        f"файлов: {len(downloaded)}; отклонено: "
+                        f"{len(candidate['photos']) + (1 if candidate['video'] else 0) - len(downloaded)}",
+                    )
+                except Exception as exc:  # noqa: BLE001 — post goes out as text
+                    await _step(
+                        session, run, "media", "skipped",
+                        f"медиа не скачалось ({str(exc)[:120]}) — пост текстом",
+                    )
+
+            # --- publications (SAME gates as the Studio) ---
+            channels = (
+                await session.execute(
+                    select(PublishingChannel)
+                    .where(
+                        PublishingChannel.kind == "telegram",
+                        PublishingChannel.is_active.is_(True),
+                        PublishingChannel.language.in_(("ru", "en")),
+                    )
+                    .order_by(PublishingChannel.language)
+                )
+            ).scalars().all()
+            by_lang = {ch.language: ch for ch in channels}
+            missing = [lang for lang in ("ru", "en") if lang not in by_lang]
+            if missing:
+                return await _fail(
+                    session, run, "publish", f"нет активных каналов: {', '.join(missing)}"
+                )
+
+            try:
+                en_title_res = await adapter.translate(title, "ru", "en")
+                en_body_res = await adapter.translate(body, "ru", "en")
+            except (LLMDisabledError, LLMError, LLMConfigError) as exc:
+                return await _fail(session, run, "generate", f"перевод EN: {exc}")
+            translation = ContentTranslation(
+                content_item_id=item.id,
+                language="en",
+                title=en_title_res["translation"][:500],
+                body_text=en_body_res["translation"],
+                status="ready",
+                tokens_used=(
+                    (en_title_res.get("tokens") or 0) + (en_body_res.get("tokens") or 0)
+                ) or None,
+            )
+            session.add(translation)
+            await session.commit()
+            await session.refresh(translation)
+
+            results: list[str] = []
+            blocked: list[str] = []
+            for lang in ("ru", "en"):
+                publication = await request_publication(
+                    session,
+                    item.id,
+                    translation.id if lang == "en" else None,
+                    by_lang[lang].id,
+                    "auto",
+                    None,
+                )
+                results.append(f"{lang}:{publication.status}")
+                if publication.status == "blocked":
+                    blocked.append(publication.blocked_reason or "gate")
+            if blocked:
+                # Review P2: the approved sibling must NOT stay approved —
+                # the bot poller would deliver it and a same-day retry
+                # would double-post one language.
+                await session.execute(
+                    sa_update(ContentPublication)
+                    .where(
+                        ContentPublication.content_item_id == item.id,
+                        ContentPublication.status == "approved",
+                    )
+                    .values(
+                        status="blocked",
+                        blocked_reason="pair blocked (D-079): " + "; ".join(blocked)[:200],
+                    )
+                )
+                await session.commit()
+                return await _fail(
+                    session, run, "publish",
+                    "публикация заблокирована гейтами: " + "; ".join(blocked)[:400],
+                )
+            await _step(session, run, "publish", "ok", ", ".join(results))
+            await session.commit()
+
+        # --- deliver (same pair semantics as D-077) ---
+        async with session_factory() as session:
+            run = await session.get(AiRun, run_id)
+            pub_rows = (
+                await session.execute(
+                    select(ContentPublication.id, PublishingChannel.language)
+                    .join(
+                        PublishingChannel,
+                        PublishingChannel.id == ContentPublication.channel_id,
+                    )
+                    .where(
+                        ContentPublication.content_item_id == run.content_item_id,
+                        ContentPublication.status == "approved",
+                    )
+                )
+            ).all()
+            token = get_settings().bot_token
+            errors: list[str] = []
+            for publication_id, lang in pub_rows:
+                try:
+                    outcome = await deliver_publication_now(
+                        publication_id, session_factory, token
+                    )
+                    # Review P2: the loop swallows Telegram errors into
+                    # {"failed": n} — a send failure must NOT read as ok.
+                    if outcome.get("failed"):
+                        errors.append(f"{lang}: доставка не удалась ({outcome})")
+                except Exception as exc:  # noqa: BLE001 — journalled, not raised
+                    errors.append(f"{lang}: {str(exc)[:150]}")
+            statuses = (
+                await session.execute(
+                    select(PublishingChannel.language, ContentPublication.status)
+                    .join(
+                        PublishingChannel,
+                        PublishingChannel.id == ContentPublication.channel_id,
+                    )
+                    .where(ContentPublication.content_item_id == run.content_item_id)
+                )
+            ).all()
+            summary = ", ".join(f"{lang}:{status}" for lang, status in statuses)
+            not_published = [lang for lang, st in statuses if st != "published"]
+            if errors or not_published:
+                # Approved rows stay queued for the bot poller (its windows
+                # may still deliver them); the run is honestly failed.
+                return await _fail(
+                    session, run, "deliver",
+                    "; ".join(errors + [f"не доставлено: {', '.join(not_published)}"])[:800],
+                )
+            await _step(session, run, "deliver", "ok", summary)
+            run.status = "success"
+            run.detail = summary
+            await session.commit()
+            await session.refresh(run)
+            return run
+    except Exception as exc:  # noqa: BLE001 — the last-resort journal
+        logger.exception("AI pipeline run failed unexpectedly")
+        async with session_factory() as session:
+            run = await session.get(AiRun, run_id)
+            if run is not None and run.status == "running":
+                return await _fail(session, run, "publish", f"непредвиденная ошибка: {exc}")
+        raise
+
+
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+MEDIA_HOSTS = ("telesco.pe", "cdn-telegram.org")
+RUN_STALE_MINUTES = 30
+DAILY_ATTEMPT_CAP = 3
+
+
+def _allowed_media_url(url: str) -> bool:
+    """Security audit P2: only https on the Telegram CDN hosts; no
+    redirects are followed, so the host never changes under us."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host.endswith(MEDIA_HOSTS)
+
+
+async def _download_capped(client: httpx.AsyncClient, url: str, cap: int):
+    """Streamed download with a hard byte cap (security audit P2/P3: no
+    unbounded resp.content in the API process). Returns None when the URL
+    is not allowlisted, too large by Content-Length, or the cap trips."""
+    if not _allowed_media_url(url):
+        logger.warning("AI pipeline: media URL rejected (host): %s", url[:120])
+        return None
+    try:
+        async with client.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                return None
+            declared = resp.headers.get("content-length")
+            if declared and int(declared) > cap:
+                return None
+            chunks = []
+            size = 0
+            async for chunk in resp.aiter_bytes(64 * 1024):
+                size += len(chunk)
+                if size > cap:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except Exception as exc:  # noqa: BLE001 — media is optional
+        logger.warning("AI pipeline: media download failed: %s", exc)
+        return None
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+async def _mark_stale_running_failed(session: AsyncSession, now_utc: datetime) -> None:
+    """A crashed process leaves runs 'running' forever — they would block
+    the whole day (review P3). Older than the staleness window → failed."""
+    cutoff = now_utc - timedelta(minutes=RUN_STALE_MINUTES)
+    stale = (
+        await session.execute(
+            select(AiRun).where(
+                AiRun.status == "running",
+                AiRun.updated_at < cutoff,
+            )
+        )
+    ).scalars().all()
+    for run in stale:
+        run.status = "failed"
+        run.error = "run crashed (staleness timeout)"
+    if stale:
+        await session.commit()
+
+
+# ---------- the scheduler loop (runs inside the API process) ----------
+
+
+async def _plan_today(
+    session: AsyncSession, row: AiPipelineSettings, now_utc: datetime
+) -> None:
+    """A random moment inside today's range, planned once per day."""
+    if row.planned_at_utc is not None and row.planned_at_utc.date() == now_utc.date():
+        return
+    start_t, end_t = _window_utc(row)
+    start_dt = datetime.combine(now_utc.date(), start_t, timezone.utc)
+    end_dt = datetime.combine(now_utc.date(), end_t, timezone.utc)
+    if end_dt <= start_dt:
+        end_dt = start_dt + timedelta(minutes=30)
+    seconds = int((end_dt - start_dt).total_seconds())
+    row.planned_at_utc = start_dt + timedelta(seconds=random.randint(0, seconds))
+    await session.commit()
+
+
+async def _today_run_count(session: AsyncSession, now_utc: datetime) -> int:
+    """Scheduled runs of today that already succeeded or are still
+    running (failed runs may be retried on the next tick)."""
+    return int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(AiRun)
+                .where(
+                    AiRun.run_date == now_utc.date(),
+                    AiRun.trigger == "schedule",
+                    AiRun.status.in_(("running", "success")),
+                )
+            )
+        ).scalar_one()
+    )
+
+
+async def ai_pipeline_loop(session_factory) -> None:
+    """The background loop: every tick decides whether the daily post is
+    due (toggle on, the planned random moment reached, no scheduled run
+    done/running today). Disabled when poll seconds = 0."""
+    from app.core.config import get_settings
+
+    interval = get_settings().ai_pipeline_poll_seconds
+    if interval <= 0:
+        return
+    logger.info("AI pipeline loop started (interval=%ss)", interval)
+    while True:
+        try:
+            async with session_factory() as session:
+                row = await get_settings_row(session)
+                if row.enabled:
+                    now_utc = datetime.now(timezone.utc)
+                    start_t, end_t = _window_utc(row)
+                    await _mark_stale_running_failed(session, now_utc)
+                    attempts = (
+                        await session.execute(
+                            select(func.count())
+                            .select_from(AiRun)
+                            .where(
+                                AiRun.run_date == now_utc.date(),
+                                AiRun.trigger == "schedule",
+                            )
+                        )
+                    ).scalar_one()
+                    if (
+                        start_t <= now_utc.time() < end_t
+                        and attempts < DAILY_ATTEMPT_CAP
+                    ):
+                        await _plan_today(session, row, now_utc)
+                        planned = row.planned_at_utc
+                        if (
+                            planned is not None
+                            and now_utc >= _aware(planned)
+                            and await _today_run_count(session, now_utc) == 0
+                        ):
+                            # run_pipeline creates its own journal row as
+                            # its first action — the next tick (minutes
+                            # away) will see it as "running" and not
+                            # re-fire (the loop interval >> row creation).
+                            asyncio.get_running_loop().create_task(
+                                _scheduled_run(session_factory)
+                            )
+        except Exception:  # noqa: BLE001 — the loop must survive anything
+            logger.exception("AI pipeline tick failed")
+        await asyncio.sleep(interval)
+
+
+async def _scheduled_run(session_factory) -> None:
+    """Run one scheduled cycle against the placeholder row created by the
+    tick (the pipeline creates its own journal rows; the placeholder is
+    consumed by run_pipeline's run_date lookup)."""
+    try:
+        await run_pipeline(session_factory, trigger="schedule")
+    except Exception:  # noqa: BLE001
+        logger.exception("Scheduled AI pipeline run failed")

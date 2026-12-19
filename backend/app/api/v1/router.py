@@ -56,6 +56,7 @@ scoping is implemented in app.api.v1.links (MVP-004).
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    ai_pipeline,
     admin,
     analytics,
     auth,
@@ -91,3 +92,4 @@ router.include_router(admin.router)
 router.include_router(content.router)
 router.include_router(media_upload.router)
 router.include_router(analytics.router)
+router.include_router(ai_pipeline.router)

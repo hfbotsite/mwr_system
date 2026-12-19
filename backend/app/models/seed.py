@@ -85,6 +85,8 @@ PERMISSIONS: list[str] = [
     "content:publish",
     # MVP-009 (Analytics)
     "analytics:read",
+    # D-079: the AI publishing pipeline (owner-only)
+    "ai_pipeline:manage",
 ]
 
 # RBAC matrix v7 (MVP-009). Scoping (which rows of a resource a role may
@@ -114,6 +116,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "content:manage",
         "content:publish",
         "analytics:read",
+        # D-079: the AI publishing pipeline (owner-only)
+        "ai_pipeline:manage",
     },
     "team_manager": {
         "roles:read",
@@ -158,6 +162,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "content:publish",
     },  # content:* — the Content Intelligence module (MVP-008)
 }
+
 
 # Canonical funnel stages (BUSINESS_REQUIREMENTS §2–§3; ТЗ §4.6–§4.7).
 # Customer funnel v2 (D-074, 2026-12-12): engaged / qualified_customer /
