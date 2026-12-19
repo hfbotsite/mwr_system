@@ -14,6 +14,13 @@ interface Settings {
   publish_to_local: string;
   diversity_days: number;
   planned_at_utc?: string | null;
+  // D-079a: per-block tuning
+  topic_lookback_days: number;
+  source_min_text_len: number;
+  prompt_template?: string | null;
+  media_enabled: boolean;
+  media_max_photos: number;
+  cta_text?: string | null;
 }
 interface Source {
   id: number;
@@ -41,13 +48,91 @@ interface Run {
   steps: RunStep[];
 }
 
-const STEPS = [
-  ["topic", "Тема дня"],
-  ["source", "Сбор материала"],
-  ["generate", "AI-генерация"],
-  ["media", "Медиа"],
-  ["publish", "Публикации RU+EN"],
-  ["deliver", "Доставка"],
+// D-079a: the conveyor blocks as large cards; each opens a pop-up with
+// the block's instruction (what/how it works) and its owner-tunable
+// settings (the tunables map onto PATCH /ai-pipeline/settings fields).
+type BlockKey =
+  | "topic"
+  | "source"
+  | "generate"
+  | "media"
+  | "publish"
+  | "deliver";
+
+const BLOCKS: {
+  key: BlockKey;
+  title: string;
+  what: string;
+  how: string[];
+  fields: string[];
+}[] = [
+  {
+    key: "topic",
+    title: "1. Тема дня",
+    what: "Выбирает категорию поста по Контентной модели (40/25/35): считает фактический микс доставленных публикаций и берёт самую недобранную.",
+    how: [
+      "Считает публикации со статусом «опубликовано» за окно (по умолчанию 30 дней).",
+      "Для каждой категории считает разрыв: цель − факт. Берёт категорию с наибольшим разрывом.",
+      "При равных разрывах категории ротируются между прогонами — для разнообразия.",
+    ],
+    fields: ["topic_lookback_days"],
+  },
+  {
+    key: "source",
+    title: "2. Сбор материала",
+    what: "Проходит по включённым источникам реестра и берёт самый свежий подходящий пост выбранной категории — основу для AI, не для копирования.",
+    how: [
+      "Только Telegram-источники (публичные превью t.me/s); Instagram/RSS/свои заготовки — этап 4.",
+      "Текст должен быть не короче заданного минимума и содержать ключевое слово категории.",
+      "Материал не должен уже быть в базе и не должен использоваться в окне антиповтора.",
+      "Медиа берутся только из источников с режимом «текст + медиа».",
+    ],
+    fields: ["source_min_text_len"],
+  },
+  {
+    key: "generate",
+    title: "3. AI-генерация",
+    what: "Пишет оригинальный RU-пост через Z.ai по вашему промпту, затем переводит его на английский тем же адаптером. Приписка независимого дистрибьютора обязательна.",
+    how: [
+      "Промпт собирается из шаблона: подставляются категория, текст-основа и лимит знаков.",
+      "Лимиты соблюдаются автоматически: под фото — 1024 (с припиской), текстовый пост — до ~3500.",
+      "Комплаенс проверяют гейты на следующем шаге — промпт их не обходит.",
+    ],
+    fields: ["prompt_template"],
+  },
+  {
+    key: "media",
+    title: "4. Медиа",
+    what: "Скачивает фото или видео из исходного поста одобренного источника и прикрепляет к материалу с подтверждёнными правами.",
+    how: [
+      "Только файлы с CDN Telegram (https), потоковая загрузка с лимитами.",
+      "Фото: до 10 штук по 10 МБ; видео: одно до 50 МБ (MP4). Проверка magic-байтов.",
+      "Если медиа скачать не удалось — пост уходит текстом, прогон не падает.",
+    ],
+    fields: ["media_enabled", "media_max_photos"],
+  },
+  {
+    key: "publish",
+    title: "5. Публикации RU+EN",
+    what: "Создает материал, EN-перевод и публикации для обоих каналов — ровно как в Студии, со всеми гейтами комплаенса.",
+    how: [
+      "Гейты проверяют приписку, обещания дохода и лимиты Telegram; заблокированный текст не уйдёт.",
+      "При блоке одной из пары блокируются обе публикации — в канал не уходит половина.",
+      "Опциональная CTA-строка проходит те же проверки.",
+    ],
+    fields: ["cta_text"],
+  },
+  {
+    key: "deliver",
+    title: "6. Доставка",
+    what: "Доставляет одобренную пару в случайный момент внутри вашего диапазона; результат оценивается по фактическим статусам публикаций.",
+    how: [
+      "Случайный момент внутри диапазона делает посты естественнее (не «по будильнику»).",
+      "Дополнительно действуют окна публикаций каналов — недоставленное ждёт своего окна у бота.",
+      "Раз в сутки: повторный прогон в тот же день не создаёт второй пост.",
+    ],
+    fields: [],
+  },
 ] as const;
 
 const STATUS_RU: Record<string, string> = {
@@ -72,6 +157,8 @@ export default function AiPublishingPage() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // D-079a: the block whose instruction/settings pop-up is open
+  const [openBlock, setOpenBlock] = useState<BlockKey | null>(null);
   // new-source form
   const [form, setForm] = useState({
     kind: "telegram",
@@ -283,12 +370,23 @@ export default function AiPublishingPage() {
         </section>
       )}
 
-      {/* Блоки конвейера */}
-      <section className="space-y-2 rounded-lg border bg-card p-4 shadow-sm">
-        <h2 className="font-semibold">Конвейер (последний прогон)</h2>
-        <div className="flex flex-wrap gap-2 text-sm">
-          {STEPS.map(([key, label], index) => {
-            const st = stepStatus(key);
+      {/* Блоки конвейера — крупные карточки (D-079a) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-semibold">Конвейер (последний прогон)</h2>
+          {lastRun && (
+            <div className="text-xs text-muted-foreground">
+              Прогон #{lastRun.id}: {lastRun.run_date} (
+              {lastRun.trigger === "manual" ? "вручную" : "по расписанию"}),{" "}
+              {STATUS_RU[lastRun.status] ?? lastRun.status}
+              {lastRun.topic ? `, категория: ${lastRun.topic}` : ""}
+              {lastRun.error ? ` — ${lastRun.error}` : ""}
+            </div>
+          )}
+        </div>
+        <div className="grid gap-3 lg:grid-cols-3 md:grid-cols-2">
+          {BLOCKS.map((block) => {
+            const st = stepStatus(block.key);
             const color =
               st === "ok"
                 ? "bg-green-500/15 text-green-700 dark:text-green-400"
@@ -297,32 +395,235 @@ export default function AiPublishingPage() {
                   : st === "skipped"
                     ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
                     : "bg-muted text-muted-foreground";
+            const stepDetail = lastRun?.steps.find(
+              (x) => x.step === block.key,
+            )?.detail;
             return (
-              <div key={key} className="flex items-center gap-2">
-                {index > 0 && <span className="text-muted-foreground">→</span>}
-                <span
-                  className={`rounded-full px-3 py-1 ${color}`}
-                  title={
-                    lastRun?.steps.find((x) => x.step === key)?.detail ?? undefined
-                  }
-                >
-                  {label}
-                  {st ? `: ${STATUS_RU[st] ?? st}` : ": нет данных"}
-                </span>
+              <div
+                key={block.key}
+                className="flex min-h-[190px] flex-col justify-between rounded-lg border bg-card p-4 shadow-sm"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-semibold">{block.title}</h3>
+                    <span className={`rounded-full px-2 py-0.5 text-xs ${color}`}>
+                      {st ? (STATUS_RU[st] ?? st) : "нет данных"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{block.what}</p>
+                  {stepDetail && (
+                    <p
+                      className="line-clamp-2 text-xs"
+                      title={stepDetail}
+                    >
+                      {stepDetail}
+                    </p>
+                  )}
+                </div>
+                {canManage && (
+                  <button
+                    className="mt-3 w-fit rounded-full border px-3 py-1 text-xs hover:bg-accent"
+                    onClick={() => setOpenBlock(block.key)}
+                  >
+                    Как работает и настраивается…
+                  </button>
+                )}
               </div>
             );
           })}
         </div>
-        {lastRun && (
-          <div className="text-xs text-muted-foreground">
-            Последний прогон #{lastRun.id}: {lastRun.run_date} (
-            {lastRun.trigger === "manual" ? "вручную" : "по расписанию"}),{" "}
-            {STATUS_RU[lastRun.status] ?? lastRun.status}
-            {lastRun.topic ? `, категория: ${lastRun.topic}` : ""}
-            {lastRun.error ? ` — ${lastRun.error}` : ""}
-          </div>
-        )}
       </section>
+
+      {/* Поп-ап блока: инструкция + настройки (D-079a) */}
+      {openBlock && settings && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setOpenBlock(null)}
+        >
+          <div
+            className="max-h-[85vh] w-full max-w-2xl overflow-auto rounded-lg bg-card p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const block = BLOCKS.find((b) => b.key === openBlock)!;
+              const st = stepStatus(block.key);
+              const stepDetail = lastRun?.steps.find(
+                (x) => x.step === block.key,
+              )?.detail;
+              return (
+                <>
+                  <div className="mb-2 flex items-center justify-between">
+                    <h3 className="font-semibold">{block.title}</h3>
+                    <button
+                      className="rounded px-1 hover:bg-accent"
+                      onClick={() => setOpenBlock(null)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
+                    <span
+                      className={`rounded-full px-2 py-0.5 ${
+                        st === "ok"
+                          ? "bg-green-500/15 text-green-700 dark:text-green-400"
+                          : st === "error"
+                            ? "bg-red-500/15 text-red-700 dark:text-red-400"
+                            : st === "skipped"
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                              : "bg-muted"
+                      }`}
+                    >
+                      последний прогон: {st ? (STATUS_RU[st] ?? st) : "нет данных"}
+                    </span>
+                    {stepDetail && <span className="truncate">{stepDetail}</span>}
+                  </div>
+                  <p className="mb-2 text-sm">{block.what}</p>
+                  <div className="mb-4 rounded border bg-muted/40 p-3 text-sm">
+                    <div className="mb-1 font-medium">Как это работает</div>
+                    <ol className="list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
+                      {block.how.map((line) => (
+                        <li key={line}>{line}</li>
+                      ))}
+                    </ol>
+                  </div>
+                  {canManage && block.fields.length > 0 && (
+                    <div className="space-y-3 border-t pt-3">
+                      <div className="text-sm font-medium">
+                        Настройки блока
+                      </div>
+                      {block.fields.includes("topic_lookback_days") && (
+                        <label className="flex items-center gap-2 text-sm">
+                          Окно контент-микса, дней:
+                          <input
+                            type="number"
+                            min={1}
+                            max={365}
+                            className="w-24 rounded border px-2 py-1"
+                            value={settings.topic_lookback_days}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (v >= 1 && v <= 365)
+                                setSettings({ ...settings, topic_lookback_days: v });
+                            }}
+                          />
+                        </label>
+                      )}
+                      {block.fields.includes("source_min_text_len") && (
+                        <label className="flex items-center gap-2 text-sm">
+                          Минимальная длина текста из источника:
+                          <input
+                            type="number"
+                            min={20}
+                            max={2000}
+                            className="w-24 rounded border px-2 py-1"
+                            value={settings.source_min_text_len}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (v >= 20 && v <= 2000)
+                                setSettings({ ...settings, source_min_text_len: v });
+                            }}
+                          />
+                        </label>
+                      )}
+                      {block.fields.includes("prompt_template") && (
+                        <label className="flex flex-col gap-1 text-sm">
+                          <span>
+                            Шаблон промпта (подставляются {"{category_label}"},{" "}
+                            {"{source_text}"}, {"{limit}"}). Пусто — встроенный
+                            промпт.
+                          </span>
+                          <textarea
+                            className="min-h-32 rounded border p-2 font-mono text-xs"
+                            value={settings.prompt_template ?? ""}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                prompt_template: e.target.value,
+                              })
+                            }
+                          />
+                        </label>
+                      )}
+                      {block.fields.includes("media_enabled") && (
+                        <label className="flex items-center gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={settings.media_enabled}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                media_enabled: e.target.checked,
+                              })
+                            }
+                          />
+                          Прикреплять медиа из источника
+                        </label>
+                      )}
+                      {block.fields.includes("media_max_photos") && (
+                        <label className="flex items-center gap-2 text-sm">
+                          Максимум фото в посте:
+                          <select
+                            className="rounded border px-2 py-1"
+                            value={settings.media_max_photos}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                media_max_photos: Number(e.target.value),
+                              })
+                            }
+                          >
+                            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                              <option key={n} value={n}>
+                                {n}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {block.fields.includes("cta_text") && (
+                        <label className="flex flex-col gap-1 text-sm">
+                          <span>
+                            CTA-строка в конце поста (необязательно; проходит
+                            те же гейты)
+                          </span>
+                          <input
+                            className="rounded border px-2 py-1"
+                            value={settings.cta_text ?? ""}
+                            onChange={(e) =>
+                              setSettings({ ...settings, cta_text: e.target.value })
+                            }
+                          />
+                        </label>
+                      )}
+                      <button
+                        className="rounded-full bg-primary px-4 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                        disabled={busy}
+                        onClick={() => {
+                          const payload: Partial<Settings> = {};
+                          for (const f of block.fields) {
+                            (payload as Record<string, unknown>)[f] =
+                              settings[f as keyof Settings];
+                          }
+                          void patchSettings(payload);
+                          setOpenBlock(null);
+                        }}
+                      >
+                        Сохранить настройки блока
+                      </button>
+                    </div>
+                  )}
+                  {canManage && block.fields.length === 0 && (
+                    <div className="border-t pt-3 text-xs text-muted-foreground">
+                      У блока нет отдельных настроек — расписание и
+                      антиповтор задаются вверху страницы.
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {/* Источники */}
       <section className="space-y-3 rounded-lg border bg-card p-4 shadow-sm">

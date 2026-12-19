@@ -29,6 +29,13 @@ class SettingsOut(BaseModel):
     publish_to_local: str
     diversity_days: int
     planned_at_utc: Optional[str] = None
+    # D-079a: per-block tuning
+    topic_lookback_days: int = 30
+    source_min_text_len: int = 40
+    prompt_template: Optional[str] = None
+    media_enabled: bool = True
+    media_max_photos: int = 10
+    cta_text: Optional[str] = None
 
 
 class SettingsPatch(BaseModel):
@@ -36,6 +43,13 @@ class SettingsPatch(BaseModel):
     publish_from_local: Optional[str] = None
     publish_to_local: Optional[str] = None
     diversity_days: Optional[int] = None
+    # D-079a: per-block tuning
+    topic_lookback_days: Optional[int] = None
+    source_min_text_len: Optional[int] = None
+    prompt_template: Optional[str] = None
+    media_enabled: Optional[bool] = None
+    media_max_photos: Optional[int] = None
+    cta_text: Optional[str] = None
 
     @field_validator("publish_from_local", "publish_to_local")
     @classmethod
@@ -45,11 +59,52 @@ class SettingsPatch(BaseModel):
         time_type.fromisoformat(value)
         return value
 
-    @field_validator("diversity_days")
+    @field_validator("diversity_days", "topic_lookback_days", "source_min_text_len")
     @classmethod
-    def _positive(cls, value: Optional[int]) -> Optional[int]:
-        if value is not None and not (1 <= value <= 365):
-            raise ValueError("diversity_days must be 1..365")
+    def _int_ranges(cls, value: Optional[int], info) -> Optional[int]:
+        ranges = {
+            "diversity_days": (1, 365),
+            "topic_lookback_days": (1, 365),
+            "source_min_text_len": (20, 2000),
+        }
+        if value is not None:
+            low, high = ranges[info.field_name]
+            if not (low <= value <= high):
+                raise ValueError(f"{info.field_name} must be {low}..{high}")
+        return value
+
+    @field_validator("media_max_photos")
+    @classmethod
+    def _photos(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and not (1 <= value <= 10):
+            raise ValueError("media_max_photos must be 1..10 (Telegram allows up to 10)")
+        return value
+
+    @field_validator("prompt_template")
+    @classmethod
+    def _prompt(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            cleaned = value.strip()
+            if not cleaned:
+                # an empty template resets to the built-in prompt
+                return ""
+            if "{source_text}" not in cleaned:
+                raise ValueError(
+                    "prompt_template must contain the {source_text} placeholder"
+                )
+            if "{limit}" not in cleaned:
+                raise ValueError(
+                    "prompt_template must contain the {limit} placeholder"
+                )
+            return cleaned[:8000]
+        return value
+
+    @field_validator("cta_text")
+    @classmethod
+    def _cta(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            cleaned = value.strip()
+            return cleaned[:500] or None
         return value
 
 
@@ -166,6 +221,12 @@ async def _settings_out(session: AsyncSession) -> SettingsOut:
         publish_from_local=_fmt_time(row.publish_from_local),
         publish_to_local=_fmt_time(row.publish_to_local),
         diversity_days=row.diversity_days,
+        topic_lookback_days=row.topic_lookback_days,
+        source_min_text_len=row.source_min_text_len,
+        prompt_template=row.prompt_template,
+        media_enabled=row.media_enabled,
+        media_max_photos=row.media_max_photos,
+        cta_text=row.cta_text,
         planned_at_utc=(
             row.planned_at_utc.isoformat() if row.planned_at_utc else None
         ),
@@ -202,6 +263,19 @@ async def patch_settings(
         row.enabled = payload.enabled
     if payload.diversity_days is not None:
         row.diversity_days = payload.diversity_days
+    if payload.topic_lookback_days is not None:
+        row.topic_lookback_days = payload.topic_lookback_days
+    if payload.source_min_text_len is not None:
+        row.source_min_text_len = payload.source_min_text_len
+    if payload.prompt_template is not None:
+        # an empty string resets to the built-in prompt
+        row.prompt_template = payload.prompt_template or None
+    if payload.media_enabled is not None:
+        row.media_enabled = payload.media_enabled
+    if payload.media_max_photos is not None:
+        row.media_max_photos = payload.media_max_photos
+    if payload.cta_text is not None:
+        row.cta_text = payload.cta_text
     if payload.enabled is not None or payload.publish_from_local is not None \
             or payload.publish_to_local is not None:
         # a schedule change re-plans today's moment

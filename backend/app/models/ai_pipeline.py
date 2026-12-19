@@ -77,6 +77,25 @@ class AiPipelineSettings(TimestampMixin, Base):
     planned_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # a source/media used within this many days is not reused (diversity)
     diversity_days: Mapped[int] = mapped_column(Integer, default=14, nullable=False)
+    # --- per-block tuning (D-079a, owner request 19.12.2026) ---
+    # topic block: the content-mix lookback window
+    topic_lookback_days: Mapped[int] = mapped_column(
+        Integer, default=30, nullable=False, server_default="30"
+    )
+    # source block: the shortest usable message text
+    source_min_text_len: Mapped[int] = mapped_column(
+        Integer, default=40, nullable=False, server_default="40"
+    )
+    # generate block: the owner-editable prompt template; NULL = built-in.
+    # Placeholders: {category_label}, {source_text}, {limit} — {source_text}
+    # is mandatory (validated in the API).
+    prompt_template: Mapped[str | None] = mapped_column(Text)
+    # media block
+    media_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    media_max_photos: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    # publish block: an optional CTA line (passes the same gates: income
+    # scan + caption budget — request_publication checks both)
+    cta_text: Mapped[str | None] = mapped_column(String(500))
     updated_by: Mapped[int | None] = mapped_column(
         BIGINT_PK, ForeignKey("users.id", ondelete="SET NULL")
     )

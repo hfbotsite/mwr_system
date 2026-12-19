@@ -199,13 +199,50 @@ async def test_settings_owner_only_and_defaults(client, session) -> None:
     )
     assert ok.status_code == 200, ok.text
     body = ok.json()
-    assert body == {
-        "enabled": True,
-        "publish_from_local": "11:00",
-        "publish_to_local": "14:00",
-        "diversity_days": 14,
-        "planned_at_utc": None,
-    }
+    assert body["enabled"] is True
+    assert body["publish_from_local"] == "11:00"
+    assert body["publish_to_local"] == "14:00"
+    assert body["diversity_days"] == 14
+    # D-079a defaults of the per-block tuning
+    assert body["topic_lookback_days"] == 30
+    assert body["source_min_text_len"] == 40
+    assert body["prompt_template"] is None
+    assert body["media_enabled"] is True
+    assert body["media_max_photos"] == 10
+    assert body["cta_text"] is None
+    # the per-block tuning round-trip (D-079a)
+    tuned = await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"topic_lookback_days": 60, "source_min_text_len": 100,
+              "media_enabled": False, "media_max_photos": 3,
+              "cta_text": "Подробности — в канале.",
+              "prompt_template": "Категория: {category_label}. Основа: "
+                                 "{source_text}. Лимит: {limit} знаков. "
+                                 "Приписка обязательна."},
+        headers=bearer(owner["token"]),
+    )
+    assert tuned.status_code == 200, tuned.text
+    tuned_body = tuned.json()
+    assert tuned_body["topic_lookback_days"] == 60
+    assert tuned_body["source_min_text_len"] == 100
+    assert tuned_body["media_enabled"] is False
+    assert tuned_body["media_max_photos"] == 3
+    assert tuned_body["cta_text"] == "Подробности — в канале."
+    assert "{source_text}" in (tuned_body["prompt_template"] or "")
+    # prompt template without {source_text} is rejected
+    bad_prompt = await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"prompt_template": "Напиши пост без основы"},
+        headers=bearer(owner["token"]),
+    )
+    assert bad_prompt.status_code == 422
+    # an empty template resets to the built-in prompt
+    reset = await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"prompt_template": ""},
+        headers=bearer(owner["token"]),
+    )
+    assert reset.status_code == 200 and reset.json()["prompt_template"] is None
     bad = await client.patch(
         "/api/v1/ai-pipeline/settings",
         json={"publish_from_local": "25:99"},

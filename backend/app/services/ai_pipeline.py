@@ -122,11 +122,14 @@ async def published_counts_by_topic(
     return counts
 
 
-async def pick_topic(session: AsyncSession, run_number: int = 0) -> str:
+async def pick_topic(
+    session: AsyncSession, run_number: int = 0, lookback_days: int = 30
+) -> str:
     """The deficit category: the largest gap between the target share and
-    the actual share over the lookback window; ties rotate by run number
-    (diversity). With no published posts at all the first target wins."""
-    counts = await published_counts_by_topic(session, days=30)
+    the actual share over the lookback window (D-079a: the owner tunes
+    the window); ties rotate by run number (diversity). With no published
+    posts at all the first target wins."""
+    counts = await published_counts_by_topic(session, days=lookback_days)
     total = sum(counts.values())
     if total == 0:
         return str(CHANNEL_CONTENT_TARGETS[0]["category"])
@@ -204,11 +207,16 @@ def parse_telegram_preview(html: str, handle: str) -> list[dict[str, Any]]:
 
 
 async def fetch_source_item(
-    session: AsyncSession, topic: str, exclude_urls: set[str], exclude_sources: set[int]
+    session: AsyncSession,
+    topic: str,
+    exclude_urls: set[str],
+    exclude_sources: set[int],
+    min_text_len: int = 40,
 ) -> Optional[tuple[AiSource, dict[str, Any]]]:
     """The freshest usable item of the chosen topic from an enabled
     source, respecting the diversity window and the already-ingested
-    URLs (content_items.external_url is unique)."""
+    URLs (content_items.external_url is unique). D-079a: the minimum
+    message length is owner-tunable."""
     sources = (
         await session.execute(
             select(AiSource).where(AiSource.enabled.is_(True)).order_by(AiSource.id)
@@ -235,7 +243,7 @@ async def fetch_source_item(
                 continue
             candidates.reverse()  # the page lists newest last → newest first
             for item in candidates:
-                if not item["text"] or len(item["text"]) < 40:
+                if not item["text"] or len(item["text"]) < min_text_len:
                     continue
                 external = f"https://t.me/{source.handle}/{item['message_id'] or ''}"
                 if external in exclude_urls:
@@ -260,8 +268,22 @@ def _trim_to_sentence(text: str, limit: int) -> str:
     return cut.rstrip() + "…"
 
 
-def _generation_prompt(category_label: str, source_text: str, with_media: bool) -> str:
+def _generation_prompt(
+    category_label: str,
+    source_text: str,
+    with_media: bool,
+    template: Optional[str] = None,
+) -> str:
     limit = TELEGRAM_CAPTION_LIMIT - 70 if with_media else TELEGRAM_TEXT_LIMIT - 550
+    if template:
+        # D-079a: the owner's prompt template. {source_text} is mandatory
+        # (validated in the API); missing {category_label}/{limit} just
+        # means the owner wrote a fully custom prompt.
+        return template.format(
+            category_label=category_label,
+            source_text=source_text[:1200],
+            limit=limit,
+        )
     return (
         f"Напиши ОРИГИНАЛЬНЫЙ пост для Telegram-канала о путешествиях "
         f"(категория контентной модели: {category_label}). "
@@ -347,9 +369,14 @@ async def run_pipeline(
                 return run
 
             # --- topic ---
-            topic = await pick_topic(session, run_number=run_id)
+            topic = await pick_topic(
+                session, run_number=run_id, lookback_days=settings_row.topic_lookback_days
+            )
             run.topic = topic
-            await _step(session, run, "topic", "ok", f"категория: {topic}")
+            await _step(
+                session, run, "topic", "ok",
+                f"категория: {topic} (окно микса: {settings_row.topic_lookback_days} дн.)",
+            )
             await session.commit()
 
             # --- source ---
@@ -367,7 +394,10 @@ async def run_pipeline(
                 await session.execute(select(ContentItem.external_url))
             ).scalars().all()
             exclude_urls.update(u for u in ingested if u)
-            picked = await fetch_source_item(session, topic, exclude_urls, exclude_sources)
+            picked = await fetch_source_item(
+                session, topic, exclude_urls, exclude_sources,
+                min_text_len=settings_row.source_min_text_len,
+            )
             if picked is None:
                 return await _fail(session, run, "source", "подходящих материалов в источниках нет")
             source, candidate = picked
@@ -380,12 +410,19 @@ async def run_pipeline(
 
             # --- generate (RU) + translate (EN) ---
             adapter = get_llm_adapter()
-            with_media = bool(candidate["photos"] or candidate["video"]) and (
-                source.usage_mode != "text_only"
+            with_media = (
+                settings_row.media_enabled
+                and bool(candidate["photos"] or candidate["video"])
+                and source.usage_mode != "text_only"
             )
             try:
                 gen = await adapter.generate(
-                    _generation_prompt(_category_label(topic), candidate["text"], with_media),
+                    _generation_prompt(
+                        _category_label(topic),
+                        candidate["text"],
+                        with_media,
+                        template=settings_row.prompt_template,
+                    ),
                     "ru",
                 )
                 title = str(gen.get("title") or "").strip()
@@ -445,7 +482,9 @@ async def run_pipeline(
                             if blob is not None and sniff_video_magic(blob[:16]) is None:
                                 downloaded.append(("video.mp4", blob, "video"))
                         else:
-                            for photo_url in candidate["photos"][:MAX_PHOTOS]:
+                            for photo_url in candidate["photos"][
+                                : settings_row.media_max_photos
+                            ]:
                                 blob = await _download_capped(
                                     client, photo_url, MAX_PHOTO_BYTES
                                 )
@@ -526,6 +565,7 @@ async def run_pipeline(
                     by_lang[lang].id,
                     "auto",
                     None,
+                    cta_text=settings_row.cta_text,
                 )
                 results.append(f"{lang}:{publication.status}")
                 if publication.status == "blocked":
