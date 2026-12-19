@@ -735,18 +735,20 @@ async def test_content_mix_targets_and_filters(session) -> None:
     res = await content_mix(session=session, principal=None, language=None, days=0)
     assert res["total"] == 5
     by_cat = {r["category"]: r for r in res["items"]}
-    assert by_cat["destinations"]["count"] == 2  # destinations + legacy travel
-    assert by_cat["hotels"]["count"] == 1
-    assert by_cat["tips"]["count"] == 1
+    # D-078 buckets: stored legacy topics "hotels"/"tips"/"travel" all
+    # count into "destinations".
+    assert by_cat["destinations"]["count"] == 4  # destinations + travel + hotels + tips
+    assert by_cat["travel_advantage"]["count"] == 0
     assert by_cat["uncategorized"]["count"] == 1
-    assert by_cat["destinations"]["target_pct"] == 30
-    assert by_cat["hotels"]["actual_pct"] == 20.0
+    assert by_cat["destinations"]["target_pct"] == 40
+    assert by_cat["travel_advantage"]["target_pct"] == 25
+    assert by_cat["partnership"]["target_pct"] == 35
     assert by_cat["uncategorized"]["target_pct"] == 0
 
-    # window: the 60-day-old tips delivery drops out
+    # window: the 60-day-old tips delivery drops out (destinations: 4 → 3)
     res30 = await content_mix(session=session, principal=None, language=None, days=30)
     assert res30["total"] == 4
-    assert {r["category"]: r["count"] for r in res30["items"]}["tips"] == 0
+    assert {r["category"]: r["count"] for r in res30["items"]}["destinations"] == 3
 
     # language filter
     res_ru = await content_mix(session=session, principal=None, language="ru", days=0)

@@ -105,8 +105,8 @@ async def test_items_manual_create_classify(client: httpx.AsyncClient) -> None:
         headers=bearer(cm["token"]),
     )
     assert classify.status_code == 200
-    # D-035 Этап D: channel categories first — hotels instead of coarse travel
-    assert classify.json()["topic"] == "hotels"
+    # D-078: channel categories first — hotel texts land in "destinations"
+    assert classify.json()["topic"] == "destinations"
     assert classify.json()["status"] == "classified"
     assert (
         await client.get(f"/api/v1/content/items/{item_id}", headers=bearer(cm["token"]))

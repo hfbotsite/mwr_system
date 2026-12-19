@@ -98,14 +98,14 @@ async def test_ingestion_dedupes_and_creates(session) -> None:
 async def test_classification_logs_and_maps_audience(session) -> None:
     item = await make_item(session, title="Лучшие отели и курорты сезона")
     topic, audience = classify_content(session, item)
-    # D-035 Этап D: the six channel categories are checked first — hotel
-    # texts map to "hotels" (audience mapping is preserved).
-    assert topic == "hotels" and audience == "customer"
+    # D-078: the three channel categories are checked first — hotel
+    # texts map to "destinations" (the hotels bucket is merged there).
+    assert topic == "destinations" and audience == "customer"
     log = (
         await session.execute(select(AiResult).where(AiResult.task_type == "content_classification"))
     ).scalar_one()
     assert log.model == "content-classifier-v1"
-    assert '"topic": "hotels"' in log.output_json
+    assert '"topic": "destinations"' in log.output_json
 
 
 async def test_classification_neutral_text_gives_none(session) -> None:

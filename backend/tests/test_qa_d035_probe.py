@@ -69,7 +69,8 @@ async def test_qa_classify_tips(session) -> None:
         "Чек-лист: виза, багаж, планирование маршрута. Независимый дистрибьютор.",
     )
     topic, audience = classify_content(session, item)
-    assert topic == "tips"
+    # D-078: tips are merged into "destinations" (travel ideas).
+    assert topic == "destinations"
     assert audience == "customer"
 
 
@@ -79,8 +80,29 @@ async def test_qa_classify_story(session) -> None:
         "Личный опыт и впечатления от поездки в Грузию. Независимый дистрибьютор.",
     )
     topic, audience = classify_content(session, item)
-    assert topic == "stories"
+    # D-078: stories are merged into "partnership".
+    assert topic == "partnership"
+    assert audience == "partner"
+
+
+async def test_qa_classify_video_word_is_not_a_destination(session) -> None:
+    """D-078 review regression: the destinations bucket must not capture
+    texts via the substring «иде» inside «видео»/«видение»."""
+    item = await make_item(
+        session, "Оформите подписку: видео о возможностях платформы",
+        "Планирование путешествий для членов клуба. Независимый дистрибьютор.",
+    )
+    topic, audience = classify_content(session, item)
+    assert topic == "travel_advantage"
     assert audience == "customer"
+
+    item2 = await make_item(
+        session, "Видео с события клуба и команда",
+        "Истории участников и впечатления. Независимый дистрибьютор.",
+    )
+    topic2, audience2 = classify_content(session, item2)
+    assert topic2 == "partnership"
+    assert audience2 == "partner"
 
 
 # --- (b) legacy audience mapping preserved ------------------------------------
@@ -96,8 +118,10 @@ def test_qa_legacy_audience_mapping() -> None:
 
 
 def test_qa_targets_sum_to_100() -> None:
+    # D-078: three buckets — destinations 40 / travel_advantage 25 /
+    # partnership 35.
     assert sum(r["target_pct"] for r in CHANNEL_CONTENT_TARGETS) == 100
-    assert len(CHANNEL_CONTENT_TARGETS) == 6
+    assert len(CHANNEL_CONTENT_TARGETS) == 3
 
 
 async def test_qa_actual_pct_sums_to_100(session) -> None:
@@ -176,7 +200,8 @@ async def test_qa_only_published_counted(session) -> None:
     await session.commit()
     res = await content_mix(session=session, principal=None, language=None, days=0)
     assert res["total"] == 1
-    assert {r["category"]: r["count"] for r in res["items"]}["hotels"] == 1
+    # D-078: the stored legacy topic "hotels" counts into "destinations"
+    assert {r["category"]: r["count"] for r in res["items"]}["destinations"] == 1
 
 
 # --- (e/f) language filter with no matching channels; days=365; params --------
@@ -223,7 +248,7 @@ async def test_qa_empty_data(session) -> None:
 
     res = await content_mix(session=session, principal=None, language=None, days=30)
     assert res["total"] == 0
-    assert len(res["items"]) == 6  # no uncategorized row when empty
+    assert len(res["items"]) == 3  # no uncategorized row when empty (D-078)
     for r in res["items"]:
         assert r["count"] == 0
         assert r["actual_pct"] == 0.0

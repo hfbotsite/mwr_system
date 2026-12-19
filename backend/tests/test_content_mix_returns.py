@@ -67,7 +67,8 @@ async def test_content_mix_returns_by_category(session) -> None:
     await session.commit()
 
     # touches: hotels 3 (one 40 days old — outside the 30d touch window),
-    # partnership 1, legacy travel 2
+    # partnership 1, legacy travel 2. D-078: hotels and travel both count
+    # into "destinations".
     session.add_all([
         _touch(link_by_topic["hotels"], 1, now),
         _touch(link_by_topic["hotels"], 2, now),
@@ -82,13 +83,12 @@ async def test_content_mix_returns_by_category(session) -> None:
     by_cat = {r["category"]: r for r in res["items"]}
     # publications delivered 40 days ago → outside the 30d publication window
     assert res["total"] == 0
-    # returns window is on the touch time → the old hotels touch is excluded
-    # (2 fresh hotels + 1 partnership + 2 legacy travel)
+    # returns window is on the touch time → the old hotels touch is
+    # excluded (2 fresh hotels + 2 legacy travel → destinations, 1 partnership)
     assert res["total_returns"] == 5
-    assert by_cat["hotels"]["returns"] == 2
+    assert by_cat["destinations"]["returns"] == 4  # hotels + legacy travel
     assert by_cat["partnership"]["returns"] == 1
-    assert by_cat["destinations"]["returns"] == 2  # legacy travel → destinations
-    assert by_cat["hotels"]["returns_pct"] == 40.0
+    assert by_cat["destinations"]["returns_pct"] == 80.0
     assert by_cat["partnership"]["returns_pct"] == 20.0
 
     # all-time window includes the old touch (3 + 1 + 2)
@@ -135,15 +135,15 @@ async def test_mix_reminders_created_and_deduped(session) -> None:
     res = await content_mix(session=session, principal=None, language="ru", days=30)
     by_cat = {r["category"]: r for r in res["items"]}
     assert by_cat["partnership"]["actual_pct"] == 0.0
-    assert by_cat["hotels"]["actual_pct"] == 100.0
+    assert by_cat["destinations"]["actual_pct"] == 100.0
 
     tasks = (await session.execute(select(SchedulerTask))).scalars().all()
     markers = sorted(t.note.split(" | ")[0] for t in tasks)
-    # hotels at 100% is fine; every OTHER category is at 0% (< half target)
-    # → one reminder per category, partnership among them
+    # destinations (hotels merged in, D-078) at 100% is fine; the other two
+    # categories are at 0% (< half target) → one reminder per category
     assert markers == sorted(
         f"{MIX_REMINDER_MARKER}:{c}"
-        for c in ["destinations", "tips", "travel_advantage", "stories", "partnership"]
+        for c in ["travel_advantage", "partnership"]
     ), markers
     partnership = next(t for t in tasks if "partnership" in t.note)
     assert partnership.task_date == date.today()
@@ -176,9 +176,8 @@ async def test_mix_reminders_created_and_deduped(session) -> None:
         "items": [
             {"category": c, "label_ru": c, "count": 1, "actual_pct": 100.0,
              "target_pct": t, "returns": 0, "returns_pct": 0.0}
-            for c, t in [("destinations", 30), ("hotels", 20), ("tips", 15),
-                         ("travel_advantage", 15), ("stories", 10),
-                         ("partnership", 10)]
+            for c, t in [("destinations", 40),
+                         ("travel_advantage", 25), ("partnership", 35)]
         ],
     }
     assert await generate_mix_reminders(session, balanced, None) == []
@@ -190,8 +189,8 @@ async def test_mix_reminders_created_and_deduped(session) -> None:
             {"category": "uncategorized", "label_ru": "Без категории",
              "count": 4, "actual_pct": 40.0, "target_pct": 0,
              "returns": 0, "returns_pct": 0.0},
-            {"category": "hotels", "label_ru": "Отели", "count": 6,
-             "actual_pct": 60.0, "target_pct": 20, "returns": 0,
+            {"category": "destinations", "label_ru": "Направления", "count": 6,
+             "actual_pct": 60.0, "target_pct": 40, "returns": 0,
              "returns_pct": 0.0},
         ],
     }
@@ -239,8 +238,9 @@ async def test_reminders_visible_in_owner_counters(
         "/api/v1/content/scheduler/tasks/summary", headers=bearer(owner["token"])
     )
     assert summary.status_code == 200
-    # every category at 0% except the single hotels one → 5 reminders today
-    assert summary.json()["today_mine"] == 5
+    # every category at 0% except destinations (hotels merged in, D-078)
+    # → 2 reminders today (travel_advantage, partnership)
+    assert summary.json()["today_mine"] == 2
 
 
 async def test_reminder_failure_does_not_break_content_mix(

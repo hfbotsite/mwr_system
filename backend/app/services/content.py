@@ -77,22 +77,23 @@ ATTRIBUTION_MARKERS = ["independent distributor", "независим"]
 
 # Classification keyword baseline (deterministic; topics from ТЗ §4.11
 # 'определение темы, аудитории и типа публикации' + the six editorial
-# categories of the channel content model (D-035 §4, Этап D)). The six
+# categories of the channel content model. The THREE
 # channel categories are checked FIRST — on equal match counts they win
 # over the coarse legacy topics (travel/membership/business), which remain
-# as fallback and map onto the six buckets via LEGACY_TOPIC_BUCKET.
+# as fallback and map onto the three buckets via LEGACY_TOPIC_BUCKET.
 TOPIC_KEYWORDS: dict[str, list[str]] = {
-    # Channel content model (D-035 §4): destinations 30 / hotels 20 /
-    # tips 15 / travel_advantage 15 / stories 10 / partnership 10.
-    "destinations": ["направлен", "стран", "город", "столиц", "маршрут", "destination", "country", "cities", "routes", "itinerary"],
-    "hotels": ["отел", "курорт", "отдых", "тур", "hotel", "resort", "vacation", "holiday"],
-    "tips": ["совет", "планиров", "лайфхак", "чек-лист", "виза", "багаж", "tips", "planning", "checklist", "visa", "luggage"],
-    "travel_advantage": ["travel advantage", "членств", "клуб", "подписк", "скидк", "membership", "club", "subscription", "discount"],
-    "stories": ["истори", "опыт", "впечатлен", "отзыв", "дневник", "stories", "experience", "diary"],
-    "partnership": ["партнер", "команд", "бизнес", "доход", "заработ", "partner", "team", "income"],
+    # Channel content model v2 (D-078, owner 19.12.2026):
+    # destinations 40 / travel_advantage 25 / partnership 35.
+    # The former six buckets (D-078) are merged: hotels and tips folded
+    # into destinations (travel ideas), stories into partnership; the trip
+    # planning keywords follow the owner's wording into travel_advantage.
+    "destinations": ["направлен", "стран", "город", "столиц", "маршрут", "отел", "курорт", "отдых", "тур", "идея", "идеи", "идею", "идеей", "совет", "лайфхак", "чек-лист", "виза", "багаж", "destination", "country", "cities", "routes", "itinerary", "hotel", "resort", "vacation", "holiday", "tips", "checklist", "visa", "luggage"],
+    "travel_advantage": ["travel advantage", "членств", "клуб", "подписк", "скидк", "планиров", "membership", "club", "subscription", "discount", "planning"],
+    "partnership": ["партнер", "команд", "бизнес", "доход", "заработ", "истори", "опыт", "впечатлен", "отзыв", "дневник", "событ", "меропри", "partner", "team", "income", "stories", "experience", "diary", "event"],
     # Coarse legacy topics (ТЗ §4.11 baseline) — fallback buckets; kept
-    # empty: their keywords moved into the six channel categories, and old
-    # DB rows map onto them via LEGACY_TOPIC_BUCKET (D-035 Этап D).
+    # empty: their keywords moved into the channel categories, and old
+    # DB rows map onto the current buckets via LEGACY_TOPIC_BUCKET
+    # (D-035 Этап D, D-078).
     "travel": ["путешеств", "перелет", "flight", "travel"],
     "membership": [],
     "business": [],
@@ -100,35 +101,33 @@ TOPIC_KEYWORDS: dict[str, list[str]] = {
 
 AUDIENCE_BY_TOPIC = {
     "destinations": "customer",
-    "hotels": "customer",
-    "tips": "customer",
     "travel_advantage": "customer",
-    "stories": "customer",
     "partnership": "partner",
     "travel": "customer",
     "membership": "customer",
     "business": "partner",
 }
 
-# Channel content model (D-035 §4, Этап D): target editorial shares of the
-# channel; the actual mix is analyzed via classifier topics
+# Channel content model v2 (D-078, owner 19.12.2026): target editorial
+# shares of the channel; the actual mix is analyzed via classifier topics
 # (GET /analytics/content-mix). RU labels are owner-facing (UI).
 CHANNEL_CONTENT_TARGETS: list[dict[str, object]] = [
-    {"category": "destinations", "target_pct": 30, "label_ru": "Направления, страны, города", "label_en": "Destinations, countries, cities"},
-    {"category": "hotels", "target_pct": 20, "label_ru": "Отели, отдых, туристические идеи", "label_en": "Hotels, vacation, travel ideas"},
-    {"category": "tips", "target_pct": 15, "label_ru": "Полезные советы и планирование поездок", "label_en": "Travel tips and planning"},
-    {"category": "travel_advantage", "target_pct": 15, "label_ru": "Travel Advantage и возможности клуба", "label_en": "Travel Advantage and club benefits"},
-    # D-063: renamed by the owner; the category code, the share and the
-    # classifier keywords are unchanged ("stories" stays the bucket).
-    {"category": "stories", "target_pct": 10, "label_ru": "События клуба, истории путешественников", "label_en": "Club events, traveler stories"},
-    {"category": "partnership", "target_pct": 10, "label_ru": "Партнёрская модель и развитие команды", "label_en": "Partnership model and team building"},
+    {"category": "destinations", "target_pct": 40, "label_ru": "Направления, отели, отдых, туристические идеи", "label_en": "Destinations, hotels, vacation, travel ideas"},
+    {"category": "travel_advantage", "target_pct": 25, "label_ru": "Travel Advantage и возможности платформы, планирование поездок", "label_en": "Travel Advantage and platform opportunities, trip planning"},
+    {"category": "partnership", "target_pct": 35, "label_ru": "Партнёрская модель и развитие команды, события клуба, истории путешественников", "label_en": "Partnership model and team building, club events, traveler stories"},
 ]
 
-# Legacy coarse topics (pre-D-035 data) map onto the six channel buckets.
+# Legacy topics (pre-D-035 coarse topics and the D-035 six-bucket model
+# superseded by D-078) map onto the three current buckets, so the
+# delivered history keeps counting into the mix.
 LEGACY_TOPIC_BUCKET: dict[str, str] = {
     "travel": "destinations",
     "membership": "travel_advantage",
     "business": "partnership",
+    # D-078 merges (the old six-bucket rows keep counting):
+    "hotels": "destinations",
+    "tips": "destinations",
+    "stories": "partnership",
 }
 
 # Auto-reminders of the channel content model (owner request 05.12.2026,
@@ -199,7 +198,7 @@ async def generate_mix_reminders(
             marker=marker,
             title=title,
             note=(f"Создано автоматически по контентной модели канала "
-                  f"(D-035 §4). Окно: {mix.get('window_days')} дн., "
+                  f"(D-078). Окно: {mix.get('window_days')} дн., "
                   f"публикаций: {total}."),
             actor_id=actor_id,
             today=today,

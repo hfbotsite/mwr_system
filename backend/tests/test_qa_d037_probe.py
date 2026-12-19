@@ -116,8 +116,9 @@ async def test_qa_a_non_publication_links_excluded(session) -> None:
     res = await content_mix(session=session, principal=None, language=None, days=30)
     assert res["total_returns"] == 1, res
     by_cat = {r["category"]: r for r in res["items"]}
-    assert by_cat["hotels"]["returns"] == 1
-    assert by_cat["hotels"]["returns_pct"] == 100.0
+    # D-078: the stored legacy topic "hotels" counts into "destinations"
+    assert by_cat["destinations"]["returns"] == 1
+    assert by_cat["destinations"]["returns_pct"] == 100.0
     # (i2) even with touches carrying telegram ids, the response stays
     # aggregate-only — no user/telegram identifiers anywhere.
     assert set(res.keys()) == {
@@ -166,9 +167,11 @@ async def test_qa_b_deactivated_link_and_blocked_publication(session) -> None:
     res = await content_mix(session=session, principal=None, language=None, days=0)
     by_cat = {r["category"]: r for r in res["items"]}
     # Deactivated link: both touches (incl. pre-deactivation) still count.
-    assert by_cat["hotels"]["returns"] == 2
-    # Blocked publication's CTA link: touch excluded entirely.
-    assert by_cat["tips"]["returns"] == 0
+    # D-078: hotels AND tips both count into "destinations".
+    assert by_cat["destinations"]["returns"] == 2
+    # Blocked publication's CTA link: touch excluded entirely (tips and
+    # hotels are one bucket now — the blocked tips touch would have added
+    # here if it counted).
     assert res["total_returns"] == 2
 
 
@@ -199,7 +202,7 @@ async def test_qa_c_touch_window_boundary(session) -> None:
     res30 = await content_mix(session=session, principal=None, language=None, days=30)
     assert res30["total"] == 0  # publications outside the publication window
     by_cat30 = {r["category"]: r for r in res30["items"]}
-    assert by_cat30["stories"]["returns"] == 1  # only the 29-day touch
+    assert by_cat30["partnership"]["returns"] == 1  # stories → partnership (D-078); only the 29-day touch
     assert res30["total_returns"] == 1
 
     res45 = await content_mix(session=session, principal=None, language=None, days=45)
@@ -236,16 +239,15 @@ async def test_qa_d_language_filter_on_returns(session) -> None:
 
     res_ru = await content_mix(session=session, principal=None, language="ru", days=30)
     by_ru = {r["category"]: r for r in res_ru["items"]}
-    assert by_ru["hotels"]["returns"] == 2
-    assert by_ru["tips"]["returns"] == 0
-    assert by_ru["tips"]["count"] == 0
+    # D-078: hotels AND tips both count into "destinations"
+    assert by_ru["destinations"]["returns"] == 2
+    assert by_ru["destinations"]["count"] == 1
     assert res_ru["total_returns"] == 2
     assert res_ru["total"] == 1
 
     res_en = await content_mix(session=session, principal=None, language="en", days=30)
     by_en = {r["category"]: r for r in res_en["items"]}
-    assert by_en["tips"]["returns"] == 3
-    assert by_en["hotels"]["returns"] == 0
+    assert by_en["destinations"]["returns"] == 3  # tips → destinations (D-078)
 
     res_all = await content_mix(session=session, principal=None, language=None, days=30)
     assert res_all["total_returns"] == 5
@@ -271,35 +273,42 @@ async def test_qa_e_rule_boundaries(session) -> None:
     * MIN_TOTAL: total=4 creates nothing, total=5 fires."""
     from app.services.content import MIX_REMINDER_MARKER, generate_mix_reminders
 
-    # multiple categories below half target (+ exact-half boundary)
+    # multiple categories below half target (D-078 buckets)
     mix = _mix(100, [
-        _cat("partnership", 5, 5.0, 10),   # 5.0 == 10/2 → NOT below half
-        _cat("stories", 2, 2.0, 10),       # 2.0 < 5 → fires
-        _cat("tips", 7, 7.0, 15),          # 7.0 < 7.5 → fires
-        _cat("hotels", 86, 86.0, 20),      # fine
+        _cat("destinations", 10, 10.0, 40),      # 10.0 < 20 → fires
+        _cat("travel_advantage", 10, 10.0, 25),  # 10.0 < 12.5 → fires
+        _cat("partnership", 80, 80.0, 35),       # fine
     ])
     created = await generate_mix_reminders(session, mix, None)
     assert len(created) == 2, created
     markers = {t.note.split(" | ")[0] for t in created}
     assert markers == {
-        f"{MIX_REMINDER_MARKER}:stories",
-        f"{MIX_REMINDER_MARKER}:tips",
+        f"{MIX_REMINDER_MARKER}:destinations",
+        f"{MIX_REMINDER_MARKER}:travel_advantage",
     }
     for t in created:
         assert t.assignee_role_code == "owner"
         assert t.assignee_user_id is None
         assert t.created_by is None
 
+    # exact half of the target does NOT fire (two boundary rows)
+    exact_half = _mix(100, [
+        _cat("destinations", 20, 20.0, 40),      # 20.0 == 40/2 → NOT below half
+        _cat("travel_advantage", 12.5, 12.5, 25),  # 12.5 == 25/2 → NOT below half
+        _cat("partnership", 67.5, 67.5, 35),     # fine
+    ])
+    assert await generate_mix_reminders(session, exact_half, None) == []
+
     # uncategorized: exactly 30% does not fire
     uncat_exact = _mix(10, [
         _cat("uncategorized", 3, 30.0, 0),
-        _cat("hotels", 7, 70.0, 20),
+        _cat("destinations", 7, 70.0, 40),
     ])
     assert await generate_mix_reminders(session, uncat_exact, None) == []
     # uncategorized: 31% fires (classify reminder, one task)
     uncat_above = _mix(100, [
         _cat("uncategorized", 31, 31.0, 0),
-        _cat("hotels", 69, 69.0, 20),
+        _cat("destinations", 69, 69.0, 40),
     ])
     created = await generate_mix_reminders(session, uncat_above, None)
     assert len(created) == 1
@@ -308,7 +317,7 @@ async def test_qa_e_rule_boundaries(session) -> None:
     )
 
     # MIN_TOTAL boundary on the same below-half mix
-    low = _cat("partnership", 0, 0.0, 10)
+    low = _cat("partnership", 0, 0.0, 35)
     assert await generate_mix_reminders(session, _mix(4, [low]), None) == []
     created5 = await generate_mix_reminders(session, _mix(5, [low]), None)
     assert len(created5) == 1
