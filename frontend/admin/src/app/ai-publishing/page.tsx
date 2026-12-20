@@ -27,7 +27,6 @@ interface Source {
   kind: string;
   handle: string;
   label?: string | null;
-  language?: string | null;
   usage_mode: string;
   enabled: boolean;
   note?: string | null;
@@ -164,7 +163,6 @@ export default function AiPublishingPage() {
     kind: "telegram",
     handle: "",
     label: "",
-    language: "ru",
     usage_mode: "text_media",
   });
 
@@ -215,7 +213,6 @@ export default function AiPublishingPage() {
           kind: form.kind,
           handle: form.handle.trim(),
           label: form.label.trim() || null,
-          language: form.language,
           usage_mode: form.usage_mode,
           enabled: true,
         }),
@@ -631,7 +628,9 @@ export default function AiPublishingPage() {
         <p className="text-xs text-muted-foreground">
           Конвейер использует только включённые источники из этого реестра.
           Медиа из одобренного источника получает подтверждение прав
-          автоматически (D-079).
+          автоматически (D-079). Язык материала определяется автоматически:
+          пост публикуется на русском и в английском переводе — в оба
+          канала (D-081).
         </p>
         {sources.length > 0 && (
           <table className="w-full text-sm">
@@ -640,7 +639,6 @@ export default function AiPublishingPage() {
                 <th className="py-2">Тип</th>
                 <th className="py-2">Канал / профиль</th>
                 <th className="py-2">Название</th>
-                <th className="py-2">Язык</th>
                 <th className="py-2">Использование</th>
                 <th className="py-2">Вкл.</th>
                 {canManage && <th className="py-2">Удалить</th>}
@@ -652,7 +650,6 @@ export default function AiPublishingPage() {
                   <td className="py-2">{s.kind}</td>
                   <td className="py-2 font-medium">{s.handle}</td>
                   <td className="py-2">{s.label ?? "—"}</td>
-                  <td className="py-2">{(s.language ?? "—").toUpperCase()}</td>
                   <td className="py-2">{USAGE_RU[s.usage_mode] ?? s.usage_mode}</td>
                   <td className="py-2">
                     {canManage ? (
@@ -713,14 +710,6 @@ export default function AiPublishingPage() {
               value={form.label}
               onChange={(e) => setForm({ ...form, label: e.target.value })}
             />
-            <select
-              className="rounded border px-2 py-1"
-              value={form.language}
-              onChange={(e) => setForm({ ...form, language: e.target.value })}
-            >
-              <option value="ru">ru</option>
-              <option value="en">en</option>
-            </select>
             <select
               className="rounded border px-2 py-1"
               value={form.usage_mode}

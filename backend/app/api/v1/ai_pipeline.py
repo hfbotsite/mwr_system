@@ -150,7 +150,6 @@ class SourceIn(BaseModel):
     kind: str
     handle: str
     label: Optional[str] = None
-    language: Optional[str] = None
     usage_mode: str = "text_media"
     enabled: bool = True
     note: Optional[str] = None
@@ -193,7 +192,6 @@ class SourcePatch(BaseModel):
     kind: Optional[str] = None
     handle: Optional[str] = None
     label: Optional[str] = None
-    language: Optional[str] = None
     usage_mode: Optional[str] = None
     enabled: Optional[bool] = None
     note: Optional[str] = None
@@ -236,7 +234,6 @@ class SourceOut(BaseModel):
     kind: str
     handle: str
     label: Optional[str] = None
-    language: Optional[str] = None
     usage_mode: str
     enabled: bool
     note: Optional[str] = None

@@ -451,6 +451,7 @@ def _generation_prompt(
     source_text: str,
     with_media: bool,
     template: Optional[str] = None,
+    source_language: str = "ru",
 ) -> str:
     limit = TELEGRAM_CAPTION_LIMIT - 70 if with_media else TELEGRAM_TEXT_LIMIT - 550
     if template:
@@ -467,6 +468,8 @@ def _generation_prompt(
         f"(категория контентной модели: {category_label}). "
         f"Основа для вдохновения — НЕ копируй дословно, переработай своими словами:\n"
         f"«{source_text[:1200]}»\n\n"
+        f"Язык основы: {source_language}. Английские названия брендов и "
+        f"термины сохраняй латиницей.\n\n"
         f"Требования:\n"
         f"- Первая строка — цепляющий заголовок, затем пустая строка и текст поста.\n"
         f"- Заголовок и текст вместе — не длиннее {limit} знаков.\n"
@@ -482,6 +485,16 @@ def _has_attribution(text: str) -> bool:
 
     normalized = _normalize(text)
     return any(marker in normalized for marker in ATTRIBUTION_MARKERS)
+
+
+def detect_language(text: str) -> str:
+    """D-081: the source material language is DETECTED, not chosen by the
+    owner — Cyrillic-dominant text is ru, otherwise en (media with
+    English titles/words is fine: the post is still generated in Russian
+    and translated to English for the EN channel)."""
+    cyrillic = len(re.findall(r"[а-яё]", text.lower()))
+    latin = len(re.findall(r"[a-z]", text.lower()))
+    return "ru" if cyrillic >= latin else "en"
 
 
 def _category_label(topic: str) -> str:
@@ -580,9 +593,11 @@ async def run_pipeline(
                 return await _fail(session, run, "source", "подходящих материалов в источниках нет")
             source, candidate = picked
             run.source_id = source.id
+            source_lang = detect_language(candidate["text"])
             await _step(
                 session, run, "source", "ok",
-                f"{source.kind}:{source.handle} — «{candidate['text'][:120]}…»",
+                f"{source.kind}:{source.handle} — «{candidate['text'][:120]}…» "
+                f"(язык материала: {source_lang})",
             )
             await session.commit()
 
@@ -600,6 +615,7 @@ async def run_pipeline(
                         candidate["text"],
                         with_media,
                         template=settings_row.prompt_template,
+                        source_language=source_lang,
                     ),
                     "ru",
                 )

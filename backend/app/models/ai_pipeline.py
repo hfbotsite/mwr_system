@@ -50,7 +50,6 @@ class AiSource(TimestampMixin, Base):
     # the handle without the platform prefix: "wti_ru", "mwrlife", …
     handle: Mapped[str] = mapped_column(String(255), nullable=False)
     label: Mapped[str | None] = mapped_column(String(255))
-    language: Mapped[str | None] = mapped_column(String(8))
     # text_media | text_only | media_only — what the pipeline may take
     usage_mode: Mapped[str] = mapped_column(String(16), default="text_media")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

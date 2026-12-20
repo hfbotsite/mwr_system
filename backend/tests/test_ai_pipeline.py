@@ -256,7 +256,7 @@ async def test_sources_crud_and_conflicts(client) -> None:
     created = await client.post(
         "/api/v1/ai-pipeline/sources",
         json={"kind": "telegram", "handle": "@mwr_life_official",
-              "label": "Официальный канал MWR Life", "language": "en"},
+              "label": "Официальный канал MWR Life"},
         headers=bearer(owner["token"]),
     )
     assert created.status_code == 201, created.text
@@ -337,7 +337,7 @@ async def test_manual_run_publishes_and_delivers_both_channels(
     await client.post(
         "/api/v1/ai-pipeline/sources",
         json={"kind": "telegram", "handle": "mwr_life_official",
-              "label": "MWR Life official", "language": "en",
+              "label": "MWR Life official",
               "usage_mode": "text_media"},
         headers=bearer(owner["token"]),
     )
@@ -353,6 +353,9 @@ async def test_manual_run_publishes_and_delivers_both_channels(
         "topic": "ok", "source": "ok", "generate": "ok", "media": "ok",
         "publish": "ok", "deliver": "ok",
     }
+    # D-081: the detected source language is visible in the journal
+    source_step = next(s for s in run["steps"] if s["step"] == "source")
+    assert "язык материала: ru" in (source_step["detail"] or "")
     # the RU item with the EN translation, source media confirmed
     item = (
         await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
@@ -619,7 +622,6 @@ async def test_run_with_an_instagram_source(
             "kind": "telegram",  # the URL overrides the kind (D-080)
             "handle": "https://www.instagram.com/traveladvantageofficial?stkn=MTJ3",
             "label": "Travel Advantage Instagram",
-            "language": "en",
             "usage_mode": "text_media",
         },
         headers=bearer(owner["token"]),
@@ -662,3 +664,16 @@ async def test_run_with_an_instagram_source(
         )
     ).scalars().all()
     assert sorted(p.status for p in pubs) == ["published", "published"]
+
+
+def test_detect_language() -> None:
+    """D-081: the source language is detected, not configured — media
+    with English words is fine (the post still goes out RU + EN)."""
+    from app.services.ai_pipeline import detect_language
+
+    assert detect_language("Отличный обзор направления Мальдивы: отели") == "ru"
+    assert (
+        detect_language("Travel Advantage overview: hotels, resorts, vacation ideas")
+        == "en"
+    )
+
