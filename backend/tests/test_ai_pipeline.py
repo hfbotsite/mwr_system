@@ -661,6 +661,7 @@ async def test_run_with_an_instagram_source(
     assert res.status_code == 200, res.text
     run = res.json()
     print("IG_RUN:", run["status"], "|", run["error"], "|", [(x["step"], x["status"], (x["detail"] or "")[:70]) for x in run["steps"]])
+    print("RUNDBG2:", run["status"], "|", run["error"])
     assert run["status"] == "success", run
     assert run["topic"] == "destinations"
     # the item came from the instagram source
@@ -696,20 +697,9 @@ def test_detect_language() -> None:
 
 _YOUTUBE_HTML = """
 <html><body>
-<script>var ytInitialData = {"contents":{"a":{"b":[{"videoRenderer":{"videoId":"AbC123xyz45","title":{"runs":[{"text":"Обзор направления Мальдивы: отели и отдых"}]}}},{},[1,2]]}}};</script>
+<script>var ytInitialData = {"externalId":"UCtest123", {"contents":{"a":{"b":[{"videoRenderer":{"videoId":"AbC123xyz45","title":{"runs":[{"text":"Обзор направления Мальдивы: отели и отдых"}]}}},{},[1,2]]}}};</script>
 </body></html>
 """
-
-
-def test_parse_youtube_channel() -> None:
-    from app.services.ai_pipeline import parse_youtube_channel
-
-    items = parse_youtube_channel(_YOUTUBE_HTML, "@wtivideos")
-    assert len(items) == 1
-    assert items[0]["message_id"] == "AbC123xyz45"
-    assert "Мальдивы" in items[0]["text"]
-    assert items[0]["photos"] == ["https://i.ytimg.com/vi/AbC123xyz45/hqdefault.jpg"]
-    assert items[0]["external_url"] == "https://www.youtube.com/watch?v=AbC123xyz45"
 
 
 _TIKTOK_HTML = """
@@ -827,6 +817,8 @@ async def test_manual_blank_upload_and_pipeline_run(
     res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
     assert res.status_code == 200, res.text
     run = res.json()
+    print("RUNDBG3:", run["status"], "|", run["error"], "|",
+          [(x["step"], x["status"], (x["detail"] or "")[:60]) for x in run["steps"]])
     assert run["status"] == "success", run
     steps = {x["step"]: x["status"] for x in run["steps"]}
     assert steps["media"] == "ok"
@@ -851,9 +843,12 @@ async def test_manual_blank_upload_and_pipeline_run(
     assert used <= datetime.now(timezone.utc)
 
 
+_YOUTUBE_FEED_XML = """<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><entry><title>Обзор направления Мальдивы: отели, курорты и маршруты</title><link href="https://www.youtube.com/watch?v=Yt12345xyz"/><media:thumbnail url="https://i.ytimg.com/vi/Yt12345xyz/hqdefault.jpg"/></entry></feed>"""
+
+
 _YOUTUBE_NO_MEDIA_HTML = """
 <html><body>
-<script>var ytInitialData = {"contents":{"a":{"videoRenderer":{"videoId":"Yt0123abcde","title":{"runs":[{"text":"Обзор направления Мальдивы: отели, курорты и маршруты отдыха"}]}}}}};</script>
+<script>var ytInitialData = {"externalId":"UCtest123","contents":{"a":{"videoRenderer":{"videoId":"Yt0123abcde","title":{"runs":[{"text":"Обзор направления Мальдивы: отели, курорты и маршруты отдыха"}]}}}}};</script>
 </body></html>
 """
 
@@ -877,6 +872,8 @@ async def test_extractor_resolves_video_when_no_direct_media(
     )
 
     async def fake_get(self, url, **kwargs):
+        if "feeds/videos.xml" in url:
+            return _PreviewResponse(content=_YOUTUBE_FEED_XML.encode("utf-8"))
         if "youtube.com" in url:
             return _PreviewResponse(_YOUTUBE_NO_MEDIA_HTML)
         return _PreviewResponse(_PREVIEW_HTML)
@@ -936,6 +933,8 @@ async def test_extractor_resolves_video_when_no_direct_media(
     res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
     assert res.status_code == 200, res.text
     run = res.json()
+    print("RUNDBG3:", run["status"], "|", run["error"], "|",
+          [(x["step"], x["status"], (x["detail"] or "")[:60]) for x in run["steps"]])
     assert run["status"] == "success", run
     media_step = next(s for s in run["steps"] if s["step"] == "media")
     assert "через extractor" in (media_step["detail"] or ""), media_step
@@ -970,6 +969,8 @@ async def test_extractor_tunnel_same_origin_is_trusted(
     )
 
     async def fake_get(self, url, **kwargs):
+        if "feeds/videos.xml" in url:
+            return _PreviewResponse(content=_YOUTUBE_FEED_XML.encode("utf-8"))
         if "youtube.com" in url:
             return _PreviewResponse(_YOUTUBE_NO_MEDIA_HTML)
         return _PreviewResponse(_PREVIEW_HTML)
@@ -1017,7 +1018,156 @@ async def test_extractor_tunnel_same_origin_is_trusted(
     res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
     assert res.status_code == 200, res.text
     run = res.json()
+    print("RUNDBG3:", run["status"], "|", run["error"], "|",
+          [(x["step"], x["status"], (x["detail"] or "")[:60]) for x in run["steps"]])
     assert run["status"] == "success", run
     media_step = next(s for s in run["steps"] if s["step"] == "media")
     assert "через extractor" in (media_step["detail"] or ""), media_step
+
+
+# ---------- D-087: real markup, diagnostics, topic-filter toggle ----------
+
+_YT_LOCKUP_HTML = """
+<html><body>
+<script>var ytInitialData = {"contents":{"tab":{"richItemRenderer":{"content":{"lockupViewModel":{"contentId":"YtNew12345","metadata":{"lockupMetadataViewModel":{"title":{"content":"Обзор направления Мальдивы: отели и маршруты"}}}}}}}}};</script>
+</body></html>
+"""
+
+
+def test_parse_youtube_rss_feed() -> None:
+    """D-087: youtube is fetched via the official RSS feed (the /videos
+    page renders its list client-side, so plain HTTP sees no posts)."""
+    from app.services.ai_pipeline import parse_youtube_rss
+
+    feed = (
+        '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" '
+        'xmlns:media="http://search.yahoo.com/mrss/">'
+        "<entry><title>Обзор направления Мальдивы: отели и маршруты</title>"
+        "<link href=\"https://www.youtube.com/watch?v=YtNew12345\"/>"
+        '<media:thumbnail url="https://i.ytimg.com/vi/YtNew12345/hqdefault.jpg"/>'
+        "</entry>"
+        "<entry><title>короткое</title>"
+        '<link href="https://www.youtube.com/watch?v=Short99"/></entry>'
+        "</feed>"
+    )
+    resp = _PreviewResponse()
+    resp.content = feed.encode("utf-8")
+    items = parse_youtube_rss(resp, "@mwrlifeofficial")
+    assert len(items) == 2
+    assert items[0]["message_id"] == "YtNew12345"
+    assert "Мальдивы" in items[0]["text"]
+    assert items[0]["photos"] == ["https://i.ytimg.com/vi/YtNew12345/hqdefault.jpg"]
+    assert items[0]["external_url"] == "https://www.youtube.com/watch?v=YtNew12345"
+
+
+def test_login_walled_pages_parse_to_empty() -> None:
+    """D-087: instagram/tiktok anon walls parse to zero items — the run
+    journal must explain this instead of a silent nothing."""
+    from app.services.ai_pipeline import parse_instagram_profile, parse_tiktok_profile
+
+    ig_wall = '<html><div class="loginPage">Log in to Instagram</div></html>'
+    assert parse_instagram_profile(ig_wall, "mwrlife") == []
+    tt_wall = (
+        '<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">'
+        '{"a":{"shareMeta":{"desc":"followers page"}}}'
+        "</script></html>"
+    )
+    assert parse_tiktok_profile(tt_wall, "traveladvantage") == []
+
+
+async def test_run_failure_includes_per_source_diagnostics(
+    client, session, session_factory, monkeypatch
+) -> None:
+    """D-087: when nothing is suitable the journal explains EVERY source:
+    instagram — login wall, tiktok — anon wall, youtube — channel_id
+    resolution failed."""
+    from app.services import llm as llm_module
+
+    await _channels(session)
+    owner = await make_user(client, "pipe-diag@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "instagram", "handle": "mwrlife"},
+        headers=bearer(owner["token"]),
+    )
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "tiktok", "handle": "traveladvantageofficial"},
+        headers=bearer(owner["token"]),
+    )
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "youtube", "handle": "@mwrlifeofficial"},
+        headers=bearer(owner["token"]),
+    )
+
+    ig_wall = '<html><div class="loginPage">Log in</div></html>'
+    tt_wall = "<html>sign in</html>"
+    yt_page = "<html>no externalId here</html>"
+
+    async def fake_get(self, url, **kwargs):
+        if "instagram.com" in url:
+            return _PreviewResponse(ig_wall)
+        if "tiktok.com" in url:
+            return _PreviewResponse(tt_wall)
+        if "youtube.com" in url:
+            return _PreviewResponse(yt_page)
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(llm_module, "get_llm_adapter", lambda: _FakeAdapter())
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
+    try:
+        res = await client.post(
+            "/api/v1/ai-pipeline/run", headers=bearer(owner["token"])
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "failed"
+        error = body["error"] or ""
+        assert "instagram:mwrlife" in error and "стена" in error
+        assert "tiktok:traveladvantageofficial" in error
+        assert "youtube:mwrlifeofficial" in error and "channel_id" in error
+    finally:
+        app.dependency_overrides.pop(get_session_factory, None)
+
+
+async def test_topic_filter_toggle(
+    client, session, session_factory, monkeypatch
+) -> None:
+    """D-087a: require_topic_match ON (default) rejects texts without a
+    category keyword; OFF takes the freshest item regardless."""
+    from app.models.ai_pipeline import AiSource
+    from app.services.ai_pipeline import fetch_source_item
+
+    session.add(
+        AiSource(kind="telegram", handle="pipe_rtm_tg", usage_mode="text_only",
+                 enabled=True)
+    )
+    await session.commit()
+
+    async def fake_get(self, url, **kwargs):
+        html = (
+            '<div class="tgme_widget_message" data-post="pipe_rtm_tg/77">'
+            '<div class="tgme_widget_message_text js-message_text" dir="auto">'
+            "Наш клуб и членство: возможности платформы и сообщество."
+            "</div></div>"
+        )
+        return _PreviewResponse(html)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    # ON (default): the membership text matches no destination keyword
+    picked, diags = await fetch_source_item(
+        session, "destinations", set(), set(), 40, require_topic_match=True
+    )
+    assert picked is None
+    assert any("не та категория: 1" in d for d in diags), diags
+
+    # OFF: the same freshest item is taken
+    picked, diags = await fetch_source_item(
+        session, "destinations", set(), set(), 40, require_topic_match=False
+    )
+    assert picked is not None, diags
+    assert picked[1]["external_url"].endswith("/77")
 

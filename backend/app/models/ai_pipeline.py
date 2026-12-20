@@ -16,6 +16,7 @@ from typing import Optional
 
 from sqlalchemy import (
     Boolean,
+    true as sa_true,
     Date,
     DateTime,
     ForeignKey,
@@ -84,6 +85,11 @@ class AiPipelineSettings(TimestampMixin, Base):
     # source block: the shortest usable message text
     source_min_text_len: Mapped[int] = mapped_column(
         Integer, default=40, nullable=False, server_default="40"
+    )
+    # source block (D-087a): the category-keyword filter can be relaxed —
+    # when off, the freshest item is taken regardless of its topic
+    require_topic_match: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False, server_default=sa_true()
     )
     # generate block: the owner-editable prompt template; NULL = built-in.
     # Placeholders: {category_label}, {source_text}, {limit} — {source_text}

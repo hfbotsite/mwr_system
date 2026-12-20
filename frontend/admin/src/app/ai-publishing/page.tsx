@@ -21,6 +21,7 @@ interface Settings {
   media_enabled: boolean;
   media_max_photos: number;
   cta_text?: string | null;
+  require_topic_match: boolean;
 }
 interface Source {
   id: number;
@@ -82,11 +83,11 @@ const BLOCKS: {
     what: "Проходит по включённым источникам реестра и берёт самый свежий подходящий пост выбранной категории — основу для AI, не для копирования.",
     how: [
       "Источники: Telegram (t.me/s), Instagram, RSS, YouTube, TikTok, Facebook — публичные страницы, best-effort; свои заготовки — этап 4.",
-      "Текст должен быть не короче заданного минимума и содержать ключевое слово категории.",
+      "Текст должен быть не короче заданного минимума и — если включён фильтр — содержать ключевое слово категории (можно отключить: тогда берётся самый свежий материал).",
       "Материал не должен уже быть в базе и не должен использоваться в окне антиповтора.",
       "Медиа берутся только из источников с режимом «текст + медиа».",
     ],
-    fields: ["source_min_text_len"],
+    fields: ["source_min_text_len", "require_topic_match"],
   },
   {
     key: "generate",
@@ -540,6 +541,21 @@ export default function AiPublishingPage() {
                                 setSettings({ ...settings, source_min_text_len: v });
                             }}
                           />
+                        </label>
+                      )}
+                      {block.fields.includes("require_topic_match") && (
+                        <label className="flex items-center gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={settings.require_topic_match}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                require_topic_match: e.target.checked,
+                              })
+                            }
+                          />
+                          Требовать совпадение с категорией (выкл. — брать самый свежий материал)
                         </label>
                       )}
                       {block.fields.includes("prompt_template") && (

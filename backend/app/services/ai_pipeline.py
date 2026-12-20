@@ -177,41 +177,48 @@ def _clean_html(fragment: str) -> str:
     return " ".join(unescape(text).split())
 
 
-def parse_youtube_channel(html: str, handle: str) -> list[dict[str, Any]]:
-    """Parse a public youtube.com channel page (the /videos tab): the
-    ytInitialData object embeds the video list (title + videoId); the
-    thumbnail is served from i.ytimg.com by convention. Best-effort:
-    an empty result is honest (the run reports «подходящих материалов
-    нет»)."""
+def _youtube_channel_id(html: str) -> Optional[str]:
+    """D-087: resolve a channel_id (UC…) from a channel page — the public
+    @handle pages render their video lists client-side, but the RSS feed
+    (feeds/videos.xml?channel_id=…) is a stable, official source."""
+    match = re.search(r'"externalId":"(UC[A-Za-z0-9_-]+)"', html)
+    return match.group(1) if match else None
+
+
+def parse_youtube_rss(response, handle: str) -> list[dict[str, Any]]:
+    """Parse youtube feeds/videos.xml — one candidate per recent video:
+    title + watch link, the standard i.ytimg.com thumbnail as the photo."""
+    import xml.etree.ElementTree as ET
+
     items: list[dict[str, Any]] = []
-    data = _extract_balanced_json(html, "ytInitialData", "{", "}")
-    if not isinstance(data, dict):
+    try:
+        root = ET.fromstring(response.content)
+    except ET.ParseError:
         return items
-    for node in _walk_dicts(data):
-        video_id = node.get("videoId")
-        if not video_id or "title" not in node:
+    atom = "{http://www.w3.org/2005/Atom}"
+    for entry in root.findall(f"{atom}entry")[:20]:
+        title_node = entry.find(f"{atom}title")
+        title = ""
+        if title_node is not None and title_node.text:
+            title = _clean_html(title_node.text)
+        link_node = entry.find(f"{atom}link")
+        link = link_node.get("href") if link_node is not None else ""
+        if not (title and link):
             continue
-        title_node = node.get("title") or {}
-        text = ""
-        if isinstance(title_node, dict):
-            runs = title_node.get("runs") or []
-            if runs and isinstance(runs[0], dict):
-                text = runs[0].get("text", "")
-            text = text or title_node.get("simpleText", "")
-        if not text:
-            continue
+        thumb = entry.find("media:thumbnail", {
+            "media": "http://search.yahoo.com/mrss/",
+        })
+        photos = [thumb.get("url")] if thumb is not None and thumb.get("url") else []
         items.append(
             {
                 "handle": handle,
-                "message_id": video_id,
-                "text": f"{text} https://youtu.be/{video_id}",
-                "photos": [f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"],
+                "message_id": link.rsplit("=", 1)[-1],
+                "text": f"{title} {link}",
+                "photos": photos,
                 "video": None,
-                "external_url": f"https://www.youtube.com/watch?v={video_id}",
+                "external_url": link,
             }
         )
-        if len(items) >= 20:
-            break
     return items
 
 
@@ -489,13 +496,18 @@ async def fetch_source_item(
     exclude_urls: set[str],
     exclude_sources: set[int],
     min_text_len: int = 40,
-) -> Optional[tuple[AiSource, dict[str, Any]]]:
+    require_topic_match: bool = True,
+) -> tuple[Optional[tuple[AiSource, dict[str, Any]]], list[str]]:
     """The freshest usable item of the chosen topic from an enabled
     source, respecting the diversity window and the already-ingested
     URLs (content_items.external_url is unique). D-079a: the minimum
     message length is owner-tunable. D-080: instagram and rss sources
-    are fetched too (best-effort public pages; manual stays a stage-4
-    upload registry)."""
+    are fetched too. D-087: youtube is fetched via the official RSS feed
+    (channel_id resolved from the channel page); every source's rejection
+    reason is returned in ``diagnostics`` so the run journal explains
+    exactly why nothing was suitable. ``require_topic_match`` (D-087a)
+    turns the category-keyword filter off — then the freshest item wins."""
+    diagnostics: list[str] = []
     sources = (
         await session.execute(
             select(AiSource).where(AiSource.enabled.is_(True)).order_by(AiSource.id)
@@ -504,8 +516,10 @@ async def fetch_source_item(
     async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
         for source in sources:
             if source.id in exclude_sources:
+                diagnostics.append(f"{source.kind}:{source.handle}: источник в окне антиповтора")
                 continue
             if source.usage_mode not in ("text_media", "text_only"):
+                diagnostics.append(f"{source.kind}:{source.handle}: режим «только медиа» пока не обслуживается")
                 continue
             if source.kind == "manual":
                 # D-085: a manual source contributes an owner-uploaded
@@ -533,29 +547,92 @@ async def fetch_source_item(
                     "external_url": f"ai-source-media:{blank.id}",
                     "source_media_id": blank.id,
                 }
-                return source, candidate
-            url, parser = _source_url_and_parser(source)
+                diagnostics.append(
+                    f"{source.kind}:{source.handle}: выбрана заготовка владельца"
+                )
+                return (source, candidate), diagnostics
+            if source.kind == "youtube":
+                # D-087: the /videos page renders client-side — the stable
+                # source is the official RSS feed of the channel.
+                channel_id = None
+                if source.handle.startswith("channel/"):
+                    channel_id = source.handle.split("/", 1)[1]
+                else:
+                    try:
+                        resp = await client.get(
+                            f"https://www.youtube.com/{source.handle}",
+                            headers=_BROWSER_HEADERS,
+                        )
+                        channel_id = _youtube_channel_id(resp.text)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("AI source %s page failed: %s", source.handle, exc)
+                    if channel_id is None:
+                        diagnostics.append(
+                            f"youtube:{source.handle}: не удалось определить channel_id "
+                            "(страница отдала не канал или сработала защита)"
+                        )
+                        continue
+                url = (
+                    "https://www.youtube.com/feeds/videos.xml"
+                    f"?channel_id={channel_id}"
+                )
+                parser = parse_youtube_rss
+            else:
+                url, parser = _source_url_and_parser(source)
             if url is None:
                 continue
             try:
                 resp = await client.get(url, headers=_BROWSER_HEADERS)
                 if resp.status_code != 200:
+                    diagnostics.append(
+                        f"{source.kind}:{source.handle}: HTTP {resp.status_code}"
+                    )
                     continue
                 candidates = parser(resp, source.handle)
             except Exception as exc:  # noqa: BLE001 — a dead source must not stop the run
                 logger.warning("AI source %s fetch failed: %s", source.handle, exc)
+                diagnostics.append(
+                    f"{source.kind}:{source.handle}: недоступен ({str(exc)[:80]})"
+                )
+                continue
+            if not candidates:
+                body = getattr(resp, "text", "") or ""
+                lowered = body.lower()
+                if "loginpage" in lowered or "sign in" in lowered[:5000]:
+                    diagnostics.append(
+                        f"{source.kind}:{source.handle}: стена входа — анонимно "
+                        "посты не отдаются; используйте RSS-прокси (например "
+                        "rsshub) или официальный источник"
+                    )
+                else:
+                    diagnostics.append(
+                        f"{source.kind}:{source.handle}: постов на публичной "
+                        "странице нет"
+                    )
                 continue
             candidates.reverse()  # the page lists newest last → newest first
+            skipped = {"short": 0, "used": 0, "topic": 0}
             for item in candidates:
                 if not item["text"] or len(item["text"]) < min_text_len:
+                    skipped["short"] += 1
                     continue
                 external = item["external_url"]
                 if external in exclude_urls:
+                    skipped["used"] += 1
                     continue
-                if _match_topic(item["text"], topic) < 1:
+                if require_topic_match and _match_topic(item["text"], topic) < 1:
+                    skipped["topic"] += 1
                     continue
-                return source, {**item, "external_url": external}
-    return None
+                diagnostics.append(
+                    f"{source.kind}:{source.handle}: выбран пост «{item['text'][:80]}…»"
+                )
+                return (source, {**item, "external_url": external}), diagnostics
+            diagnostics.append(
+                f"{source.kind}:{source.handle}: постов {len(candidates)}, отклонено — "
+                f"не та категория: {skipped['topic']}, короче {min_text_len} знаков: "
+                f"{skipped['short']}, уже использованы: {skipped['used']}"
+            )
+    return None, diagnostics
 
 
 _BROWSER_HEADERS = {
@@ -575,9 +652,6 @@ def _source_url_and_parser(source: AiSource):
     def _instagram(resp, handle):
         return parse_instagram_profile(resp.text, handle)
 
-    def _youtube(resp, handle):
-        return parse_youtube_channel(resp.text, handle)
-
     def _tiktok(resp, handle):
         return parse_tiktok_profile(resp.text, handle)
 
@@ -594,8 +668,6 @@ def _source_url_and_parser(source: AiSource):
     if source.kind == "rss":
         return source.handle, parse_rss_feed
     # D-084: the new platform kinds (best-effort public pages)
-    if source.kind == "youtube":
-        return f"https://www.youtube.com/{source.handle}/videos", _youtube
     if source.kind == "tiktok":
         return f"https://www.tiktok.com/@{source.handle}", _tiktok
     if source.kind == "facebook":
@@ -844,12 +916,16 @@ async def run_pipeline(
                 await session.execute(select(ContentItem.external_url))
             ).scalars().all()
             exclude_urls.update(u for u in ingested if u)
-            picked = await fetch_source_item(
+            picked, source_diagnostics = await fetch_source_item(
                 session, topic, exclude_urls, exclude_sources,
                 min_text_len=settings_row.source_min_text_len,
+                require_topic_match=settings_row.require_topic_match,
             )
             if picked is None:
-                return await _fail(session, run, "source", "подходящих материалов в источниках нет")
+                detail = "подходящих материалов в источниках нет. " + " | ".join(
+                    source_diagnostics
+                )
+                return await _fail(session, run, "source", detail)
             source, candidate = picked
             run.source_id = source.id
             source_lang = detect_language(candidate["text"])
