@@ -822,6 +822,10 @@ async def test_manual_blank_upload_and_pipeline_run(
     assert run["status"] == "success", run
     steps = {x["step"]: x["status"] for x in run["steps"]}
     assert steps["media"] == "ok"
+    # D-090: the success run log accumulates step lines
+    assert run["log"], "success run must have a log"
+    assert "ИТОГ: успех" in run["log"]
+    assert "Тема дня:" in run["log"]
 
     item = (
         await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))

@@ -295,6 +295,8 @@ class RunOut(BaseModel):
     topic: Optional[str] = None
     detail: Optional[str] = None
     error: Optional[str] = None
+    # D-090: the full run log for the pop-up report
+    log: Optional[str] = None
     steps: list[RunStepOut] = []
 
 
@@ -552,6 +554,7 @@ async def _run_out(session_factory, run_id: int) -> RunOut:
             topic=run.topic,
             detail=run.detail,
             error=run.error,
+            log=run.log,
             steps=[RunStepOut(step=s.step, status=s.status, detail=s.detail) for s in steps],
         )
 
@@ -587,6 +590,7 @@ async def list_runs(
             topic=r.topic,
             detail=r.detail,
             error=r.error,
+            log=r.log,
             steps=by_run.get(r.id, []),
         )
         for r in rows

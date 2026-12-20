@@ -584,8 +584,12 @@ async def fetch_source_item(
             try:
                 resp = await client.get(url, headers=_BROWSER_HEADERS)
                 if resp.status_code != 200:
+                    # D-090: a body snippet explains the failure (e.g. an
+                    # RSSHub rate-limit or error message on HTTP 503)
+                    body_snippet = " ".join((resp.text or "").split())[:160]
                     diagnostics.append(
                         f"{source.kind}:{source.handle}: HTTP {resp.status_code}"
+                        + (f": {body_snippet}" if body_snippet else "")
                     )
                     continue
                 candidates = parser(resp, source.handle)
@@ -846,10 +850,14 @@ async def _step(
 
 
 async def _fail(
-    session: AsyncSession, run: AiRun, step: str, message: str
+    session: AsyncSession, run: AiRun, step: str, message: str,
+    log_lines: Optional[list[str]] = None,
 ) -> AiRun:
     run.status = "failed"
     run.error = message[:2000]
+    if log_lines:
+        run.log = "\n".join(log_lines)[:60000]
+        log_lines.append(f"ИТОГ: ошибка — {message[:300]}")
     session.add(run)
     await _step(session, run, step, "error", message)
     await session.commit()
@@ -880,6 +888,16 @@ async def run_pipeline(
         await session.refresh(run)
         run_id = run.id
 
+    # D-090: the full run log (pop-up report on the page)
+    log_lines: list[str] = [
+        f"Прогон #{run_id} ({trigger}), {today.isoformat()}, "
+        f"статус запуска: выполняется"
+    ]
+
+    def _flush_log(session: AsyncSession, run: AiRun) -> None:
+        run.log = "\n".join(log_lines)[:60000]
+        session.add(run)
+
     try:
         async with session_factory() as session:
             run = await session.get(AiRun, run_id)
@@ -895,6 +913,7 @@ async def run_pipeline(
                 session, run_number=run_id, lookback_days=settings_row.topic_lookback_days
             )
             run.topic = topic
+            log_lines.append(f"Тема дня: {topic} (окно микса {settings_row.topic_lookback_days} дн.)")
             await _step(
                 session, run, "topic", "ok",
                 f"категория: {topic} (окно микса: {settings_row.topic_lookback_days} дн.)",
@@ -925,10 +944,14 @@ async def run_pipeline(
                 detail = "подходящих материалов в источниках нет. " + " | ".join(
                     source_diagnostics
                 )
-                return await _fail(session, run, "source", detail)
+                return await _fail(session, run, "source", detail, log_lines)
             source, candidate = picked
             run.source_id = source.id
             source_lang = detect_language(candidate["text"])
+            log_lines.append(
+                f"Источник: {source.kind}:{source.handle} "
+                f"(язык материала: {source_lang})"
+            )
             await _step(
                 session, run, "source", "ok",
                 f"{source.kind}:{source.handle} — «{candidate['text'][:120]}…» "
@@ -959,9 +982,9 @@ async def run_pipeline(
                 title = str(gen.get("title") or "").strip()
                 body = str(gen.get("text") or "").strip()
             except (LLMDisabledError, LLMError, LLMConfigError) as exc:
-                return await _fail(session, run, "generate", f"LLM: {exc}")
+                return await _fail(session, run, "generate", f"LLM: {exc}", log_lines)
             if not title or not body:
-                return await _fail(session, run, "generate", "LLM вернул пустой пост")
+                return await _fail(session, run, "generate", "LLM вернул пустой пост", log_lines)
             if not _has_attribution(f"{title}\n{body}"):
                 body = f"{body}\n\n{ATTRIBUTION_LINE}"
             limit = (
@@ -975,6 +998,7 @@ async def run_pipeline(
                 body = _trim_to_sentence(body, max(limit - len(title) - 2, 120))
                 if not _has_attribution(body):
                     body = f"{body}\n\n{ATTRIBUTION_LINE}"
+            log_lines.append(f"Сгенерирован пост: «{title[:80]}»")
             await _step(
                 session, run, "generate", "ok",
                 f"«{title[:100]}» ({len(title) + len(body)} знаков, tokens={gen.get('tokens', 'n/a')})",
@@ -1115,7 +1139,7 @@ async def run_pipeline(
                     adapter.translate(body, "ru", "en")
                 )
             except (LLMDisabledError, LLMError, LLMConfigError) as exc:
-                return await _fail(session, run, "generate", f"перевод EN: {exc}")
+                return await _fail(session, run, "generate", f"перевод EN: {exc}", log_lines)
             translation = ContentTranslation(
                 content_item_id=item.id,
                 language="en",
@@ -1164,7 +1188,9 @@ async def run_pipeline(
                 return await _fail(
                     session, run, "publish",
                     "публикация заблокирована гейтами: " + "; ".join(blocked)[:400],
+                    log_lines,
                 )
+            log_lines.append(f"Публикации: {', '.join(results)}")
             await _step(session, run, "publish", "ok", ", ".join(results))
             await session.commit()
 
@@ -1215,8 +1241,12 @@ async def run_pipeline(
                 return await _fail(
                     session, run, "deliver",
                     "; ".join(errors + [f"не доставлено: {', '.join(not_published)}"])[:800],
+                    log_lines,
                 )
+            log_lines.append(f"Доставка: {summary}")
             await _step(session, run, "deliver", "ok", summary)
+            log_lines.append("ИТОГ: успех")
+            _flush_log(session, run)
             run.status = "success"
             run.detail = summary
             await session.commit()
@@ -1227,7 +1257,7 @@ async def run_pipeline(
         async with session_factory() as session:
             run = await session.get(AiRun, run_id)
             if run is not None and run.status == "running":
-                return await _fail(session, run, "publish", f"непредвиденная ошибка: {exc}")
+                return await _fail(session, run, "publish", f"непредвиденная ошибка: {exc}", log_lines)
         raise
 
 

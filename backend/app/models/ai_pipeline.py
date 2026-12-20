@@ -144,6 +144,9 @@ class AiRun(TimestampMixin, Base):
     # comma-separated publication statuses (ru:published,en:published …)
     detail: Mapped[str | None] = mapped_column(String(1000))
     error: Mapped[str | None] = mapped_column(Text)
+    # D-090: full run log (per-source diagnostics, step details) shown in
+    # the pop-up report on the page
+    log: Mapped[str | None] = mapped_column(Text)
 
 
 class AiRunStep(TimestampMixin, Base):

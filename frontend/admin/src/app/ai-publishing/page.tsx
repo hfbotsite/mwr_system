@@ -45,6 +45,7 @@ interface Run {
   topic?: string | null;
   detail?: string | null;
   error?: string | null;
+  log?: string | null;
   steps: RunStep[];
 }
 
@@ -160,6 +161,8 @@ export default function AiPublishingPage() {
   const [message, setMessage] = useState<string | null>(null);
   // D-079a: the block whose instruction/settings pop-up is open
   const [openBlock, setOpenBlock] = useState<BlockKey | null>(null);
+  // D-090: the run whose full report pop-up is open
+  const [openReport, setOpenReport] = useState<Run | null>(null);
   // D-085: per-row hidden file inputs for the manual-source blanks
   const uploadInputs = useRef<Record<number, HTMLInputElement | null>>({});
   // new-source form
@@ -834,6 +837,15 @@ export default function AiPublishingPage() {
                   </td>
                   <td className="max-w-md py-2 text-xs text-muted-foreground">
                     {r.error ?? r.detail ?? "—"}
+                    {r.status === "failed" && (
+                      <button
+                        className="ml-2 rounded bg-red-600 px-2 py-0.5 text-xs text-white hover:bg-red-700"
+                        disabled={busy}
+                        onClick={() => setOpenReport(r)}
+                      >
+                        Отчёт
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -841,6 +853,86 @@ export default function AiPublishingPage() {
           </table>
         )}
       </section>
+
+      {/* Поп-ап отчёта прогона (D-090) */}
+      {openReport && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setOpenReport(null)}
+        >
+          <div
+            className="max-h-[85vh] w-full max-w-3xl overflow-auto rounded-lg bg-card p-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="font-semibold">
+                Отчёт: прогон #{openReport.id} от {openReport.run_date} (
+                {openReport.trigger === "manual" ? "вручную" : "по расписанию"})
+              </h3>
+              <button
+                className="rounded px-1 hover:bg-accent"
+                onClick={() => setOpenReport(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`rounded-full px-2 py-0.5 ${
+                  openReport.status === "success"
+                    ? "bg-green-500/15 text-green-700 dark:text-green-400"
+                    : openReport.status === "failed"
+                      ? "bg-red-500/15 text-red-700 dark:text-red-400"
+                      : "bg-muted text-muted-foreground"
+                }`}
+              >
+                {STATUS_RU[openReport.status] ?? openReport.status}
+              </span>
+              {openReport.topic && <span>категория: {openReport.topic}</span>}
+              {openReport.detail && <span>доставка: {openReport.detail}</span>}
+            </div>
+            {openReport.error && (
+              <div className="mb-3 rounded border border-red-300 bg-red-500/10 p-2 text-sm text-red-700 dark:text-red-400">
+                {openReport.error}
+              </div>
+            )}
+            <div className="mb-3 space-y-2 text-sm">
+              <div className="font-medium">Шаги конвейера</div>
+              {openReport.steps.map((st) => (
+                <div key={st.step} className="flex gap-2 text-xs">
+                  <span
+                    className={`w-fit rounded px-1.5 py-0.5 ${
+                      st.status === "ok"
+                        ? "bg-green-500/15 text-green-700 dark:text-green-400"
+                        : st.status === "error"
+                          ? "bg-red-500/15 text-red-700 dark:text-red-400"
+                          : st.status === "skipped"
+                            ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                            : "bg-muted text-muted-foreground"
+                    }`}
+                  >
+                    {STATUS_RU[st.status] ?? st.status}
+                  </span>
+                  <span className="font-medium">
+                    {BLOCKS.find((b) => b.key === st.step)?.title ?? st.step}
+                  </span>
+                  {st.detail && (
+                    <span className="text-muted-foreground">{st.detail}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+            {openReport.log && (
+              <div className="border-t pt-2">
+                <div className="mb-1 text-sm font-medium">Полный лог</div>
+                <pre className="whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-xs">
+                  {openReport.log}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
