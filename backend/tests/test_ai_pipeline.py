@@ -269,7 +269,7 @@ async def test_sources_crud_and_conflicts(client) -> None:
     assert duplicate.status_code == 409
     bad_kind = await client.post(
         "/api/v1/ai-pipeline/sources",
-        json={"kind": "facebook", "handle": "x"},
+        json={"kind": "myspace", "handle": "x"},
         headers=bearer(owner["token"]),
     )
     assert bad_kind.status_code == 422
@@ -683,4 +683,85 @@ def test_detect_language() -> None:
         detect_language("Travel Advantage overview: hotels, resorts, vacation ideas")
         == "en"
     )
+
+
+# ---------- D-084: facebook / tiktok / youtube fetchers ----------
+
+
+_YOUTUBE_HTML = """
+<html><body>
+<script>var ytInitialData = {"contents":{"a":{"b":[{"videoRenderer":{"videoId":"AbC123xyz45","title":{"runs":[{"text":"Обзор направления Мальдивы: отели и отдых"}]}}},{},[1,2]]}}};</script>
+</body></html>
+"""
+
+
+def test_parse_youtube_channel() -> None:
+    from app.services.ai_pipeline import parse_youtube_channel
+
+    items = parse_youtube_channel(_YOUTUBE_HTML, "@wtivideos")
+    assert len(items) == 1
+    assert items[0]["message_id"] == "AbC123xyz45"
+    assert "Мальдивы" in items[0]["text"]
+    assert items[0]["photos"] == ["https://i.ytimg.com/vi/AbC123xyz45/hqdefault.jpg"]
+    assert items[0]["external_url"] == "https://www.youtube.com/watch?v=AbC123xyz45"
+
+
+_TIKTOK_HTML = """
+<html><head>
+<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+{"__SCOPE__":{"itemList":[{"id":"7261234567890","desc":"Обзор направления Мальдивы: отели и отдых","video":{"cover":"https://tiktokcdn.com/cover1.jpg"}}]}}
+</script>
+</head></html>
+"""
+
+
+def test_parse_tiktok_profile() -> None:
+    from app.services.ai_pipeline import parse_tiktok_profile
+
+    items = parse_tiktok_profile(_TIKTOK_HTML, "traveladvantage")
+    assert len(items) == 1
+    assert items[0]["message_id"] == "7261234567890"
+    assert "Мальдивы" in items[0]["text"]
+    assert items[0]["photos"] == ["https://tiktokcdn.com/cover1.jpg"]
+    assert items[0]["external_url"] == "https://www.tiktok.com/@traveladvantage/video/7261234567890"
+
+
+_FACEBOOK_HTML = """
+<html><head>
+<meta property="og:description" content="Обзор направления Мальдивы: отели и отдых сезона" />
+<meta property="og:image" content="https://scontent.xx.fbcdn.net/pic1.jpg" />
+</head></html>
+"""
+
+
+def test_parse_facebook_page() -> None:
+    from app.services.ai_pipeline import parse_facebook_page
+
+    items = parse_facebook_page(_FACEBOOK_HTML, "mwrlife")
+    assert len(items) == 1
+    assert "Мальдивы" in items[0]["text"]
+    assert items[0]["photos"] == ["https://scontent.xx.fbcdn.net/pic1.jpg"]
+
+
+def test_normalize_new_platform_urls() -> None:
+    from app.api.v1.ai_pipeline import _normalize_source
+
+    assert _normalize_source("rss", "https://www.youtube.com/@wtivideos") == (
+        "youtube",
+        "@wtivideos",
+    )
+    assert _normalize_source("rss", "https://www.youtube.com/channel/UCabc123") == (
+        "youtube",
+        "channel/UCabc123",
+    )
+    assert _normalize_source("rss", "https://www.tiktok.com/@traveladvantage") == (
+        "tiktok",
+        "traveladvantage",
+    )
+    assert _normalize_source("rss", "https://www.facebook.com/mwrlife") == (
+        "facebook",
+        "mwrlife",
+    )
+    # a watch link has no channel → rss-style link source
+    assert _normalize_source("rss", "https://www.youtube.com/watch?v=abc")[0] == "rss"
 

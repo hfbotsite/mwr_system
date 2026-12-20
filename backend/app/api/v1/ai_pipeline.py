@@ -68,6 +68,27 @@ def _normalize_source(kind: str, handle: str) -> tuple[str, str]:
                     "укажите публичное имя канала (t.me/<имя>)"
                 )
             return "telegram", segments[0]
+        # D-084: the new platform links derive their handles too
+        if host.endswith("youtube.com") and segments:
+            if segments[0].startswith("@"):
+                return "youtube", segments[0]
+            if segments[0] == "channel" and len(segments) > 1:
+                return "youtube", f"channel/{segments[1]}"
+            if segments[0] in ("c", "user") and len(segments) > 1:
+                return "youtube", f"@{segments[1]}"
+            # a watch/shorts link has no channel in the URL → rss-style
+            return "rss", cleaned
+        if host.endswith("tiktok.com") and segments:
+            if segments[0].startswith("@"):
+                return "tiktok", segments[0].lstrip("@")
+            return "rss", cleaned
+        if host.endswith("facebook.com") and segments:
+            page = segments[0]
+            if page in ("watch", "groups", "profile.php", "pages") and len(segments) > 1:
+                if page == "pages":
+                    return "facebook", segments[1]
+                return "rss", cleaned
+            return "facebook", page
         return "rss", cleaned
     bare = cleaned.lstrip("@").replace("https://t.me/", "").replace("http://t.me/", "")
     if bare.startswith("instagram.com/"):

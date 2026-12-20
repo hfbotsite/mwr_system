@@ -169,6 +169,114 @@ def _clean_html(fragment: str) -> str:
     return " ".join(unescape(text).split())
 
 
+def parse_youtube_channel(html: str, handle: str) -> list[dict[str, Any]]:
+    """Parse a public youtube.com channel page (the /videos tab): the
+    ytInitialData object embeds the video list (title + videoId); the
+    thumbnail is served from i.ytimg.com by convention. Best-effort:
+    an empty result is honest (the run reports «подходящих материалов
+    нет»)."""
+    items: list[dict[str, Any]] = []
+    data = _extract_balanced_json(html, "ytInitialData", "{", "}")
+    if not isinstance(data, dict):
+        return items
+    for node in _walk_dicts(data):
+        video_id = node.get("videoId")
+        if not video_id or "title" not in node:
+            continue
+        title_node = node.get("title") or {}
+        text = ""
+        if isinstance(title_node, dict):
+            runs = title_node.get("runs") or []
+            if runs and isinstance(runs[0], dict):
+                text = runs[0].get("text", "")
+            text = text or title_node.get("simpleText", "")
+        if not text:
+            continue
+        items.append(
+            {
+                "handle": handle,
+                "message_id": video_id,
+                "text": f"{text} https://youtu.be/{video_id}",
+                "photos": [f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"],
+                "video": None,
+                "external_url": f"https://www.youtube.com/watch?v={video_id}",
+            }
+        )
+        if len(items) >= 20:
+            break
+    return items
+
+
+def parse_tiktok_profile(html: str, handle: str) -> list[dict[str, Any]]:
+    """Parse a public tiktok.com/@<profile> page: the posts live in the
+    __UNIVERSAL_DATA_FOR_REHYDRATION__ script (desc + video cover;
+    the direct video URL is often geo-limited — the cover is used)."""
+    import re as _re
+
+    items: list[dict[str, Any]] = []
+    match = _re.search(
+        r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>',
+        html,
+        _re.S,
+    )
+    if not match:
+        return items
+    try:
+        data = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return items
+    for node in _walk_dicts(data):
+        desc = node.get("desc")
+        video = node.get("video") if isinstance(node.get("video"), dict) else None
+        item_id = node.get("id")
+        if not isinstance(video, dict) or not desc or not item_id:
+            continue
+        cover = video.get("cover") or video.get("originCover") or video.get("dynamicCover")
+        items.append(
+            {
+                "handle": handle,
+                "message_id": str(item_id),
+                "text": str(desc),
+                "photos": [cover] if cover else [],
+                "video": None,  # direct mp4 URLs are geo-protected: the cover goes
+                "external_url": f"https://www.tiktok.com/@{handle}/video/{item_id}",
+            }
+        )
+        if len(items) >= 20:
+            break
+    return items
+
+
+def parse_facebook_page(html: str, handle: str) -> list[dict[str, Any]]:
+    """Parse a public facebook.com/<page> page — heavily login-walled, so
+    this is the minimal best-effort: the page-level og:description and
+    og:image become ONE candidate item. An empty result is honest."""
+    items: list[dict[str, Any]] = []
+
+    def _og(property_name: str) -> str:
+        match = re.search(
+            r'<meta[^>]+property="' + re.escape(property_name) + r'"[^>]+content="([^"]*)"',
+            html,
+        )
+        return _clean_html(match.group(1)) if match else ""
+
+    text = _og("og:description") or _og("og:title")
+    image = _og("og:image")
+    if not text:
+        return items
+    items.append(
+        {
+            "handle": handle,
+            "message_id": handle,
+            "text": text,
+            "photos": [image] if image else [],
+            "video": None,
+            "external_url": f"https://www.facebook.com/{handle}/",
+        }
+    )
+    return items
+
+
 def _match_topic(text: str, topic: str) -> int:
     """Keyword score of the text against one channel bucket (the same
     vocabulary as the Content Intelligence classifier)."""
@@ -211,19 +319,22 @@ def parse_telegram_preview(html: str, handle: str) -> list[dict[str, Any]]:
 # ---------- instagram + rss parsers (D-080, best-effort public pages) ----------
 
 
-def _extract_balanced_json(html: str, marker: str) -> Optional[Any]:
+def _extract_balanced_json(
+    html: str, marker: str, open_char: str = "[", close_char: str = "]"
+) -> Optional[Any]:
     """Find ``marker`` in the HTML and json-parse the first balanced
-    ``[``…``]`` array after it (Instagram embeds its data in scripts)."""
+    ``open_char``…``close_char`` block after it (Instagram embeds an
+    array, YouTube embeds the ytInitialData object)."""
     pos = html.find(marker)
     if pos == -1:
         return None
-    start = html.find("[", pos)
+    start = html.find(open_char, pos)
     if start == -1:
         return None
     depth = 0
     in_string = False
     escape = False
-    for i in range(start, min(start + 500_000, len(html))):
+    for i in range(start, min(start + 2_000_000, len(html))):
         ch = html[i]
         if in_string:
             if escape:
@@ -235,9 +346,9 @@ def _extract_balanced_json(html: str, marker: str) -> Optional[Any]:
             continue
         if ch == '"':
             in_string = True
-        elif ch == "[":
+        elif ch == open_char:
             depth += 1
-        elif ch == "]":
+        elif ch == close_char:
             depth -= 1
             if depth == 0:
                 try:
@@ -245,6 +356,17 @@ def _extract_balanced_json(html: str, marker: str) -> Optional[Any]:
                 except json.JSONDecodeError:
                     return None
     return None
+
+
+def _walk_dicts(node: Any):
+    """Yield every dict in an arbitrarily nested JSON structure."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk_dicts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_dicts(value)
 
 
 def parse_instagram_profile(html: str, handle: str) -> list[dict[str, Any]]:
@@ -420,6 +542,15 @@ def _source_url_and_parser(source: AiSource):
     def _instagram(resp, handle):
         return parse_instagram_profile(resp.text, handle)
 
+    def _youtube(resp, handle):
+        return parse_youtube_channel(resp.text, handle)
+
+    def _tiktok(resp, handle):
+        return parse_tiktok_profile(resp.text, handle)
+
+    def _facebook(resp, handle):
+        return parse_facebook_page(resp.text, handle)
+
     if source.kind == "telegram":
         return f"https://t.me/s/{source.handle}", _telegram
     if source.kind == "instagram":
@@ -429,6 +560,13 @@ def _source_url_and_parser(source: AiSource):
         )
     if source.kind == "rss":
         return source.handle, parse_rss_feed
+    # D-084: the new platform kinds (best-effort public pages)
+    if source.kind == "youtube":
+        return f"https://www.youtube.com/{source.handle}/videos", _youtube
+    if source.kind == "tiktok":
+        return f"https://www.tiktok.com/@{source.handle}", _tiktok
+    if source.kind == "facebook":
+        return f"https://www.facebook.com/{source.handle}", _facebook
     return None, None
 
 
@@ -857,6 +995,13 @@ MEDIA_HOSTS = (
     # D-080: instagram sources — media lives on the Meta CDN
     "cdninstagram.com",
     "fbcdn.net",
+    # D-084: facebook shares the Meta CDN; youtube thumbs are i.ytimg.com;
+    # tiktok media lives on its own CDNs
+    "ytimg.com",
+    "tiktokcdn.com",
+    "tiktokcdn-us.com",
+    "muscdn.com",
+    "ttwstatic.com",
 )
 RUN_STALE_MINUTES = 30
 DAILY_ATTEMPT_CAP = 3
