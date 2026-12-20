@@ -105,6 +105,16 @@ services:
     environment:
       API_URL: "http://cobalt:9000/"
 
+  # D-088: RSSHub — RSS-прокси для источников без публичных лент
+  # (Instagram, TikTok). No published ports: reachable only inside the
+  # compose network as http://rsshub:1200/… Instagram-маршруту нужен
+  # cookie технического аккаунта (RSSHUB_INSTAGRAM_COOKIE в .env).
+  rsshub:
+    image: diygod/rsshub:latest
+    restart: unless-stopped
+    environment:
+      INSTAGRAM_COOKIE: "${RSSHUB_INSTAGRAM_COOKIE:-}"
+
   # pytest against PostgreSQL, out of the box: docker compose run --rm api-test
   api-test:
     build:
