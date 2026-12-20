@@ -19,6 +19,8 @@ import json
 import logging
 import random
 import re
+import secrets
+from pathlib import Path
 from urllib.parse import urlparse
 from datetime import date, datetime, time, timedelta, timezone
 from html import unescape
@@ -29,7 +31,13 @@ from sqlalchemy import func, select, update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.ai_pipeline import AiPipelineSettings, AiRun, AiRunStep, AiSource
+from app.models.ai_pipeline import (
+    AiPipelineSettings,
+    AiRun,
+    AiRunStep,
+    AiSource,
+    AiSourceMedia,
+)
 from app.models.content import (
     ContentItem,
     ContentPublication,
@@ -500,7 +508,32 @@ async def fetch_source_item(
             if source.usage_mode not in ("text_media", "text_only"):
                 continue
             if source.kind == "manual":
-                continue  # stage-4 upload registry, nothing to fetch yet
+                # D-085: a manual source contributes an owner-uploaded
+                # blank (photo/video) — the post text is generated from
+                # the category alone (or the source note).
+                blank = (
+                    await session.execute(
+                        select(AiSourceMedia)
+                        .where(
+                            AiSourceMedia.source_id == source.id,
+                            AiSourceMedia.used_at.is_(None),
+                        )
+                        .order_by(AiSourceMedia.id)
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if blank is None:
+                    continue
+                candidate = {
+                    "handle": source.handle,
+                    "message_id": str(blank.id),
+                    "text": source.note or "",
+                    "photos": [],
+                    "video": None,
+                    "external_url": f"ai-source-media:{blank.id}",
+                    "source_media_id": blank.id,
+                }
+                return source, candidate
             url, parser = _source_url_and_parser(source)
             if url is None:
                 continue
@@ -642,6 +675,78 @@ def _category_label(topic: str) -> str:
     return topic
 
 
+# ---------- D-085 helpers ----------
+
+
+def save_source_media(source_id: int, filename: str, content: bytes) -> str:
+    """Store an owner-uploaded blank («своя заготовка») under the media
+    storage, keyed by the source (ai_sources/<id>/…). Returns the file
+    key. Rights follow the owner-upload rule (D-027/D-085: confirmed)."""
+    from app.services.media_storage import _storage_root
+
+    item_dir = _storage_root() / "ai_sources" / str(source_id)
+    item_dir.mkdir(parents=True, exist_ok=True)
+    ext = Path(filename).suffix.lower()
+    key = secrets.token_hex(8)
+    file_path = item_dir / f"{key}{ext}"
+    file_path.write_bytes(content)
+    return file_path.relative_to(_storage_root()).as_posix()
+
+
+def save_source_media_key(file_key: str, item_id: int) -> str:
+    """Copy a consumed blank under the generated item's storage (the item
+    owns its media afterwards; deleting one does not break the other)."""
+    from app.services.media_storage import resolve_media_path
+
+    source_path = resolve_media_path(file_key)
+    content = source_path.read_bytes()
+    return save_media_file(item_id, source_path.name, content)
+
+
+async def _call_adapter(coro):
+    """D-079 known limitation CLOSED (D-085): the LLM adapter uses a sync
+    httpx client inside async methods and blocks the event loop. Running
+    the call in a worker thread (its own loop) keeps the API responsive
+    during generation — for the pipeline; the Studio endpoints get the
+    same treatment as a follow-up."""
+    return await asyncio.to_thread(asyncio.run, coro)
+
+
+async def _extract_video_via_extractor(page_url: str, api_key: str = "") -> Optional[bytes]:
+    """D-085: resolve a direct video through a cobalt-compatible
+    extractor (POST {"url": …} → {"status": "tunnel"|"redirect",
+    "url": …}) and download the resolved stream, capped. The resolved
+    host is trusted (the extractor is owner-configured infrastructure),
+    but https and the byte cap are still enforced."""
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    if not settings.media_extractor_url:
+        return None
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = api_key
+    try:
+        async with httpx.AsyncClient(timeout=90, follow_redirects=True) as client:
+            resp = await client.post(
+                settings.media_extractor_url,
+                json={"url": page_url, "videoQuality": "720"},
+                headers=headers,
+            )
+            if resp.status_code != 200:
+                return None
+            payload = resp.json()
+            if payload.get("status") not in ("tunnel", "redirect", "stream"):
+                return None
+            resolved = payload.get("url")
+            if not resolved or not resolved.startswith("https://"):
+                return None
+            return await _download_capped(client, resolved, MAX_VIDEO_BYTES)
+    except Exception as exc:  # noqa: BLE001 — media is optional
+        logger.warning("AI pipeline: extractor failed: %s", exc)
+        return None
+
+
 # ---------- the run ----------
 
 
@@ -747,15 +852,17 @@ async def run_pipeline(
                 and source.usage_mode != "text_only"
             )
             try:
-                gen = await adapter.generate(
-                    _generation_prompt(
-                        _category_label(topic),
-                        candidate["text"],
-                        with_media,
-                        template=settings_row.prompt_template,
-                        source_language=source_lang,
-                    ),
-                    "ru",
+                gen = await _call_adapter(
+                    adapter.generate(
+                        _generation_prompt(
+                            _category_label(topic),
+                            candidate["text"],
+                            with_media,
+                            template=settings_row.prompt_template,
+                            source_language=source_lang,
+                        ),
+                        "ru",
+                    )
                 )
                 title = str(gen.get("title") or "").strip()
                 body = str(gen.get("text") or "").strip()
@@ -799,8 +906,35 @@ async def run_pipeline(
             await session.commit()
 
             # --- media ---
-            if not with_media:
-                await _step(session, run, "media", "skipped", "у источника нет медиа")
+            if source.kind == "manual" and candidate.get("source_media_id"):
+                # D-085: an owner-uploaded blank — registered straight from
+                # the storage (an owner upload = confirmed rights, same as
+                # the staff upload rule D-027), consumed once (used_at).
+                blank_id = candidate["source_media_id"]
+                blank = await session.get(AiSourceMedia, blank_id)
+                file_key = save_source_media_key(blank.file_key, item.id)
+                session.add(
+                    MediaAsset(
+                        content_item_id=item.id,
+                        file_key=file_key,
+                        rights_status="confirmed",
+                        rights_note="owner upload (D-085)"[:255],
+                        kind=blank.kind,
+                        language=None,
+                    )
+                )
+                blank.used_at = datetime.now(timezone.utc)
+                await session.commit()
+                await _step(session, run, "media", "ok", "своя заготовка владельца")
+            elif not with_media:
+                extractor_note = (
+                    "" if get_settings().media_extractor_url else
+                    " (extractor не настроен — MEDIA_EXTRACTOR_URL)"
+                )
+                await _step(
+                    session, run, "media", "skipped",
+                    "у источника нет медиа" + extractor_note,
+                )
             else:
                 try:
                     downloaded = []
@@ -822,6 +956,17 @@ async def run_pipeline(
                                 )
                                 if blob is not None and sniff_media_magic(blob) is None:
                                     downloaded.append(("photo.jpg", blob, "photo"))
+                    extractor_used = False
+                    if not downloaded and candidate.get("external_url", "").startswith("http"):
+                        # D-085: no directly downloadable media — try the
+                        # cobalt-compatible extractor on the source post URL.
+                        extracted = await _extract_video_via_extractor(
+                            candidate["external_url"],
+                            get_settings().media_extractor_api_key,
+                        )
+                        if extracted is not None:
+                            downloaded.append(("video.mp4", extracted, "video"))
+                            extractor_used = True
                     for filename, content, kind in downloaded:
                         file_key = save_media_file(item.id, filename, content)
                         session.add(
@@ -840,7 +985,9 @@ async def run_pipeline(
                     await session.commit()
                     await _step(
                         session, run, "media", "ok",
-                        f"файлов: {len(downloaded)}; отклонено: "
+                        f"файлов: {len(downloaded)}"
+                        + (" (через extractor)" if extractor_used else "")
+                        + "; отклонено: "
                         f"{len(candidate['photos']) + (1 if candidate['video'] else 0) - len(downloaded)}",
                     )
                 except Exception as exc:  # noqa: BLE001 — post goes out as text
@@ -869,8 +1016,12 @@ async def run_pipeline(
                 )
 
             try:
-                en_title_res = await adapter.translate(title, "ru", "en")
-                en_body_res = await adapter.translate(body, "ru", "en")
+                en_title_res = await _call_adapter(
+                    adapter.translate(title, "ru", "en")
+                )
+                en_body_res = await _call_adapter(
+                    adapter.translate(body, "ru", "en")
+                )
             except (LLMDisabledError, LLMError, LLMConfigError) as exc:
                 return await _fail(session, run, "generate", f"перевод EN: {exc}")
             translation = ContentTranslation(

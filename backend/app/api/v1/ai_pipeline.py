@@ -8,14 +8,14 @@ from datetime import time as time_type
 from typing import Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, get_principal, require_permission
 from app.core.db import get_session, get_session_factory
-from app.models.ai_pipeline import AiRun, AiRunStep, AiSource
+from app.models.ai_pipeline import AiRun, AiRunStep, AiSource, AiSourceMedia
 from app.services.ai_pipeline import get_settings_row, run_pipeline
 
 router = APIRouter()
@@ -438,6 +438,59 @@ async def patch_source(
         ) from exc
     await session.refresh(row)
     return row
+
+
+@router.post("/ai-pipeline/sources/{source_id}/media",
+             status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(require_permission("ai_pipeline:manage"))])
+async def upload_source_media(
+    source_id: int,
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """D-085: upload an owner blank («своя заготовка») into a manual
+    source. The pipeline consumes each blank once: the file becomes a
+    confirmed-rights MediaAsset of the generated post (an owner upload =
+    the staff upload rule D-027). Photo ≤10 MB (JPEG/PNG/WebP), video
+    ≤50 MB MP4 — byte headers are verified."""
+    from app.services.ai_pipeline import save_source_media
+    from app.services.media_storage import (
+        MAX_FILE_SIZE,
+        sniff_media_magic,
+        sniff_video_magic,
+    )
+
+    source = await session.get(AiSource, source_id)
+    if source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Source not found")
+    if source.kind != "manual":
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "uploads are only for manual sources («Свои заготовки»)",
+        )
+    content = await file.read()
+    filename = file.filename or "upload.bin"
+    is_video = filename.lower().endswith(".mp4")
+    if is_video:
+        if len(content) > 50 * 1024 * 1024:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                "video must be ≤50 MB")
+        error = sniff_video_magic(content[:16])
+        kind = "video"
+    else:
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                "photo must be ≤10 MB")
+        error = sniff_media_magic(content)
+        kind = "photo"
+    if error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, error)
+    file_key = save_source_media(source_id, filename, content)
+    row = AiSourceMedia(source_id=source_id, file_key=file_key, kind=kind)
+    session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return {"id": row.id, "file_key": row.file_key, "kind": row.kind}
 
 
 @router.delete("/ai-pipeline/sources/{source_id}",

@@ -86,6 +86,11 @@ class _PreviewResponse:
         if self.status_code >= 400:
             raise RuntimeError(f"HTTP {self.status_code}")
 
+    def json(self):
+        import json as _json
+
+        return _json.loads(self.content or self.text or "{}")
+
     async def aiter_bytes(self, chunk_size: int = 65536):
         yield self.content
 
@@ -655,6 +660,7 @@ async def test_run_with_an_instagram_source(
     res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
     assert res.status_code == 200, res.text
     run = res.json()
+    print("IG_RUN:", run["status"], "|", run["error"], "|", [(x["step"], x["status"], (x["detail"] or "")[:70]) for x in run["steps"]])
     assert run["status"] == "success", run
     assert run["topic"] == "destinations"
     # the item came from the instagram source
@@ -764,4 +770,182 @@ def test_normalize_new_platform_urls() -> None:
     )
     # a watch link has no channel → rss-style link source
     assert _normalize_source("rss", "https://www.youtube.com/watch?v=abc")[0] == "rss"
+
+
+# ---------- D-085: owner blanks (manual sources) + media extractor ----------
+
+
+async def test_manual_blank_upload_and_pipeline_run(
+    client, session, session_factory, fake_conveyor
+) -> None:
+    """D-085: an owner-uploaded blank is consumed once by the pipeline:
+    the generated post carries it as a confirmed-rights MediaAsset, the
+    blank is marked used, and both channels publish."""
+    from datetime import datetime, timezone
+
+    from app.models.ai_pipeline import AiSourceMedia
+
+    await _channels(session)
+    owner = await make_user(client, "pipe-blank@example.com", role_codes=["owner"])
+    created = await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "manual", "handle": "blanks", "label": "Свои заготовки"},
+        headers=bearer(owner["token"]),
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    jpeg = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"blankjpegdata"
+    upload = await client.post(
+        f"/api/v1/ai-pipeline/sources/{source_id}/media",
+        files={"file": ("blank.jpg", jpeg, "image/jpeg")},
+        headers=bearer(owner["token"]),
+    )
+    assert upload.status_code == 201, upload.text
+    assert upload.json()["kind"] == "photo"
+
+    # a photo upload is impossible with broken bytes
+    bad = await client.post(
+        f"/api/v1/ai-pipeline/sources/{source_id}/media",
+        files={"file": ("bad.jpg", b"not-an-image", "image/jpeg")},
+        headers=bearer(owner["token"]),
+    )
+    assert bad.status_code == 422
+    # uploads only for manual sources
+    other = await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "pipe_blank_tg"},
+        headers=bearer(owner["token"]),
+    )
+    wrong_kind = await client.post(
+        f"/api/v1/ai-pipeline/sources/{other.json()['id']}/media",
+        files={"file": ("x.jpg", jpeg, "image/jpeg")},
+        headers=bearer(owner["token"]),
+    )
+    assert wrong_kind.status_code == 422
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    assert run["status"] == "success", run
+    steps = {x["step"]: x["status"] for x in run["steps"]}
+    assert steps["media"] == "ok"
+
+    item = (
+        await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
+    ).scalars().first()
+    assets = (
+        await session.execute(
+            select(MediaAsset).where(MediaAsset.content_item_id == item.id)
+        )
+    ).scalars().all()
+    assert len(assets) == 1
+    assert assets[0].rights_status == "confirmed"
+    assert assets[0].rights_note == "owner upload (D-085)"
+    blank_row = (
+        await session.execute(select(AiSourceMedia))
+    ).scalars().first()
+    assert blank_row.used_at is not None
+    # sqlite returns a naive datetime — normalize before comparing
+    used = blank_row.used_at.replace(tzinfo=timezone.utc)         if blank_row.used_at.tzinfo is None else blank_row.used_at
+    assert used <= datetime.now(timezone.utc)
+
+
+_YOUTUBE_NO_MEDIA_HTML = """
+<html><body>
+<script>var ytInitialData = {"contents":{"a":{"videoRenderer":{"videoId":"Yt0123abcde","title":{"runs":[{"text":"Обзор направления Мальдивы: отели, курорты и маршруты отдыха"}]}}}}};</script>
+</body></html>
+"""
+
+
+async def test_extractor_resolves_video_when_no_direct_media(
+    client, session, session_factory, fake_conveyor, monkeypatch
+) -> None:
+    """D-085: a youtube source whose thumbnail fails the magic check →
+    the cobalt-compatible extractor resolves the video (mocked) and the
+    mp4 goes out."""
+    from app.core.config import get_settings
+    from app.services import ai_pipeline as pipeline
+
+    await _channels(session)
+    owner = await make_user(client, "pipe-ex@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "youtube", "handle": "@wtivideos",
+              "usage_mode": "text_media"},
+        headers=bearer(owner["token"]),
+    )
+
+    async def fake_get(self, url, **kwargs):
+        if "youtube.com" in url:
+            return _PreviewResponse(_YOUTUBE_NO_MEDIA_HTML)
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    class _FakeStream:
+        def __init__(self, resp) -> None:
+            self._resp = resp
+
+        async def __aenter__(self):
+            return self._resp
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def fake_stream(self, method, url, **kwargs):
+        # the youtube thumbnail is NOT a valid image → direct media fails
+        if "ytimg.com" in url:
+            return _FakeStream(_PreviewResponse(content=b"broken-bytes"))
+        # the extractor-resolved stream is a valid mp4
+        if "mp4" in url:
+            return _FakeStream(
+                _PreviewResponse(content=b"\x00\x00\x00 ftypisomfake")
+            )
+        return _FakeStream(_PreviewResponse(content=b""))
+
+    real_post = httpx.AsyncClient.post
+
+    async def fake_post(self, url, **kwargs):
+        # only the EXTRACTOR post is intercepted; the client's own
+        # /api/v1/... calls go to the real transport
+        if isinstance(url, str) and url.startswith("https://extractor.local"):
+            payload = json_module.dumps(
+                {"status": "tunnel", "url": "https://cdn-telegram.org/movie.mp4"}
+            ).encode()
+            return _PreviewResponse(content=payload)
+        return await real_post(self, url, **kwargs)
+
+    import json as json_module
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "stream", fake_stream)
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(get_settings(), "media_extractor_url",
+                        "https://extractor.local/")
+
+    async def _download_capped_fake(client, url, cap):
+        resp = await fake_stream(client, "GET", url)
+        async with resp as r:
+            chunks = []
+            async for chunk in r.aiter_bytes():
+                chunks.append(chunk)
+            data = b"".join(chunks)
+            return data if data else None
+
+    monkeypatch.setattr(pipeline, "_download_capped", _download_capped_fake)
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    assert run["status"] == "success", run
+    media_step = next(s for s in run["steps"] if s["step"] == "media")
+    assert "через extractor" in (media_step["detail"] or ""), media_step
+    item = (
+        await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
+    ).scalars().first()
+    assets = (
+        await session.execute(
+            select(MediaAsset).where(MediaAsset.content_item_id == item.id)
+        )
+    ).scalars().all()
+    assert [a.kind for a in assets] == ["video"]
 

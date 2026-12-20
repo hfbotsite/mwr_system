@@ -1110,6 +1110,11 @@ class _FakeTelegramBot:
         self.sent.append(caption or "")
         return FakeMessage()
 
+    async def send_video(self, chat_id, video, caption=None, **kwargs):
+        # D-085: the extractor path delivers videos too
+        self.sent.append(caption or "")
+        return FakeMessage()
+
     async def send_media_group(self, chat_id, media, **kwargs):
         self.sent.append("(media group)")
         return [FakeMessage()]

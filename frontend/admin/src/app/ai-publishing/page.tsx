@@ -4,7 +4,7 @@
 // blocks over the existing Studio machinery. The owner only toggles the
 // pipeline and edits the source registry; the daily run needs nobody.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { apiFetch, usePermission } from "@/lib/api";
 
@@ -107,6 +107,7 @@ const BLOCKS: {
       "Только файлы с CDN Telegram (https), потоковая загрузка с лимитами.",
       "Фото: до 10 штук по 10 МБ; видео: одно до 50 МБ (MP4). Проверка magic-байтов.",
       "Если медиа скачать не удалось — пост уходит текстом, прогон не падает.",
+      "Видео из постов, где файл не отдаётся напрямую, можно извлекать через cobalt-совместимый загрузчик: задайте MEDIA_EXTRACTOR_URL в .env (D-085).",
     ],
     fields: ["media_enabled", "media_max_photos"],
   },
@@ -158,6 +159,8 @@ export default function AiPublishingPage() {
   const [message, setMessage] = useState<string | null>(null);
   // D-079a: the block whose instruction/settings pop-up is open
   const [openBlock, setOpenBlock] = useState<BlockKey | null>(null);
+  // D-085: per-row hidden file inputs for the manual-source blanks
+  const uploadInputs = useRef<Record<number, HTMLInputElement | null>>({});
   // new-source form
   const [form, setForm] = useState({
     kind: "telegram",
@@ -249,6 +252,23 @@ export default function AiPublishingPage() {
       await load();
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function uploadBlank(sourceId: number, file: File) {
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      await apiFetch(`/api/v1/ai-pipeline/sources/${sourceId}/media`, {
+        method: "POST",
+        body: form,
+      });
+      setMessage("Заготовка загружена — конвейер использует её один раз.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "ошибка загрузки");
     } finally {
       setBusy(false);
     }
@@ -672,6 +692,31 @@ export default function AiPublishingPage() {
                   </td>
                   {canManage && (
                     <td className="py-2">
+                      {s.kind === "manual" && (
+                        <>
+                          <input
+                            ref={(el) => {
+                              uploadInputs.current[s.id] = el;
+                            }}
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,video/mp4"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (f) void uploadBlank(s.id, f);
+                            }}
+                          />
+                          <button
+                            className="mr-1 rounded bg-primary/15 px-2 py-0.5 text-xs text-primary hover:bg-primary/25"
+                            disabled={busy}
+                            title="Загрузить фото (≤10 МБ) или видео MP4 (≤50 МБ) — конвейер использует каждую заготовку один раз"
+                            onClick={() => uploadInputs.current[s.id]?.click()}
+                          >
+                            Загрузить
+                          </button>
+                        </>
+                      )}
                       <button
                         className="rounded bg-destructive/20 px-2 py-0.5 text-xs text-destructive hover:bg-destructive/30"
                         disabled={busy}

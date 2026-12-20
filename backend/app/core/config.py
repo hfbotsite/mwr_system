@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     # D-079: the AI publishing pipeline loop inside the API process.
     # 0 = disabled (tests and local runs without the conveyor).
     ai_pipeline_poll_seconds: int = 0
+    # D-085: a cobalt-compatible media extractor (e.g. a self-hosted
+    # cobalt instance) — POST {"url": …} → {"status": "tunnel"|"redirect",
+    # "url": …}. Used when a source post has no directly downloadable
+    # media. Empty = the extractor step is skipped.
+    media_extractor_url: str = ""
+    media_extractor_api_key: str = ""  # e.g. "Api-Key <uuid>" (optional)
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),

@@ -100,6 +100,23 @@ class AiPipelineSettings(TimestampMixin, Base):
     )
 
 
+class AiSourceMedia(TimestampMixin, Base):
+    """D-085: an owner-uploaded blank («своя заготовка») attached to a
+    manual source. The pipeline consumes each blank once (used_at) and
+    registers it as a confirmed-rights MediaAsset of the generated item
+    (an owner upload = staff upload, D-027 invariant)."""
+
+    __tablename__ = "ai_source_media"
+
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
+    source_id: Mapped[int] = mapped_column(
+        BIGINT_PK, ForeignKey("ai_sources.id", ondelete="CASCADE"), index=True
+    )
+    file_key: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(16), default="photo")
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AiRun(TimestampMixin, Base):
     """One pipeline run (manual or scheduled) with its outcome."""
 
