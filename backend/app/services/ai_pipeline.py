@@ -15,6 +15,7 @@ ai_run_steps; a failed step stops the run honestly — no gate bypasses.
 """
 
 import asyncio
+import json
 import logging
 import random
 import re
@@ -201,6 +202,152 @@ def parse_telegram_preview(html: str, handle: str) -> list[dict[str, Any]]:
                 "text": body,
                 "photos": photos,
                 "video": videos[0] if videos else None,
+                "external_url": f"https://t.me/{handle}/{message_id or ''}",
+            }
+        )
+    return items
+
+
+# ---------- instagram + rss parsers (D-080, best-effort public pages) ----------
+
+
+def _extract_balanced_json(html: str, marker: str) -> Optional[Any]:
+    """Find ``marker`` in the HTML and json-parse the first balanced
+    ``[``…``]`` array after it (Instagram embeds its data in scripts)."""
+    pos = html.find(marker)
+    if pos == -1:
+        return None
+    start = html.find("[", pos)
+    if start == -1:
+        return None
+    depth = 0
+    in_string = False
+    escape = False
+    for i in range(start, min(start + 500_000, len(html))):
+        ch = html[i]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(html[start : i + 1])
+                except json.JSONDecodeError:
+                    return None
+    return None
+
+
+def parse_instagram_profile(html: str, handle: str) -> list[dict[str, Any]]:
+    """Parse a public instagram.com/<profile>/ page: the posts live in an
+    embedded JSON (edge_owner_to_timeline_media). Best-effort: Instagram
+    often serves a login wall — an empty result is honest (the run
+    reports «подходящих материалов нет»)."""
+    items: list[dict[str, Any]] = []
+    edges = _extract_balanced_json(html, '"edge_owner_to_timeline_media"')
+    if not isinstance(edges, list):
+        return items
+    for node_wrapper in edges[:20]:
+        node = node_wrapper.get("node", node_wrapper) if isinstance(node_wrapper, dict) else {}
+        shortcode = node.get("shortcode")
+        caption_edges = (
+            node.get("edge_media_to_caption", {}).get("edges", [])
+            if isinstance(node, dict)
+            else []
+        )
+        text = ""
+        if caption_edges:
+            text = _clean_html(
+                caption_edges[0].get("node", {}).get("text", "")
+            )
+        display_url = node.get("display_url")
+        video_url = node.get("video_url")
+        if not (text or display_url):
+            continue
+        items.append(
+            {
+                "handle": handle,
+                "message_id": shortcode,
+                "text": text,
+                "photos": [display_url] if display_url else [],
+                "video": video_url,
+                "external_url": (
+                    f"https://www.instagram.com/{handle}/p/{shortcode}/"
+                    if shortcode
+                    else f"https://www.instagram.com/{handle}/"
+                ),
+            }
+        )
+    return items
+
+
+def parse_rss_feed(response, handle: str) -> list[dict[str, Any]]:
+    """Parse an RSS/Atom feed (any http(s) link the owner registered as
+    an rss source). Media: enclosures and the first image in the text."""
+    import xml.etree.ElementTree as ET
+
+    items: list[dict[str, Any]] = []
+    try:
+        root = ET.fromstring(response.content)
+    except ET.ParseError:
+        return items
+    atom_ns = "{http://www.w3.org/2005/Atom}"
+    entries = root.findall(".//item") or root.findall(f".//{atom_ns}entry")
+    for entry in entries[:20]:
+
+        def _find(tag: str, _entry=entry):
+            node = _entry.find(tag)
+            if node is None:
+                node = _entry.find(f"{atom_ns}{tag}")
+            return node
+
+        # NOTE: an ElementTree Element without children is FALSY even when
+        # it has text — `a.find(...) or b` would silently drop the value.
+        title_node = _find("title")
+        title = ""
+        if title_node is not None and title_node.text:
+            title = _clean_html(title_node.text)
+        link_node = _find("link")
+        link = ""
+        if link_node is not None:
+            link = link_node.text or link_node.get("href") or ""
+        raw_desc = ""
+        desc_node = _find("description")
+        if desc_node is None:
+            desc_node = entry.find(
+                "{http://purl.org/rss/1.0/modules/content/}encoded"
+            )
+        if desc_node is not None:
+            raw_desc = desc_node.text or ""
+        photos = []
+        video = None
+        for enclosure in entry.findall("enclosure"):
+            if (enclosure.get("type") or "").startswith("image"):
+                photos.append(enclosure.get("url") or "")
+            if (enclosure.get("type") or "").startswith("video"):
+                video = enclosure.get("url")
+        for src in re.findall(r'<img[^>]+src="([^"]+)"', raw_desc)[:MAX_PHOTOS]:
+            photos.append(src)
+        text = _clean_html(f"{title} {raw_desc}")
+        if not (text or photos):
+            continue
+        items.append(
+            {
+                "handle": handle,
+                "message_id": link,
+                "text": text,
+                "photos": [p for p in photos if p][:MAX_PHOTOS],
+                "video": video,
+                "external_url": link or handle,
             }
         )
     return items
@@ -216,7 +363,9 @@ async def fetch_source_item(
     """The freshest usable item of the chosen topic from an enabled
     source, respecting the diversity window and the already-ingested
     URLs (content_items.external_url is unique). D-079a: the minimum
-    message length is owner-tunable."""
+    message length is owner-tunable. D-080: instagram and rss sources
+    are fetched too (best-effort public pages; manual stays a stage-4
+    upload registry)."""
     sources = (
         await session.execute(
             select(AiSource).where(AiSource.enabled.is_(True)).order_by(AiSource.id)
@@ -228,16 +377,16 @@ async def fetch_source_item(
                 continue
             if source.usage_mode not in ("text_media", "text_only"):
                 continue
-            if source.kind != "telegram":
-                continue  # instagram/rss/manual — a later iteration (D-079 Этап 4)
-            url = f"https://t.me/s/{source.handle}"
+            if source.kind == "manual":
+                continue  # stage-4 upload registry, nothing to fetch yet
+            url, parser = _source_url_and_parser(source)
+            if url is None:
+                continue
             try:
-                resp = await client.get(
-                    url, headers={"User-Agent": "Mozilla/5.0 (compatible; WTI-bot)"}
-                )
+                resp = await client.get(url, headers=_BROWSER_HEADERS)
                 if resp.status_code != 200:
                     continue
-                candidates = parse_telegram_preview(resp.text, source.handle)
+                candidates = parser(resp, source.handle)
             except Exception as exc:  # noqa: BLE001 — a dead source must not stop the run
                 logger.warning("AI source %s fetch failed: %s", source.handle, exc)
                 continue
@@ -245,13 +394,42 @@ async def fetch_source_item(
             for item in candidates:
                 if not item["text"] or len(item["text"]) < min_text_len:
                     continue
-                external = f"https://t.me/{source.handle}/{item['message_id'] or ''}"
+                external = item["external_url"]
                 if external in exclude_urls:
                     continue
                 if _match_topic(item["text"], topic) < 1:
                     continue
                 return source, {**item, "external_url": external}
     return None
+
+
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    )
+}
+
+
+def _source_url_and_parser(source: AiSource):
+    """(fetch URL, parser(response, handle)) per source kind."""
+
+    def _telegram(resp, handle):
+        return parse_telegram_preview(resp.text, handle)
+
+    def _instagram(resp, handle):
+        return parse_instagram_profile(resp.text, handle)
+
+    if source.kind == "telegram":
+        return f"https://t.me/s/{source.handle}", _telegram
+    if source.kind == "instagram":
+        return (
+            f"https://www.instagram.com/{source.handle}/",
+            _instagram,
+        )
+    if source.kind == "rss":
+        return source.handle, parse_rss_feed
+    return None, None
 
 
 # ---------- generation ----------
@@ -657,7 +835,13 @@ async def run_pipeline(
 
 
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
-MEDIA_HOSTS = ("telesco.pe", "cdn-telegram.org")
+MEDIA_HOSTS = (
+    "telesco.pe",
+    "cdn-telegram.org",
+    # D-080: instagram sources — media lives on the Meta CDN
+    "cdninstagram.com",
+    "fbcdn.net",
+)
 RUN_STALE_MINUTES = 30
 DAILY_ATTEMPT_CAP = 3
 

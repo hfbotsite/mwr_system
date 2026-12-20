@@ -703,7 +703,7 @@ export default function AiPublishingPage() {
             </select>
             <input
               className="w-48 rounded border px-2 py-1"
-              placeholder="@канал"
+              placeholder="@канал или ссылка (t.me/…, instagram.com/…, RSS)"
               value={form.handle}
               onChange={(e) => setForm({ ...form, handle: e.target.value })}
             />

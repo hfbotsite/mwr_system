@@ -520,3 +520,145 @@ async def test_delivery_outcome_failure_is_not_success(
         assert "доставка" in (body["error"] or "") or "не доставлено" in (body["error"] or "")
     finally:
         app.dependency_overrides.pop(get_session_factory, None)
+
+
+# ---------- D-080: http links are accepted and monitored ----------
+
+
+def test_normalize_source_urls() -> None:
+    from app.api.v1.ai_pipeline import _normalize_source
+
+    # the owner's exact case: an instagram link with a query string
+    assert _normalize_source(
+        "telegram", "https://www.instagram.com/traveladvantageofficial?stkn=MTJ3"
+    ) == ("instagram", "traveladvantageofficial")
+    assert _normalize_source(
+        "instagram", "https://www.instagram.com/traveladvantageofficial"
+    ) == ("instagram", "traveladvantageofficial")
+    assert _normalize_source("telegram", "https://t.me/wti_ru") == (
+        "telegram",
+        "wti_ru",
+    )
+    assert _normalize_source("telegram", "@wti_ru") == ("telegram", "wti_ru")
+    assert _normalize_source("telegram", "wti_ru") == ("telegram", "wti_ru")
+    # any other http(s) link → an rss source with the full URL
+    assert _normalize_source(
+        "rss", "https://example.com/feed.xml?x=1"
+    ) == ("rss", "https://example.com/feed.xml?x=1")
+    # an instagram POST link has no profile → rss-style link source
+    assert _normalize_source(
+        "telegram", "https://www.instagram.com/p/Cxyz/"
+    ) == ("rss", "https://www.instagram.com/p/Cxyz/")
+    import pytest
+
+    with pytest.raises(ValueError):
+        _normalize_source("telegram", "не ссылка и не handle!")
+
+
+_INSTAGRAM_HTML = """
+<html><head><script type="text/javascript">window._sharedData = ;
+</script><script>
+{"require":[["ScheduledServerJS","handle",[],[{"__bbox":{"require":[["AsyncLayout",null,[],null],[]]}}]]},
+"edge_owner_to_timeline_media":{"count":2,"page_info":{},"edges":[
+ {"node":{"shortcode":"AbCdEf1","display_url":"https://cdninstagram.com/f1.jpg",
+  "edge_media_to_caption":{"edges":[{"node":{"text":"Отличный обзор направления Мальдивы: отели, курорты и отдых на островах. Независимый дистрибьютор."}}]},"__typename":"GraphImage"}},
+ {"node":{"shortcode":"AbCdEf2","display_url":"https://cdninstagram.com/f2.jpg",
+  "edge_media_to_caption":{"edges":[{"node":{"text":"короткое"}}]}}}
+]}}
+</script></head></html>
+"""
+
+
+def test_parse_instagram_profile() -> None:
+    from app.services.ai_pipeline import parse_instagram_profile
+
+    items = parse_instagram_profile(_INSTAGRAM_HTML, "traveladvantageofficial")
+    assert len(items) == 2
+    assert items[0]["message_id"] == "AbCdEf1"
+    assert "Мальдивы" in items[0]["text"]
+    assert items[0]["photos"] == ["https://cdninstagram.com/f1.jpg"]
+    assert items[0]["external_url"].endswith("/p/AbCdEf1/")
+
+
+_RSS_XML = """<?xml version="1.0"?>
+<rss version="2.0"><channel>
+ <item><title>Обзор направления Мальдивы: отели и курорты</title>
+   <link>https://example.com/maldives</link>
+   <description>&lt;p&gt;Отдых и маршруты сезона.&lt;/p&gt;&lt;img src="https://cdninstagram.com/pic.jpg"&gt;</description>
+ </item>
+ <item><title>короткое</title><link>https://example.com/short</link></item>
+</channel></rss>
+"""
+
+
+def test_parse_rss_feed() -> None:
+    from app.services.ai_pipeline import parse_rss_feed
+
+    resp = _PreviewResponse()
+    resp.content = _RSS_XML.encode("utf-8")
+    resp.text = _RSS_XML
+    items = parse_rss_feed(resp, "https://example.com/feed.xml")
+    assert len(items) == 2
+    first = items[0]
+    assert first["external_url"] == "https://example.com/maldives"
+    assert "Мальдивы" in first["text"]
+    assert first["photos"] == ["https://cdninstagram.com/pic.jpg"]
+    assert items[1]["text"] == "короткое"
+
+
+async def test_run_with_an_instagram_source(
+    client, session, session_factory, fake_conveyor, monkeypatch
+) -> None:
+    """D-080: an instagram link source is fetched and delivered like a
+    telegram one (its media CDN is allowlisted too)."""
+    await _channels(session)
+    owner = await make_user(client, "pipe-ig@example.com", role_codes=["owner"])
+    created = await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={
+            "kind": "telegram",  # the URL overrides the kind (D-080)
+            "handle": "https://www.instagram.com/traveladvantageofficial?stkn=MTJ3",
+            "label": "Travel Advantage Instagram",
+            "language": "en",
+            "usage_mode": "text_media",
+        },
+        headers=bearer(owner["token"]),
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["kind"] == "instagram"
+    assert created.json()["handle"] == "traveladvantageofficial"
+
+    # the fake answers with the instagram page for instagram URLs
+    async def fake_get(self, url, **kwargs):
+        if "instagram.com" in url:
+            return _PreviewResponse(_INSTAGRAM_HTML)
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    def fake_stream(self, method, url, **kwargs):
+        content = b""
+        if "cdninstagram.com" in url:
+            content = bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"fakejpegdata"
+        return _FakeStream(_PreviewResponse(content=content))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "stream", fake_stream)
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    assert run["status"] == "success", run
+    assert run["topic"] == "destinations"
+    # the item came from the instagram source
+    item = (
+        await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
+    ).scalars().first()
+    assert item is not None
+    assert item.external_url.startswith("https://www.instagram.com/traveladvantageofficial/p/")
+    pubs = (
+        await session.execute(
+            select(ContentPublication).where(
+                ContentPublication.content_item_id == item.id
+            )
+        )
+    ).scalars().all()
+    assert sorted(p.status for p in pubs) == ["published", "published"]

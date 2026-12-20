@@ -6,9 +6,10 @@ ride on `content:read` (the pipeline produces ordinary Studio content).
 
 from datetime import time as time_type
 from typing import Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,43 @@ router = APIRouter()
 
 SOURCE_KINDS = ("telegram", "instagram", "rss", "manual")
 USAGE_MODES = ("text_media", "text_only", "media_only")
+
+
+def _normalize_source(kind: str, handle: str) -> tuple[str, str]:
+    """D-080 (owner, 20.12.2026): full http(s) links are accepted —
+    the platform and the handle are derived from the URL when possible:
+      * instagram.com/<profile>?…  → instagram / <profile>
+      * t.me/<name> (telegram.me)  → telegram / <name>
+      * any other http(s) URL      → rss / <the full URL>
+      * a bare @name stays as given (telegram-style handle).
+    The URL is authoritative: an instagram link with kind=telegram is
+    stored as instagram."""
+    cleaned = (handle or "").strip()
+    if not cleaned:
+        raise ValueError("handle must not be empty")
+    if cleaned.startswith(("http://", "https://")):
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").lower()
+        segments = [seg for seg in parsed.path.split("/") if seg]
+        if host.endswith("instagram.com") and segments:
+            profile = segments[0]
+            if profile in ("p", "reel", "tv") and len(segments) > 1:
+                # a post link: still monitored via its author profile —
+                # fall back to the URL as an rss-style source
+                return "rss", cleaned
+            return "instagram", profile
+        if host in ("t.me", "telegram.me") and segments:
+            return "telegram", segments[0]
+        return "rss", cleaned
+    bare = cleaned.lstrip("@").replace("https://t.me/", "").replace("http://t.me/", "")
+    if bare.startswith("instagram.com/"):
+        return _normalize_source(kind, "https://" + bare)
+    if not bare or not all(ch.isalnum() or ch == "_" for ch in bare):
+        raise ValueError(
+            "handle must be a channel @name or a full http(s) link "
+            "(instagram.com/…, t.me/…, or any URL for RSS)"
+        )
+    return kind, bare
 
 
 class SettingsOut(BaseModel):
@@ -133,13 +171,18 @@ class SourceIn(BaseModel):
 
     @field_validator("handle")
     @classmethod
-    def _handle(cls, value: str) -> str:
-        cleaned = value.strip().lstrip("@").replace("https://t.me/", "")
-        if not cleaned or not all(
-            ch.isalnum() or ch == "_" for ch in cleaned
-        ):
-            raise ValueError("handle must be a channel @name (letters, digits, _)")
-        return cleaned
+    def _handle_non_empty(cls, value: str) -> str:
+        if not (value or "").strip():
+            raise ValueError("handle must not be empty")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _derive_kind_from_url(self) -> "SourceIn":
+        # D-080: a pasted link decides the platform (and its handle) —
+        # e.g. an instagram.com link with kind=telegram is stored as
+        # instagram.
+        self.kind, self.handle = _normalize_source(self.kind, self.handle)
+        return self
 
 
 class SourcePatch(BaseModel):
@@ -171,13 +214,19 @@ class SourcePatch(BaseModel):
 
     @field_validator("handle")
     @classmethod
-    def _handle(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return value
-        cleaned = value.strip().lstrip("@").replace("https://t.me/", "")
-        if not cleaned or not all(ch.isalnum() or ch == "_" for ch in cleaned):
-            raise ValueError("handle must be a channel @name (letters, digits, _)")
-        return cleaned
+    def _handle_non_empty(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not (value or "").strip():
+            raise ValueError("handle must not be empty")
+        return value.strip() if value is not None else value
+
+    @model_validator(mode="after")
+    def _derive_kind_from_url(self) -> "SourcePatch":
+        # D-080: a pasted link decides the platform (same as SourceIn).
+        if self.handle is not None:
+            self.kind, self.handle = _normalize_source(
+                self.kind or "telegram", self.handle
+            )
+        return self
 
 
 class SourceOut(BaseModel):
