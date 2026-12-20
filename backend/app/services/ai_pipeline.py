@@ -959,10 +959,15 @@ async def run_pipeline(
                 require_topic_match=settings_row.require_topic_match,
             )
             if picked is None:
-                detail = "подходящих материалов в источниках нет. " + " | ".join(
-                    source_diagnostics
+                # D-091: the error line stays short — the per-source
+                # diagnostics live in run.log (the «Отчёт» pop-up)
+                log_lines.append("Подходящих материалов нет. Диагностика источников:")
+                log_lines.extend(f"  {d}" for d in source_diagnostics)
+                return await _fail(
+                    session, run, "source",
+                    "подходящих материалов в источниках нет (подробности — в отчёте)",
+                    log_lines,
                 )
-                return await _fail(session, run, "source", detail, log_lines)
             source, candidate = picked
             run.source_id = source.id
             source_lang = detect_language(candidate["text"])

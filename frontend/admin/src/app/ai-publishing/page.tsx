@@ -283,11 +283,16 @@ export default function AiPublishingPage() {
     setMessage("Конвейер выполняется (тема → сбор → генерация → медиа → публикации → доставка)…");
     try {
       const run = await apiFetch<Run>("/api/v1/ai-pipeline/run", { method: "POST" });
-      setMessage(
-        run.status === "success"
-          ? `Готово: пост опубликован (категория: ${run.topic ?? "—"}).`
-          : `Прогон завершён со статусом «${STATUS_RU[run.status] ?? run.status}»: ${run.error ?? run.detail ?? "—"}`,
-      );
+      if (run.status === "success") {
+        setMessage(`Готово: пост опубликован (категория: ${run.topic ?? "—"}).`);
+      } else {
+        // D-091: the full report opens in a pop-up; the banner keeps a
+        // short line + the red button to reopen it
+        setMessage(
+          `Прогон завершён со статусом «${STATUS_RU[run.status] ?? run.status}»: ${run.error ?? "—"}`,
+        );
+        setOpenReport(run);
+      }
       await load();
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "ошибка");
@@ -318,7 +323,17 @@ export default function AiPublishingPage() {
         )}
       </div>
       {message && (
-        <div className="rounded border bg-muted/40 p-2 text-sm">{message}</div>
+        <div className="rounded border bg-muted/40 p-2 text-sm">
+          {message}
+          {lastRun && lastRun.status === "failed" && (
+            <button
+              className="ml-2 rounded bg-red-600 px-2 py-0.5 text-xs text-white hover:bg-red-700"
+              onClick={() => setOpenReport(lastRun)}
+            >
+              Отчёт
+            </button>
+          )}
+        </div>
       )}
 
       {/* Переключатель и расписание */}

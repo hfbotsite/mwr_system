@@ -403,7 +403,7 @@ async def test_empty_sources_fail_the_run_honestly(
     async with session_factory() as db:
         run = await run_pipeline(session_factory, trigger="manual")
         assert run.status == "failed"
-        assert "источник" in (run.error or "")
+        assert "источниках нет" in (run.error or "")
         steps = (
             await session.execute(select(AiRunStep).where(AiRunStep.run_id == run.id))
         ).scalars().all()
@@ -1129,9 +1129,14 @@ async def test_run_failure_includes_per_source_diagnostics(
         body = res.json()
         assert body["status"] == "failed"
         error = body["error"] or ""
-        assert "instagram:mwrlife" in error and "стена" in error
-        assert "tiktok:traveladvantageofficial" in error
-        assert "youtube:mwrlifeofficial" in error and "channel_id" in error
+        # D-091: the error line is short — the per-source diagnostics live
+        # in run.log
+        assert "подходящих материалов" in error
+        log = body["log"] or ""
+        assert "Диагностика источников:" in log
+        assert "instagram:mwrlife" in log
+        assert "tiktok:traveladvantageofficial" in log
+        assert "youtube:mwrlifeofficial" in log and "channel_id" in log
     finally:
         app.dependency_overrides.pop(get_session_factory, None)
 
