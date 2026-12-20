@@ -1175,3 +1175,42 @@ async def test_topic_filter_toggle(
     assert picked is not None, diags
     assert picked[1]["external_url"].endswith("/77")
 
+
+_RSSHUB_503_HTML = (
+    "<html><head><title>Welcome to RSSHub!</title>"
+    '<script src="https://cdn.tailwindcss.com"></script></head>'
+    "<body>rate limit</body></html>"
+)
+
+
+async def test_rsshub_error_page_no_raw_html_in_diagnostics(
+    session, session_factory, monkeypatch
+) -> None:
+    """D-091: an RSSHub 503 error page must NOT leak raw HTML into the
+    diagnostics — a friendly phrase plus a separate debug body line."""
+    from app.models.ai_pipeline import AiSource
+    from app.services.ai_pipeline import fetch_source_item
+
+    session.add(
+        AiSource(
+            kind="rss",
+            handle="http://rsshub:1200/instagram/user/mwrlife",
+            enabled=True,
+        )
+    )
+    await session.commit()
+
+    async def fake_get(self, url, **kwargs):
+        return _PreviewResponse(_RSSHUB_503_HTML, status_code=503)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    picked, diags = await fetch_source_item(
+        session, "destinations", set(), set(), 40
+    )
+    assert picked is None
+    assert not any("<html" in d or "<title" in d for d in diags), diags
+    assert any("страница ошибки RSSHub" in d for d in diags), diags
+    assert any(
+        "тело ответа" in d and "Welcome to RSSHub" in d for d in diags
+    ), diags
+

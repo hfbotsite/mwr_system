@@ -585,12 +585,30 @@ async def fetch_source_item(
                 resp = await client.get(url, headers=_BROWSER_HEADERS)
                 if resp.status_code != 200:
                     # D-090: a body snippet explains the failure (e.g. an
-                    # RSSHub rate-limit or error message on HTTP 503)
-                    body_snippet = " ".join((resp.text or "").split())[:160]
+                    # RSSHub rate-limit or error message on HTTP 503).
+                    # D-091: raw HTML is never shown to the owner — tags are
+                    # stripped; an RSSHub error page gets a friendly phrase,
+                    # the fuller body goes into the run log.
+                    body_text = " ".join(
+                        re.sub(r"<[^>]+>", " ", resp.text or "").split()
+                    )[:400]
+                    snippet = body_text[:160]
+                    normalized = re.sub(r"[^a-z]", "", body_text.lower())
+                    if "welcometorsshub" in normalized:
+                        snippet = (
+                            "страница ошибки RSSHub — вероятен лимит запросов "
+                            "или недоступность источника; для Instagram "
+                            "настройте cookie RSSHUB_INSTAGRAM_COOKIE"
+                        )
                     diagnostics.append(
                         f"{source.kind}:{source.handle}: HTTP {resp.status_code}"
-                        + (f": {body_snippet}" if body_snippet else "")
+                        + (f": {snippet}" if snippet else "")
                     )
+                    if body_text:
+                        diagnostics.append(
+                            f"{source.kind}:{source.handle}: тело ответа (для дебага): "
+                            f"{body_text}"
+                        )
                     continue
                 candidates = parser(resp, source.handle)
             except Exception as exc:  # noqa: BLE001 — a dead source must not stop the run
