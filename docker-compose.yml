@@ -96,6 +96,15 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # D-085: cobalt-compatible media extractor for the AI pipeline
+  # (D-086). No published ports: reachable only inside the compose
+  # network as http://cobalt:9000/ — MEDIA_EXTRACTOR_URL points here.
+  cobalt:
+    image: ghcr.io/imputnet/cobalt:11
+    restart: unless-stopped
+    environment:
+      API_URL: "http://cobalt:9000/"
+
   # pytest against PostgreSQL, out of the box: docker compose run --rm api-test
   api-test:
     build:

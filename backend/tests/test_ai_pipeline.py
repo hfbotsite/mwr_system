@@ -922,7 +922,7 @@ async def test_extractor_resolves_video_when_no_direct_media(
     monkeypatch.setattr(get_settings(), "media_extractor_url",
                         "https://extractor.local/")
 
-    async def _download_capped_fake(client, url, cap):
+    async def _download_capped_fake(client, url, cap, allow_any_host=False):
         resp = await fake_stream(client, "GET", url)
         async with resp as r:
             chunks = []
@@ -948,4 +948,76 @@ async def test_extractor_resolves_video_when_no_direct_media(
         )
     ).scalars().all()
     assert [a.kind for a in assets] == ["video"]
+
+
+async def test_extractor_tunnel_same_origin_is_trusted(
+    client, session, session_factory, fake_conveyor, monkeypatch
+) -> None:
+    """D-086: a SELF-HOSTED cobalt answers with its own tunnel endpoint
+    (plain http inside the closed compose network, same origin as
+    MEDIA_EXTRACTOR_URL) — such a URL is trusted and downloaded."""
+    from app.core.config import get_settings
+    from app.services import ai_pipeline as pipeline
+    from app.services import llm as llm_module
+
+    await _channels(session)
+    owner = await make_user(client, "pipe-tun@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "youtube", "handle": "@wtivideos",
+              "usage_mode": "text_media"},
+        headers=bearer(owner["token"]),
+    )
+
+    async def fake_get(self, url, **kwargs):
+        if "youtube.com" in url:
+            return _PreviewResponse(_YOUTUBE_NO_MEDIA_HTML)
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    class _FakeStream:
+        def __init__(self, resp) -> None:
+            self._resp = resp
+
+        async def __aenter__(self):
+            return self._resp
+
+        async def __aexit__(self, *args):
+            return False
+
+    # the ytimg thumbnail is broken; the SAME-ORIGIN tunnel is a valid mp4
+    def fake_stream(self, method, url, **kwargs):
+        if "ytimg.com" in url:
+            return _FakeStream(_PreviewResponse(content=b"broken"))
+        if "/tunnel" in url:
+            return _FakeStream(
+                _PreviewResponse(content=b"\x00\x00\x00 ftypisomfake")
+            )
+        return _FakeStream(_PreviewResponse(content=b""))
+
+    real_post = httpx.AsyncClient.post
+
+    async def fake_post(self, url, **kwargs):
+        if isinstance(url, str) and url.startswith("http://extractor.local"):
+            import json as json_module
+
+            payload = json_module.dumps(
+                {"status": "tunnel",
+                 "url": "http://extractor.local:9000/tunnel?i=abc"}
+            ).encode()
+            return _PreviewResponse(content=payload)
+        return await real_post(self, url, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "stream", fake_stream)
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    monkeypatch.setattr(get_settings(), "media_extractor_url",
+                        "http://extractor.local:9000/")
+    monkeypatch.setattr(llm_module, "get_llm_adapter", lambda: _FakeAdapter())
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    assert run["status"] == "success", run
+    media_step = next(s for s in run["steps"] if s["step"] == "media")
+    assert "через extractor" in (media_step["detail"] or ""), media_step
 

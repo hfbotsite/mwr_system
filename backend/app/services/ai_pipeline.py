@@ -739,9 +739,25 @@ async def _extract_video_via_extractor(page_url: str, api_key: str = "") -> Opti
             if payload.get("status") not in ("tunnel", "redirect", "stream"):
                 return None
             resolved = payload.get("url")
-            if not resolved or not resolved.startswith("https://"):
+            # D-086: the resolved stream of a SELF-HOSTED cobalt is its
+            # own tunnel endpoint (http://cobalt:9000/tunnel?…) — same
+            # origin as MEDIA_EXTRACTOR_URL, so it is trusted even though
+            # it is plain http inside the closed compose network. Anything
+            # else must still be https on an allowlisted CDN host.
+            extractor_origin = ""
+            origin_parsed = urlparse(settings.media_extractor_url)
+            if origin_parsed.hostname:
+                extractor_origin = f"{origin_parsed.scheme}://{origin_parsed.netloc}"
+            trusted_tunnel = bool(extractor_origin) and resolved.startswith(
+                extractor_origin
+            )
+            if not resolved or not (
+                resolved.startswith("https://") or trusted_tunnel
+            ):
                 return None
-            return await _download_capped(client, resolved, MAX_VIDEO_BYTES)
+            return await _download_capped(
+                client, resolved, MAX_VIDEO_BYTES, allow_any_host=trusted_tunnel
+            )
     except Exception as exc:  # noqa: BLE001 — media is optional
         logger.warning("AI pipeline: extractor failed: %s", exc)
         return None
@@ -1166,11 +1182,16 @@ def _allowed_media_url(url: str) -> bool:
     return parsed.scheme == "https" and host.endswith(MEDIA_HOSTS)
 
 
-async def _download_capped(client: httpx.AsyncClient, url: str, cap: int):
+async def _download_capped(
+    client: httpx.AsyncClient, url: str, cap: int, allow_any_host: bool = False
+):
     """Streamed download with a hard byte cap (security audit P2/P3: no
     unbounded resp.content in the API process). Returns None when the URL
-    is not allowlisted, too large by Content-Length, or the cap trips."""
-    if not _allowed_media_url(url):
+    is not allowlisted, too large by Content-Length, or the cap trips.
+    ``allow_any_host`` is set only for the extractor's OWN tunnel endpoint
+    (D-086): the host check is replaced by the origin check done by the
+    caller."""
+    if not allow_any_host and not _allowed_media_url(url):
         logger.warning("AI pipeline: media URL rejected (host): %s", url[:120])
         return None
     try:
