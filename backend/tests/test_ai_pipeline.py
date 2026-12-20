@@ -554,6 +554,13 @@ def test_normalize_source_urls() -> None:
     ) == ("rss", "https://www.instagram.com/p/Cxyz/")
     import pytest
 
+    # D-082 (owner: private channels stay out): a t.me/c/ link is a
+    # private channel — rejected with a clear message, not a garbage
+    # handle.
+    with pytest.raises(ValueError, match="приватный канал"):
+        _normalize_source("telegram", "https://t.me/c/3868488230/1")
+    import pytest
+
     with pytest.raises(ValueError):
         _normalize_source("telegram", "не ссылка и не handle!")
 

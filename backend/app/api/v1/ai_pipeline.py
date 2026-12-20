@@ -48,6 +48,15 @@ def _normalize_source(kind: str, handle: str) -> tuple[str, str]:
                 return "rss", cleaned
             return "instagram", profile
         if host in ("t.me", "telegram.me") and segments:
+            if segments[0] == "c":
+                # D-082 (owner decision: private channels stay out): a
+                # t.me/c/<id>/<msg> link is a PRIVATE channel — the public
+                # preview cannot see it, so monitoring is impossible.
+                # Rejected honestly instead of a garbage handle.
+                raise ValueError(
+                    "ссылка на приватный канал (t.me/c/…) не мониторится — "
+                    "укажите публичное имя канала (t.me/<имя>)"
+                )
             return "telegram", segments[0]
         return "rss", cleaned
     bare = cleaned.lstrip("@").replace("https://t.me/", "").replace("http://t.me/", "")
