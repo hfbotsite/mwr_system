@@ -696,6 +696,9 @@ export default function AiPublishingPage() {
               <option value="telegram">Telegram-канал</option>
               <option value="instagram">Instagram</option>
               <option value="rss">RSS</option>
+              <option value="facebook">Facebook</option>
+              <option value="tiktok">TikTok</option>
+              <option value="youtube">YouTube</option>
               <option value="manual">Свои заготовки</option>
             </select>
             <input

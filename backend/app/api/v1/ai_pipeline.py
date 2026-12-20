@@ -20,7 +20,17 @@ from app.services.ai_pipeline import get_settings_row, run_pipeline
 
 router = APIRouter()
 
-SOURCE_KINDS = ("telegram", "instagram", "rss", "manual")
+SOURCE_KINDS = (
+    "telegram",
+    "instagram",
+    "rss",
+    "manual",
+    # D-083: accepted in the registry now; their fetchers are a later
+    # iteration (the conveyor skips them until implemented, like manual)
+    "facebook",
+    "tiktok",
+    "youtube",
+)
 USAGE_MODES = ("text_media", "text_only", "media_only")
 
 
