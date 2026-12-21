@@ -1213,11 +1213,9 @@ async def test_rsshub_error_page_no_raw_html_in_diagnostics(
         session, "destinations", set(), set(), 40
     )
     assert picked is None
-    assert not any("<html" in d or "<title" in d for d in diags), diags
+    # D-091/D-092: one clean line, no raw HTML/CSS in diagnostics
+    assert not any("<html" in d or "<title" in d or "scrollbar" in d for d in diags), diags
     assert any("страница ошибки RSSHub" in d for d in diags), diags
-    assert any(
-        "тело ответа" in d and "Welcome to RSSHub" in d for d in diags
-    ), diags
 
 
 # ---------- D-092: og:image enrichment for rss sources ----------

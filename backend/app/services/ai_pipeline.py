@@ -584,30 +584,57 @@ async def fetch_source_item(
             try:
                 resp = await client.get(url, headers=_BROWSER_HEADERS)
                 if resp.status_code != 200:
-                    # D-090: a body snippet explains the failure (e.g. an
-                    # RSSHub rate-limit or error message on HTTP 503).
-                    # D-091: raw HTML is never shown to the owner — tags are
-                    # stripped; an RSSHub error page gets a friendly phrase,
-                    # the fuller body goes into the run log.
-                    body_text = " ".join(
-                        re.sub(r"<[^>]+>", " ", resp.text or "").split()
-                    )[:400]
-                    snippet = body_text[:160]
-                    normalized = re.sub(r"[^a-z]", "", body_text.lower())
-                    if "welcometorsshub" in normalized:
-                        snippet = (
-                            "страница ошибки RSSHub — вероятен лимит запросов "
-                            "или недоступность источника; для Instagram "
-                            "настройте cookie RSSHUB_INSTAGRAM_COOKIE"
-                        )
-                    diagnostics.append(
-                        f"{source.kind}:{source.handle}: HTTP {resp.status_code}"
-                        + (f": {snippet}" if snippet else "")
+                    # D-091/D-092: the error line names the failure in plain
+                    # words (RSSHub error page, Google limit, missing feed);
+                    # CSS/JS and raw markup never leak into diagnostics — the
+                    # <title> and the cleaned text go to the run LOG only.
+                    body_raw = resp.text or ""
+                    title_match = re.search(
+                        r"<title[^>]*>(.*?)</title>", body_raw, re.S | re.I
                     )
-                    if body_text:
+                    title_text = (
+                        " ".join(re.sub(r"<[^>]+>", " ", title_match.group(1)).split())
+                        if title_match
+                        else ""
+                    )
+                    cleaned = re.sub(
+                        r"<(style|script)[^>]*>.*?</\1>", " ", body_raw,
+                        flags=re.S | re.I,
+                    )
+                    cleaned = re.sub(r"\{[^{}]*\}", " ", cleaned)
+                    cleaned = " ".join(
+                        re.sub(r"<[^>]+>", " ", cleaned).split()
+                    )[:300]
+                    normalized = re.sub(
+                        r"[^a-z]", "", (title_text + cleaned).lower()
+                    )
+                    if "welcometorsshub" in normalized:
+                        diagnostics.append(
+                            f"{source.kind}:{source.handle}: HTTP {resp.status_code}"
+                            " — страница ошибки RSSHub: вероятен лимит запросов "
+                            "или недоступность источника; для Instagram настройте "
+                            "cookie RSSHUB_INSTAGRAM_COOKIE"
+                        )
+                        continue
+                    if "error 503" in title_text.lower() or (
+                        "error 503" in cleaned.lower()
+                    ):
+                        diagnostics.append(
+                            f"{source.kind}:{source.handle}: HTTP {resp.status_code}"
+                            " — сервис недоступен (лимит со стороны платформы): "
+                            "попробуйте позже"
+                        )
+                        continue
+                    head = (
+                        f"{source.kind}:{source.handle}: HTTP {resp.status_code}"
+                        + (f" — {title_text[:120]}" if title_text else "")
+                    )
+                    diagnostics.append(head)
+                    debug_body = cleaned or title_text
+                    if debug_body:
                         diagnostics.append(
                             f"{source.kind}:{source.handle}: тело ответа (для дебага): "
-                            f"{body_text}"
+                            f"{debug_body}"
                         )
                     continue
                 candidates = parser(resp, source.handle)
