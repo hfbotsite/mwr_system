@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal, get_principal, require_permission
@@ -517,6 +517,19 @@ async def delete_source(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Source not found")
     await session.delete(row)
     await session.commit()
+
+
+@router.delete("/ai-pipeline/runs",
+               dependencies=[Depends(require_permission("ai_pipeline:manage"))])
+async def clear_runs(
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """D-096 (owner request): wipe the runs journal — ai_runs and their
+    steps (cascade). The conveyor keeps working; only the history goes."""
+    steps = await session.execute(delete(AiRunStep))
+    runs = await session.execute(delete(AiRun))
+    await session.commit()
+    return {"deleted_steps": steps.rowcount, "deleted_runs": runs.rowcount}
 
 
 @router.post("/ai-pipeline/run", response_model=RunOut,

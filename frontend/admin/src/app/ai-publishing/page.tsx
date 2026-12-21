@@ -279,6 +279,19 @@ export default function AiPublishingPage() {
     }
   }
 
+  async function clearJournal() {
+    setBusy(true);
+    try {
+      await apiFetch("/api/v1/ai-pipeline/runs", { method: "DELETE" });
+      setRuns([]);
+      setMessage(null);
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "ошибка");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runNow() {
     setBusy(true);
     setMessage("Конвейер выполняется (тема → сбор → генерация → медиа → публикации → доставка)…");
@@ -840,7 +853,18 @@ export default function AiPublishingPage() {
 
       {/* Журнал прогонов */}
       <section className="space-y-2 rounded-lg border bg-card p-4 shadow-sm">
-        <h2 className="font-semibold">Журнал прогонов</h2>
+        <div className="flex items-center justify-between">
+          <h2 className="font-semibold">Журнал прогонов</h2>
+          {canManage && runs.length > 0 && (
+            <button
+              className="rounded-full bg-destructive/15 px-3 py-1 text-xs text-destructive hover:bg-destructive/25 disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void clearJournal()}
+            >
+              Очистить журнал
+            </button>
+          )}
+        </div>
         {runs.length === 0 && (
           <p className="text-sm text-muted-foreground">прогонов ещё не было</p>
         )}

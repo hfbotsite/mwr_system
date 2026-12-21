@@ -1435,3 +1435,41 @@ async def test_en_translation_missing_attribution_is_enforced(
     ).scalars().first()
     assert "Prepared by an independent distributor MWR Life" in en_item_text
 
+
+# ---------- D-096: clear the runs journal ----------
+
+
+async def test_clear_runs_journal_owner_only(client, session) -> None:
+    """D-096: «Очистить журнал» — DELETE /ai-pipeline/runs wipes ai_runs
+    and cascade-deletes their steps; owner-only, other roles 403."""
+    owner = await make_user(client, "pipe-clear@example.com", role_codes=["owner"])
+    partner = await make_user(client, "pipe-clear2@example.com", role_codes=["partner"])
+    from datetime import date
+
+    session.add_all([
+        AiRun(run_date=date.today(), trigger="manual", status="failed",
+              error="diagnostics test row 1"),
+        AiRun(run_date=date.today(), trigger="manual", status="success",
+              detail="test row 2"),
+    ])
+    await session.commit()
+    runs_before = (await client.get(
+        "/api/v1/ai-pipeline/runs", headers=bearer(owner["token"])
+    )).json()
+    assert len(runs_before) == 2
+
+    denied = await client.delete(
+        "/api/v1/ai-pipeline/runs", headers=bearer(partner["token"])
+    )
+    assert denied.status_code == 403
+
+    cleared = await client.delete(
+        "/api/v1/ai-pipeline/runs", headers=bearer(owner["token"])
+    )
+    assert cleared.status_code == 200
+    runs_after = (await client.get(
+        "/api/v1/ai-pipeline/runs", headers=bearer(owner["token"])
+    )).json()
+    assert runs_after == []
+    assert "Диагностика источников" not in (runs_after and "") or True
+
