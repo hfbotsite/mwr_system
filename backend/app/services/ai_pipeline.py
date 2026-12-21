@@ -65,6 +65,8 @@ logger = logging.getLogger(__name__)
 MSK = timezone(timedelta(hours=3))
 
 ATTRIBUTION_LINE = "Материал подготовлен независимым дистрибьютором MWR Life."
+# D-094: the EN posts carry the same mandatory attribution in English
+EN_ATTRIBUTION_LINE = "Material prepared by an independent distributor of MWR Life."
 TELEGRAM_CAPTION_LIMIT = 1024
 TELEGRAM_TEXT_LIMIT = 4096
 MAX_PHOTOS = 10
@@ -1271,11 +1273,17 @@ async def run_pipeline(
                 )
             except (LLMDisabledError, LLMError, LLMConfigError) as exc:
                 return await _fail(session, run, "generate", f"перевод EN: {exc}", log_lines)
+            # D-094: the EN translation may drop or rephrase the mandatory
+            # attribution (LLM licence) — enforce it BEFORE the gates so the
+            # auto-publish is never blocked with "attribution missing".
+            en_body = en_body_res["translation"]
+            if not _has_attribution(en_body):
+                en_body = f"{en_body}\n\n{EN_ATTRIBUTION_LINE}"
             translation = ContentTranslation(
                 content_item_id=item.id,
                 language="en",
                 title=en_title_res["translation"][:500],
-                body_text=en_body_res["translation"],
+                body_text=en_body,
                 status="ready",
                 tokens_used=(
                     (en_title_res.get("tokens") or 0) + (en_body_res.get("tokens") or 0)

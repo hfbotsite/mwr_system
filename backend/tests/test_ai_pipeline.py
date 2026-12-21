@@ -1376,3 +1376,62 @@ async def test_follow_content_model_on_returns_category(
     ).scalars().first()
     assert item is not None and item.topic == "destinations"
 
+
+# ---------- D-094: EN translation keeps the mandatory attribution ----------
+
+
+class _AttributionDroppingAdapter(_FakeAdapter):
+    """The real LLM sometimes rephrases the attribution so the marker is
+    lost — this fake reproduces that: the EN translation carries NO
+    attribution marker at all."""
+
+    async def translate(self, text, source_language, target_language):
+        import re as _re
+
+        stripped = _re.sub(
+            r"[^.]*(?:независим|independent distributor)[^.]*\.", "",
+            text,
+        ).strip()
+        return {"translation": f"[{target_language}] {stripped}", "tokens": 5}
+
+
+async def test_en_translation_missing_attribution_is_enforced(
+    client, session, session_factory, fake_conveyor, monkeypatch
+) -> None:
+    """D-094: when the EN translation loses the attribution marker, the
+    pipeline appends the English attribution line BEFORE the gates — both
+    publications pass (no 'attribution missing' block in autopublish)."""
+    await _channels(session)
+    owner = await make_user(client, "pipe-attr@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "pipe_attr_tg",
+              "usage_mode": "text_only"},
+        headers=bearer(owner["token"]),
+    )
+    from app.services import llm as llm_module
+
+    monkeypatch.setattr(llm_module, "get_llm_adapter",
+                        lambda: _AttributionDroppingAdapter())
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    print("ATTR_RUN:", run["status"], "|", run["error"], "|",
+          [(x["step"], x["status"], (x["detail"] or "")[:70]) for x in run["steps"]])
+    assert run["status"] == "success", run
+    steps = {x["step"]: x["status"] for x in run["steps"]}
+    assert steps["publish"] == "ok"
+    pubs = (
+        await session.execute(select(ContentPublication))
+    ).scalars().all()
+    assert pubs and all(p.status == "published" for p in pubs)
+    en_item_text = (
+        await session.execute(
+            select(ContentTranslation.body_text).where(
+                ContentTranslation.language == "en"
+            )
+        )
+    ).scalars().first()
+    assert "independent distributor of MWR Life" in en_item_text
+
