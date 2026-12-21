@@ -45,6 +45,7 @@ from app.models.content import (
     MediaAsset,
     PublishingChannel,
 )
+from app.models.identity import Role, User, UserRole
 from app.services.content import (
     ATTRIBUTION_MARKERS,
     CHANNEL_CONTENT_TARGETS,
@@ -66,7 +67,7 @@ MSK = timezone(timedelta(hours=3))
 
 ATTRIBUTION_LINE = "Материал подготовлен независимым дистрибьютором MWR Life."
 # D-094: the EN posts carry the same mandatory attribution in English
-EN_ATTRIBUTION_LINE = "Material prepared by an independent distributor of MWR Life."
+EN_ATTRIBUTION_LINE = "Prepared by an independent distributor MWR Life"
 TELEGRAM_CAPTION_LIMIT = 1024
 TELEGRAM_TEXT_LIMIT = 4096
 MAX_PHOTOS = 10
@@ -987,6 +988,18 @@ async def run_pipeline(
         async with session_factory() as session:
             run = await session.get(AiRun, run_id)
             settings_row = await get_settings_row(session)
+            # D-095: the conveyor acts on behalf of the project owner —
+            # items/publications carry created_by = owner, so the delivery
+            # links «MWR Life» in the attribution to the owner's referral
+            # URL (the D-044 mechanism).
+            acting_owner_id = await session.scalar(
+                select(User.id)
+                .join(UserRole, UserRole.user_id == User.id)
+                .join(Role, Role.id == UserRole.role_id)
+                .where(Role.code == "owner", User.status == "active")
+                .order_by(User.mwr_ref_url.is_(None), User.id)
+                .limit(1)
+            )
             if not settings_row.enabled and trigger == "schedule":
                 run.status = "skipped"
                 run.detail = "pipeline disabled"
@@ -1123,6 +1136,7 @@ async def run_pipeline(
                 language="ru",
                 topic=topic,
                 status="ready",
+                created_by=acting_owner_id,
             )
             session.add(item)
             await session.commit()
@@ -1302,7 +1316,7 @@ async def run_pipeline(
                     translation.id if lang == "en" else None,
                     by_lang[lang].id,
                     "auto",
-                    None,
+                    acting_owner_id,
                     cta_text=settings_row.cta_text,
                 )
                 results.append(f"{lang}:{publication.status}")
@@ -1329,7 +1343,10 @@ async def run_pipeline(
                     "публикация заблокирована гейтами: " + "; ".join(blocked)[:400],
                     log_lines,
                 )
-            log_lines.append(f"Публикации: {', '.join(results)}")
+            log_lines.append(
+                f"Публикации: {', '.join(results)} — от имени владельца"
+                + (" (реф-ссылка за словом MWR Life)" if acting_owner_id else "")
+            )
             await _step(session, run, "publish", "ok", ", ".join(results))
             await session.commit()
 

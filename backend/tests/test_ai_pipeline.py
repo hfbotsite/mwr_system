@@ -1433,5 +1433,5 @@ async def test_en_translation_missing_attribution_is_enforced(
             )
         )
     ).scalars().first()
-    assert "independent distributor of MWR Life" in en_item_text
+    assert "Prepared by an independent distributor MWR Life" in en_item_text
 
