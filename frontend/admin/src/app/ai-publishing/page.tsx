@@ -22,6 +22,7 @@ interface Settings {
   media_max_photos: number;
   cta_text?: string | null;
   require_topic_match: boolean;
+  follow_content_model: boolean;
 }
 interface Source {
   id: number;
@@ -313,13 +314,38 @@ export default function AiPublishingPage() {
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">AI публикация — конвейер</h1>
         {canManage && (
-          <button
-            className="rounded-full bg-primary px-4 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-            disabled={busy}
-            onClick={() => void runNow()}
-          >
-            Выполнить сейчас
-          </button>
+          <div className="flex items-center gap-3">
+            {settings && (
+              <label
+                className="flex items-center gap-2 text-sm"
+                title={
+                  settings.follow_content_model
+                    ? "Вкл.: каждый пост закрывает дефицитную категорию Контентной модели (40/25/35)."
+                    : "Выкл.: конвейер берёт самый свежий материал без привязки к категориям."
+                }
+              >
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={settings.follow_content_model}
+                  disabled={busy}
+                  onChange={(e) =>
+                    void patchSettings({
+                      follow_content_model: e.target.checked,
+                    })
+                  }
+                />
+                Соблюдать контентную модель
+              </label>
+            )}
+            <button
+              className="rounded-full bg-primary px-4 py-1 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void runNow()}
+            >
+              Выполнить сейчас
+            </button>
+          </div>
         )}
       </div>
       {message && (

@@ -77,6 +77,12 @@ class AiPipelineSettings(TimestampMixin, Base):
     planned_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # a source/media used within this many days is not reused (diversity)
     diversity_days: Mapped[int] = mapped_column(Integer, default=14, nullable=False)
+    # D-093 (owner, 21.12.2026): the master toggle next to «Выполнить
+    # сейчас» — off: the run takes the freshest material without the
+    # content-model category balancing (item stays uncategorized)
+    follow_content_model: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
     # --- per-block tuning (D-079a, owner request 19.12.2026) ---
     # topic block: the content-mix lookback window
     topic_lookback_days: Mapped[int] = mapped_column(

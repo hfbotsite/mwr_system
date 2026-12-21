@@ -669,7 +669,11 @@ async def fetch_source_item(
                 if external in exclude_urls:
                     skipped["used"] += 1
                     continue
-                if require_topic_match and _match_topic(item["text"], topic) < 1:
+                if (
+                    require_topic_match
+                    and topic
+                    and _match_topic(item["text"], topic) < 1
+                ):
                     skipped["topic"] += 1
                     continue
                 diagnostics.append(
@@ -988,15 +992,28 @@ async def run_pipeline(
                 return run
 
             # --- topic ---
-            topic = await pick_topic(
-                session, run_number=run_id, lookback_days=settings_row.topic_lookback_days
-            )
-            run.topic = topic
-            log_lines.append(f"Тема дня: {topic} (окно микса {settings_row.topic_lookback_days} дн.)")
-            await _step(
-                session, run, "topic", "ok",
-                f"категория: {topic} (окно микса: {settings_row.topic_lookback_days} дн.)",
-            )
+            # D-093: the master toggle near «Выполнить сейчас» — when the
+            # content model is followed, the run targets the deficit
+            # category; when off, the freshest material wins regardless
+            # (item stays uncategorized).
+            follow_model = settings_row.follow_content_model
+            topic = None
+            if follow_model:
+                topic = await pick_topic(
+                    session, run_number=run_id, lookback_days=settings_row.topic_lookback_days
+                )
+                run.topic = topic
+                log_lines.append(f"Тема дня: {topic} (окно микса {settings_row.topic_lookback_days} дн.)")
+                await _step(
+                    session, run, "topic", "ok",
+                    f"категория: {topic} (окно микса: {settings_row.topic_lookback_days} дн.)",
+                )
+            else:
+                log_lines.append(
+                    "Контентная модель отключена — берётся самый свежий "
+                    "материал из источников (категория не назначается)"
+                )
+                await _step(session, run, "topic", "ok", "контентная модель отключена")
             await session.commit()
 
             # --- source ---
@@ -1059,7 +1076,8 @@ async def run_pipeline(
                 gen = await _call_adapter(
                     adapter.generate(
                         _generation_prompt(
-                            _category_label(topic),
+                            _category_label(topic) if topic
+                            else "новость для канала (без привязки к категории)",
                             candidate["text"],
                             with_media,
                             template=settings_row.prompt_template,

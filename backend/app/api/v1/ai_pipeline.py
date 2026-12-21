@@ -115,6 +115,7 @@ class SettingsOut(BaseModel):
     media_max_photos: int = 10
     cta_text: Optional[str] = None
     require_topic_match: bool = True
+    follow_content_model: bool = True
 
 
 class SettingsPatch(BaseModel):
@@ -130,6 +131,7 @@ class SettingsPatch(BaseModel):
     media_max_photos: Optional[int] = None
     cta_text: Optional[str] = None
     require_topic_match: Optional[bool] = None
+    follow_content_model: Optional[bool] = None
 
     @field_validator("publish_from_local", "publish_to_local")
     @classmethod
@@ -318,6 +320,7 @@ async def _settings_out(session: AsyncSession) -> SettingsOut:
         media_max_photos=row.media_max_photos,
         cta_text=row.cta_text,
         require_topic_match=row.require_topic_match,
+        follow_content_model=row.follow_content_model,
         planned_at_utc=(
             row.planned_at_utc.isoformat() if row.planned_at_utc else None
         ),
@@ -369,6 +372,8 @@ async def patch_settings(
         row.cta_text = payload.cta_text
     if payload.require_topic_match is not None:
         row.require_topic_match = payload.require_topic_match
+    if payload.follow_content_model is not None:
+        row.follow_content_model = payload.follow_content_model
     if payload.enabled is not None or payload.publish_from_local is not None \
             or payload.publish_to_local is not None:
         # a schedule change re-plans today's moment

@@ -1305,3 +1305,74 @@ async def test_rss_no_media_enriches_og_image_from_page(
     assert len(assets) == 1 and assets[0].kind == "photo"
     assert assets[0].rights_status == "confirmed"
 
+
+# ---------- D-093: the content-model master toggle ----------
+
+
+async def test_follow_content_model_off_run(
+    client, session, session_factory, fake_conveyor, monkeypatch
+) -> None:
+    """D-093: with the toggle off the run takes the freshest material —
+    even one that matches no content-model category — and the item stays
+    uncategorized. The journal notes the toggle state."""
+    await _channels(session)
+    owner = await make_user(client, "pipe-fcm@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "pipe_fcm_tg",
+              "usage_mode": "text_only"},
+        headers=bearer(owner["token"]),
+    )
+    await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"follow_content_model": False},
+        headers=bearer(owner["token"]),
+    )
+
+    async def fake_get(self, url, **kwargs):
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    assert run["status"] == "success", run
+    assert run["topic"] is None  # no category forced
+    item = (
+        await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
+    ).scalars().first()
+    assert item is not None and item.topic is None  # uncategorized
+    log_text = run["log"] or ""
+    assert "Контентная модель отключена" in log_text
+
+
+async def test_follow_content_model_on_returns_category(
+    client, session, session_factory, fake_conveyor, monkeypatch
+) -> None:
+    """D-093: with the toggle on (default) the deficit category is chosen
+    and the item carries it."""
+    await _channels(session)
+    owner = await make_user(client, "pipe-fcm2@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "telegram", "handle": "pipe_fcm2_tg",
+              "usage_mode": "text_only"},
+        headers=bearer(owner["token"]),
+    )
+
+    async def fake_get(self, url, **kwargs):
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    assert run["status"] == "success", run
+    assert run["topic"] == "destinations"  # empty mix → first target
+    item = (
+        await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
+    ).scalars().first()
+    assert item is not None and item.topic == "destinations"
+
