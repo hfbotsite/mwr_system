@@ -769,6 +769,40 @@ def _category_label(topic: str) -> str:
     return topic
 
 
+# ---------- D-092: og:image enrichment for rss sources ----------
+
+
+async def _og_image_from_page(
+    client: httpx.AsyncClient, page_url: str
+) -> Optional[str]:
+    """D-092: fetch the source post page and return its og:image URL —
+    ONLY when the image lives on the same host as the page (an approved
+    source's own site). None otherwise (no fallback to foreign hosts)."""
+    try:
+        resp = await client.get(page_url, headers=_BROWSER_HEADERS)
+        if resp.status_code != 200:
+            return None
+        match = re.search(
+            r'<meta[^>]+(?:property|name)="og:image"[^>]+content="([^"]+)"',
+            resp.text,
+            re.I,
+        )
+        if not match:
+            return None
+        image = match.group(1).replace("&amp;", "&").strip()
+        parsed = urlparse(image)
+        page_host = (urlparse(page_url).hostname or "").lower()
+        image_host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or not (
+            image_host == page_host or image_host.endswith("." + page_host)
+        ):
+            return None
+        return image
+    except Exception as exc:  # noqa: BLE001 — media is optional
+        logger.warning("AI pipeline: og:image enrichment failed: %s", exc)
+        return None
+
+
 # ---------- D-085 helpers ----------
 
 
@@ -986,7 +1020,12 @@ async def run_pipeline(
             adapter = get_llm_adapter()
             with_media = (
                 settings_row.media_enabled
-                and bool(candidate["photos"] or candidate["video"])
+                and (
+                    bool(candidate["photos"] or candidate["video"])
+                    # D-092: rss feeds often carry no media in the feed —
+                    # the post page may still expose og:image
+                    or source.kind == "rss"
+                )
                 and source.usage_mode != "text_only"
             )
             try:
@@ -1096,6 +1135,29 @@ async def run_pipeline(
                                 if blob is not None and sniff_media_magic(blob) is None:
                                     downloaded.append(("photo.jpg", blob, "photo"))
                     extractor_used = False
+                    og_used = False
+                    if (
+                        not downloaded
+                        and source.kind == "rss"
+                        and candidate.get("external_url", "").startswith("http")
+                    ):
+                        # D-092: rss feeds often carry no media — fetch the
+                        # source post page and take its og:image (the photo
+                        # about the event), same approved-source host only.
+                        async with httpx.AsyncClient(
+                            timeout=60, follow_redirects=True
+                        ) as page_client:
+                            image_url = await _og_image_from_page(
+                                page_client, candidate["external_url"]
+                            )
+                        if image_url is not None:
+                            blob = await _download_capped(
+                                page_client, image_url, MAX_PHOTO_BYTES,
+                                allow_any_host=True,
+                            )
+                            if blob is not None and sniff_media_magic(blob) is None:
+                                downloaded.append(("photo.jpg", blob, "photo"))
+                                og_used = True
                     if not downloaded and candidate.get("external_url", "").startswith("http"):
                         # D-085: no directly downloadable media — try the
                         # cobalt-compatible extractor on the source post URL.
@@ -1125,6 +1187,7 @@ async def run_pipeline(
                     await _step(
                         session, run, "media", "ok",
                         f"файлов: {len(downloaded)}"
+                        + (" (og:image со страницы источника)" if og_used else "")
                         + (" (через extractor)" if extractor_used else "")
                         + "; отклонено: "
                         f"{len(candidate['photos']) + (1 if candidate['video'] else 0) - len(downloaded)}",

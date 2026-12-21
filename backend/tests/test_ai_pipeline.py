@@ -1219,3 +1219,91 @@ async def test_rsshub_error_page_no_raw_html_in_diagnostics(
         "тело ответа" in d and "Welcome to RSSHub" in d for d in diags
     ), diags
 
+
+# ---------- D-092: og:image enrichment for rss sources ----------
+
+_MWEVENTS_FEED_XML = (
+    '<?xml version="1.0"?><rss version="2.0"><channel>'
+    "<item><title>Paris Regional Conference</title>"
+    "<link>https://mwrevents.com/upcoming-events/france-paris/</link>"
+    "<description>Regional conference in Paris for the community.</description>"
+    "</item></channel></rss>"
+)
+
+_MWEVENTS_PAGE_HTML = (
+    "<html><head>"
+    '<meta property="og:title" content="Paris Regional Conference" />'
+    '<meta property="og:image" content="https://mwrevents.com/wp-content/uploads/paris.jpg" />'
+    "</head><body>event details</body></html>"
+)
+
+
+async def test_rss_no_media_enriches_og_image_from_page(
+    client, session, session_factory, fake_conveyor, monkeypatch
+) -> None:
+    """D-092: an rss feed without media → the pipeline fetches the source
+    post page and takes og:image (same host as the approved source only)."""
+    await _channels(session)
+    owner = await make_user(client, "pipe-og@example.com", role_codes=["owner"])
+    await client.post(
+        "/api/v1/ai-pipeline/sources",
+        json={"kind": "rss", "handle": "https://mwrevents.com/upcoming-events/feed/",
+              "usage_mode": "text_media"},
+        headers=bearer(owner["token"]),
+    )
+    # the event title carries no destination keyword → the topic filter is
+    # switched OFF for this test (the owner toggle, D-087a)
+    await client.patch(
+        "/api/v1/ai-pipeline/settings",
+        json={"require_topic_match": False},
+        headers=bearer(owner["token"]),
+    )
+
+    async def fake_get(self, url, **kwargs):
+        if url.startswith("https://mwrevents.com/upcoming-events/feed"):
+            return _PreviewResponse(content=_MWEVENTS_FEED_XML.encode("utf-8"))
+        if "france-paris" in url:
+            return _PreviewResponse(_MWEVENTS_PAGE_HTML)
+        if "paris.jpg" in url:
+            return _PreviewResponse(content=bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"eventjpeg")
+        return _PreviewResponse(_PREVIEW_HTML)
+
+    class _FakeStream2:
+        def __init__(self, resp) -> None:
+            self._resp = resp
+
+        async def __aenter__(self):
+            return self._resp
+
+        async def __aexit__(self, *args):
+            return False
+
+    def fake_stream(self, method, url, **kwargs):
+        if "paris.jpg" in url:
+            return _FakeStream2(
+                _PreviewResponse(content=bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"eventjpeg")
+            )
+        return _FakeStream2(_PreviewResponse(content=b""))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "stream", fake_stream)
+
+    res = await client.post("/api/v1/ai-pipeline/run", headers=bearer(owner["token"]))
+    assert res.status_code == 200, res.text
+    run = res.json()
+    print("OG_RUN:", run["status"], "|", run["error"], "|",
+          [(x["step"], x["status"], (x["detail"] or "")[:70]) for x in run["steps"]])
+    assert run["status"] == "success", run
+    media_step = next(x for x in run["steps"] if x["step"] == "media")
+    assert "og:image" in (media_step["detail"] or ""), media_step
+    item = (
+        await session.execute(select(ContentItem).order_by(ContentItem.id.desc()))
+    ).scalars().first()
+    assets = (
+        await session.execute(
+            select(MediaAsset).where(MediaAsset.content_item_id == item.id)
+        )
+    ).scalars().all()
+    assert len(assets) == 1 and assets[0].kind == "photo"
+    assert assets[0].rights_status == "confirmed"
+
